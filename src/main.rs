@@ -9,10 +9,13 @@ mod keymap;
 mod screen;
 mod session;
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use rune::tok::{Family, TextStyle};
 use rune::{
-    AppSpec, Color, Cx, Drag, El, Key, KeyEvent, Mods, PointerButton, PointerEvent, Shape, Span,
-    Tx, Waker, canvas, col, rich, row, text,
+    AppSpec, Color, Cx, Drag, El, Key, KeyEvent, Mods, PointerButton, PointerEvent, ScrollPos,
+    ScrollSpec, Shape, Span, Tx, Waker, canvas, col, rich, row, text,
 };
 use rune_kit::Kit;
 
@@ -76,6 +79,9 @@ pub struct State {
     /// Where the last press landed, for double-click word selection.
     last_press: (u16, u16),
     /// The open search: its query and which match the user is on.
+    /// The latest scroll offset of the wheel catcher in the view. It is always reset to 0, so
+    /// any other value is the wheel delta since the last poll.
+    wheel: Rc<Cell<f32>>,
     search: Option<Search>,
     /// Every occurrence of the query in the viewport, as (row, first column, last column + 1).
     matches: Vec<(u16, u16, u16)>,
@@ -110,6 +116,7 @@ impl State {
             blink_on: true,
             mods: Mods::default(),
             last_press: (0, 0),
+            wheel: Rc::new(Cell::new(0.0)),
             search: None,
             matches: Vec::new(),
             title: String::from("kern"),
@@ -586,6 +593,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .key("grid")
         .w_full()
         .grow(1.0)
+        .shrink()
         .fill(colors.bg)
         .on_layout_tx(|s: &mut State, rect, tx| s.on_grid_layout(rect, tx))
         .on_any_press(|s: &mut State, button, ev, tx| s.on_press(button, ev, tx))
@@ -593,8 +601,17 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .on_drag_end(|s: &mut State, outcome, tx| s.on_drag_end(outcome, tx))
         .on_double_press(|s: &mut State, tx: &mut Tx| s.select_word(tx));
 
+    let wheel = s.wheel.clone();
+    // Absolute, so its tall content scrolls inside the grid instead of stretching it.
+    let mut vt = col()
+        .key("vt")
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .scroll(ScrollSpec::default())
+        .on_scroll_offset(move |pos: ScrollPos| wheel.set(pos.offset[1]));
     for (y, line) in pane.screen.lines.iter().enumerate() {
-        grid = grid.child(
+        vt = vt.child(
             rich(line.text.clone(), line_spans(line, y as u16, s, colors))
                 .key(format!("row-{y}"))
                 .font(font)
@@ -602,6 +619,9 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .h(line_h),
         );
     }
+    // Room to scroll: the wheel catcher never moves the terminal itself.
+    vt = vt.child(col().key("vt-room").w_full().h(2000.0));
+    grid = grid.child(vt);
 
     // An invisible row of one repeated glyph: its laid-out width is the font's advance, which
     // is the terminal's cell width.
@@ -708,8 +728,46 @@ fn setup(s: &mut State, waker: Waker) {
     }
 }
 
+/// Turns a wheel offset into terminal scrolling, or into wheel mouse events for a program
+/// that asked for mouse input, then puts the invisible scroll view back at 0.
+fn wheel(s: &mut State, tx: &mut Tx) -> bool {
+    let offset = s.wheel.replace(0.0);
+    if offset == 0.0 {
+        return false;
+    }
+    let notches = (offset.abs() / s.cell[1]).round().max(1.0) as isize;
+    let up = offset < 0.0;
+    if s.pane().session.mouse_tracking() {
+        let cell = (0, 0);
+        let mods = vt_mods(s.mods);
+        let button = if up {
+            ghostty_vt::mouse::Button::Four
+        } else {
+            ghostty_vt::mouse::Button::Five
+        };
+        for _ in 0..notches {
+            s.pane_mut().session.send_mouse(
+                ghostty_vt::mouse::Action::Press,
+                Some(button),
+                cell,
+                mods,
+            );
+            s.pane_mut().session.send_mouse(
+                ghostty_vt::mouse::Action::Release,
+                Some(button),
+                cell,
+                mods,
+            );
+        }
+    } else {
+        s.scroll(if up { notches } else { -notches });
+    }
+    tx.scroll_to_y("vt", 0.0);
+    true
+}
+
 fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
-    let mut changed = false;
+    let mut changed = wheel(s, tx);
     for i in 0..s.panes.len() {
         if s.panes[i].session.drain() {
             changed = true;
@@ -894,6 +952,14 @@ fn spec() -> AppSpec<State> {
         scenes: &[
             ("demo", |s: &mut State| {
                 s.pane_mut().session.feed_demo();
+                s.refresh();
+            }),
+            ("history", |s: &mut State| {
+                let mut bytes = Vec::new();
+                for n in 0..120 {
+                    bytes.extend_from_slice(format!("linha {n:03}\r\n").as_bytes());
+                }
+                s.pane_mut().session.feed(&bytes);
                 s.refresh();
             }),
             ("search", |s: &mut State| {

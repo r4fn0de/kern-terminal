@@ -152,6 +152,11 @@ impl Session {
         &self.term
     }
 
+    /// Writes bytes as if the shell had printed them, without a shell.
+    pub fn feed(&mut self, bytes: &[u8]) {
+        self.term.vt_write(bytes);
+    }
+
     /// Fills the screen with a sample session, for headless scenes and snapshots.
     pub fn feed_demo(&mut self) {
         self.term.vt_write(
