@@ -1,0 +1,39 @@
+[package]
+name = "kern-terminal"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Rune is pre-release: one `dev` rev for every Rune crate and every patch below.
+# Pinned rev: 4cf9d2201b137a9994f862c0a5cde07509069e94 (dev, 2026-12-15).
+[dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "4cf9d2201b137a9994f862c0a5cde07509069e94" }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "4cf9d2201b137a9994f862c0a5cde07509069e94" }
+ghostty-vt = "0.9"
+portable-pty = "0.9"
+libc = "0.2"
+
+[features]
+# Headless agent tooling (--snap, --tree, --script) in release builds; debug builds always have it.
+tooling = ["rune/tooling"]
+
+# Rune patches these crates through its root [patch.crates-io]; a dependency's [patch]
+# doesn't reach this workspace, so repeat the table at the same rev.
+[patch.crates-io]
+wgpu = { git = "https://github.com/anomalyco/rune", rev = "4cf9d2201b137a9994f862c0a5cde07509069e94" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "4cf9d2201b137a9994f862c0a5cde07509069e94" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "4cf9d2201b137a9994f862c0a5cde07509069e94" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "4cf9d2201b137a9994f862c0a5cde07509069e94" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "4cf9d2201b137a9994f862c0a5cde07509069e94" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "4cf9d2201b137a9994f862c0a5cde07509069e94" }
+
+# Rune's own profiles: line tables keep backtraces without huge debug builds.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.release]
+codegen-units = 16
+incremental = true

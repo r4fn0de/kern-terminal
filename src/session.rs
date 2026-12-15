@@ -1,0 +1,356 @@
+//! The shell on a pty and the VT terminal that interprets what it prints.
+//!
+//! The pty reader thread is the only code off the UI thread: it reads the master and hands
+//! chunks to [`Session::drain`] through a channel, waking the app with the [`Waker`]. The
+//! [`Terminal`] itself is not `Send` and stays on the UI thread.
+
+use std::io::{Read, Write};
+use std::sync::mpsc::{Receiver, Sender, channel};
+
+use ghostty_vt::Terminal;
+use ghostty_vt::render::{CellIterator, CursorVisualStyle, RenderState, RowIterator};
+use ghostty_vt::screen::CellWide;
+use ghostty_vt::terminal::{Event, Options as TermOptions, ScrollViewport};
+use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
+use rune::Waker;
+
+use crate::screen::{Caret, Line, RowStyle, Run, Screen};
+
+/// Rows of scrollback kept by the terminal, in bytes of line storage.
+const SCROLLBACK_BYTES: usize = 8 * 1024 * 1024;
+
+pub struct Session {
+    term: Terminal,
+    render: RenderState,
+    row_iter: RowIterator,
+    cells: CellIterator,
+
+    master: Option<Box<dyn MasterPty + Send>>,
+    writer: Option<Box<dyn Write + Send>>,
+    child: Option<Box<dyn Child + Send + Sync>>,
+    rx: Option<Receiver<Vec<u8>>>,
+
+    pub cols: u16,
+    pub rows: u16,
+    pub title: String,
+}
+
+impl Session {
+    pub fn new(cols: u16, rows: u16) -> Result<Self, Box<dyn std::error::Error>> {
+        let term = Terminal::new(TermOptions {
+            cols,
+            rows,
+            max_scrollback: SCROLLBACK_BYTES,
+        })?;
+        Ok(Session {
+            term,
+            render: RenderState::new()?,
+            row_iter: RowIterator::new()?,
+            cells: CellIterator::new()?,
+            master: None,
+            writer: None,
+            child: None,
+            rx: None,
+            cols,
+            rows,
+            title: String::from("kern"),
+        })
+    }
+
+    /// Spawns `$SHELL` on a pty and starts the reader thread. Called once, from `setup`.
+    pub fn start_shell(&mut self, waker: Waker) -> std::io::Result<()> {
+        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
+        let pair = native_pty_system()
+            .openpty(PtySize {
+                rows: self.rows,
+                cols: self.cols,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .map_err(std::io::Error::other)?;
+
+        let mut cmd = CommandBuilder::new(&shell);
+        cmd.arg("-l");
+        cmd.env("TERM", "xterm-256color");
+        cmd.env("COLORTERM", "truecolor");
+        cmd.env("TERM_PROGRAM", "kern-terminal");
+        if let Ok(cwd) = std::env::current_dir() {
+            cmd.cwd(cwd);
+        }
+
+        let child = pair
+            .slave
+            .spawn_command(cmd)
+            .map_err(std::io::Error::other)?;
+        drop(pair.slave);
+        let mut reader = pair
+            .master
+            .try_clone_reader()
+            .map_err(std::io::Error::other)?;
+        let writer = pair.master.take_writer().map_err(std::io::Error::other)?;
+        let (tx, rx): (Sender<Vec<u8>>, Receiver<Vec<u8>>) = channel();
+
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 16 * 1024];
+            loop {
+                match reader.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        if tx.send(buf[..n].to_vec()).is_err() {
+                            break;
+                        }
+                        waker();
+                    }
+                }
+            }
+        });
+
+        self.master = Some(pair.master);
+        self.writer = Some(writer);
+        self.child = Some(child);
+        self.rx = Some(rx);
+        Ok(())
+    }
+
+    /// Takes every chunk the reader thread has produced and feeds it to the terminal,
+    /// answering the terminal's own events. Returns whether anything arrived.
+    pub fn drain(&mut self) -> bool {
+        let Some(rx) = &self.rx else { return false };
+        let mut got = false;
+        while let Ok(chunk) = rx.try_recv() {
+            got = true;
+            self.term.vt_write(&chunk);
+        }
+        if got {
+            self.handle_events();
+        }
+        got
+    }
+
+    fn handle_events(&mut self) {
+        let events: Vec<Event> = self.term.events().collect();
+        for event in events {
+            match event {
+                Event::PtyWrite(bytes) => self.write(&bytes),
+                Event::TitleChanged(title) => self.title = title,
+                // The program asked to put something on the clipboard; a terminal with a
+                // selection-aware UI would forward it, and kern keeps the pty answer only.
+                Event::ClipboardWrite(_)
+                | Event::Bell
+                | Event::PwdChanged(_)
+                | Event::DesktopNotification { .. }
+                | Event::ProgressReport { .. }
+                | Event::RenderHold(_) => {}
+            }
+        }
+    }
+
+    pub fn terminal(&self) -> &Terminal {
+        &self.term
+    }
+
+    /// Fills the screen with a sample session, for headless scenes and snapshots.
+    pub fn feed_demo(&mut self) {
+        self.term.vt_write(
+            b"\x1b[1;32mkern\x1b[0m \x1b[2mterminal\x1b[0m \xc2\xb7 rune + libghostty-vt\r\n\
+              $ ls --color\r\n\
+              \x1b[1;34msrc\x1b[0m   \x1b[1;34mtarget\x1b[0m   Cargo.toml   README.md\r\n\
+              $ echo 'hello, world'\r\n\
+              hello, world\r\n\
+              $ \x1b[1;31mexit\x1b[0m\r\n",
+        );
+    }
+
+    pub fn write(&mut self, bytes: &[u8]) {
+        if let Some(writer) = &mut self.writer {
+            let _ = writer.write_all(bytes);
+            let _ = writer.flush();
+        }
+    }
+
+    pub fn resize(&mut self, cols: u16, rows: u16, cell_w: u32, cell_h: u32) {
+        if cols == 0 || rows == 0 || (cols == self.cols && rows == self.rows) {
+            return;
+        }
+        self.cols = cols;
+        self.rows = rows;
+        let _ = self.term.resize(cols, rows, cell_w, cell_h);
+        if let Some(master) = &self.master {
+            let _ = master.resize(PtySize {
+                rows,
+                cols,
+                pixel_width: cols.saturating_mul(cell_w as u16),
+                pixel_height: rows.saturating_mul(cell_h as u16),
+            });
+        }
+    }
+
+    pub fn scroll(&mut self, delta: isize) {
+        self.term.scroll_viewport(ScrollViewport::Delta(delta));
+    }
+
+    pub fn scroll_to(&mut self, row: usize) {
+        self.term.scroll_viewport(ScrollViewport::Row(row));
+    }
+
+    /// Reads the terminal's current viewport into owned rows.
+    pub fn snapshot(&mut self) -> Screen {
+        let mut out = Screen::default();
+        let snap = match self.render.update(&self.term) {
+            Ok(snap) => snap,
+            Err(_) => return out,
+        };
+        let colors = match snap.colors() {
+            Ok(colors) => colors,
+            Err(_) => return out,
+        };
+        out.default_fg = [
+            colors.foreground.r,
+            colors.foreground.g,
+            colors.foreground.b,
+        ];
+        out.default_bg = [
+            colors.background.r,
+            colors.background.g,
+            colors.background.b,
+        ];
+        let cursor = snap.cursor().ok();
+        out.cursor_color = colors
+            .cursor
+            .map(|c| [c.r, c.g, c.b])
+            .unwrap_or(out.default_fg);
+        if let Some(cursor) = &cursor {
+            out.caret = match cursor.visual_style {
+                CursorVisualStyle::Bar => Caret::Bar,
+                CursorVisualStyle::Underline => Caret::Underline,
+                CursorVisualStyle::Block | CursorVisualStyle::BlockHollow => Caret::Block,
+                _ => Caret::Block,
+            };
+            if cursor.visible {
+                out.cursor = cursor.viewport.map(|v| (v.x, v.y));
+            }
+        }
+
+        let Self {
+            row_iter, cells, ..
+        } = self;
+        let mut row_iter = match row_iter.update(&snap) {
+            Ok(it) => it,
+            Err(_) => return out,
+        };
+        while let Some(row) = row_iter.next() {
+            let mut line = Line::default();
+            line.offsets.push(0);
+            let mut cell_iter = match cells.update(row) {
+                Ok(it) => it,
+                Err(_) => break,
+            };
+            while let Some(cell) = cell_iter.next() {
+                let wide = cell
+                    .raw_cell()
+                    .and_then(|c| c.wide())
+                    .unwrap_or(CellWide::Narrow);
+                if matches!(wide, CellWide::SpacerTail | CellWide::SpacerHead) {
+                    // The second half of a wide glyph draws nothing; the glyph covers both cells.
+                    continue;
+                }
+                let mut text = String::new();
+                let _ = cell.graphemes_utf8(&mut text);
+                if text.is_empty() {
+                    text.push(' ');
+                }
+                let style = Self::style_of(cell);
+                line.text.push_str(&text);
+                let end = line.text.len() as u32;
+                line.offsets.push(end);
+
+                match line.runs.last_mut() {
+                    Some(run) if run.style == style => run.end = end,
+                    _ => line.runs.push(Run { style, end }),
+                }
+            }
+            out.lines.push(line);
+        }
+        let _ = snap.clean();
+        out
+    }
+
+    fn style_of(cell: &ghostty_vt::render::CellIteration<'_>) -> RowStyle {
+        let style = cell.style().unwrap_or_default();
+        let mut fg = cell.fg_color().ok().flatten().map(|c| [c.r, c.g, c.b]);
+        let mut bg = cell.bg_color().ok().flatten().map(|c| [c.r, c.g, c.b]);
+        if style.inverse {
+            std::mem::swap(&mut fg, &mut bg);
+        }
+        if style.invisible {
+            fg = bg;
+        }
+        RowStyle {
+            fg,
+            bg,
+            bold: style.bold,
+            italic: style.italic,
+            faint: style.faint,
+            underline: !matches!(style.underline, ghostty_vt::style::Underline::None),
+            strike: style.strikethrough,
+        }
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+        }
+        self.writer = None;
+        self.master = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use super::*;
+
+    /// The pty path end to end: a real shell on a real pty, its prompt arriving through the
+    /// reader thread, and a command's output coming back.
+    #[test]
+    fn shell_round_trip() {
+        let waker: Waker = Arc::new(|| {});
+        let mut s = Session::new(80, 24).unwrap();
+        s.start_shell(waker).unwrap();
+
+        let text = |s: &mut Session| -> String {
+            s.drain();
+            s.snapshot()
+                .lines
+                .iter()
+                .map(|l| l.text.trim_end().to_string())
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let wait = |s: &mut Session, secs: u64, f: &dyn Fn(&str) -> bool| -> bool {
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_secs(secs) {
+                if f(&text(s)) {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            false
+        };
+
+        assert!(
+            wait(&mut s, 10, &|t| !t.trim().is_empty()),
+            "the shell printed no prompt"
+        );
+        s.write(b"echo $((40+2))\n");
+        assert!(
+            wait(&mut s, 10, &|t| t.lines().any(|l| l.trim() == "42")),
+            "the shell's answer never arrived:\n{}",
+            text(&mut s)
+        );
+    }
+}
