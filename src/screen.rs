@@ -35,6 +35,69 @@ pub struct Line {
 
 impl Line {
     /// The text of cells `from..to` on this row, trailing spaces trimmed.
+    /// Cells `from..to` grouped by `class`, where 0 ends the group: the word or token around
+    /// cell `col`.
+    fn extent(&self, col: u16, class: impl Fn(char) -> u8) -> Option<(u16, u16)> {
+        let cols = self.offsets.len().saturating_sub(1) as u16;
+        if col >= cols {
+            return None;
+        }
+        let cls = |c: u16| -> u8 {
+            let a = self.offsets[c as usize] as usize;
+            let b = self.offsets[c as usize + 1] as usize;
+            self.text[a..b].chars().next().map(&class).unwrap_or(0)
+        };
+        let target = cls(col);
+        if target == 0 {
+            return None;
+        }
+        let mut from = col;
+        while from > 0 && cls(from - 1) == target {
+            from -= 1;
+        }
+        let mut to = col + 1;
+        while to < cols && cls(to) == target {
+            to += 1;
+        }
+        Some((from, to))
+    }
+
+    /// The word around cell `col`: letters, digits and underscores.
+    pub fn word_at(&self, col: u16) -> Option<(u16, u16)> {
+        self.extent(col, |c| {
+            if c.is_whitespace() {
+                0
+            } else if c.is_alphanumeric() || c == '_' {
+                1
+            } else {
+                2
+            }
+        })
+    }
+
+    /// The whitespace-delimited token around cell `col`, for spotting links.
+    pub fn token_at(&self, col: u16) -> Option<(u16, u16)> {
+        self.extent(col, |c| if c.is_whitespace() { 0 } else { 1 })
+    }
+
+    /// The cells covering the byte range `from..to`.
+    pub fn cols_for(&self, from: usize, to: usize) -> (u16, u16) {
+        let cols = self.offsets.len().saturating_sub(1);
+        let mut first = 0;
+        let mut last = cols;
+        for col in 0..cols {
+            let start = self.offsets[col] as usize;
+            let end = self.offsets[col + 1] as usize;
+            if end <= from {
+                first = col + 1;
+            }
+            if start < to {
+                last = col + 1;
+            }
+        }
+        (first as u16, last.max(first + 1) as u16)
+    }
+
     pub fn cells_text(&self, from: u16, to: u16) -> &str {
         let last = self.offsets.len().saturating_sub(2) as u16;
         let from = from.min(last);
@@ -77,5 +140,19 @@ impl Default for Screen {
             default_bg: [0x18, 0x18, 0x18],
             cursor_color: [0xf0, 0xf0, 0xf0],
         }
+    }
+}
+
+impl Screen {
+    /// The link at `cell`, when the token there is an http(s) URL.
+    pub fn url_at(&self, cell: (u16, u16)) -> Option<String> {
+        let line = self.lines.get(cell.1 as usize)?;
+        let (from, to) = line.token_at(cell.0)?;
+        let token = line.cells_text(from, to);
+        let url = token.trim_matches(|c: char| "()[]{}<>,;'\"".contains(c));
+        let rest = url
+            .strip_prefix("https://")
+            .or_else(|| url.strip_prefix("http://"))?;
+        rest.contains('.').then(|| url.to_string())
     }
 }

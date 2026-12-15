@@ -8,6 +8,7 @@ use std::io::{Read, Write};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use ghostty_vt::Terminal;
+use ghostty_vt::mouse;
 use ghostty_vt::render::{CellIterator, CursorVisualStyle, RenderState, RowIterator};
 use ghostty_vt::screen::CellWide;
 use ghostty_vt::terminal::{Event, Options as TermOptions, ScrollViewport};
@@ -23,6 +24,7 @@ pub struct Session {
     term: Terminal,
     render: RenderState,
     row_iter: RowIterator,
+    mouse: mouse::Encoder,
     cells: CellIterator,
 
     master: Option<Box<dyn MasterPty + Send>>,
@@ -46,6 +48,7 @@ impl Session {
             term,
             render: RenderState::new()?,
             row_iter: RowIterator::new()?,
+            mouse: mouse::Encoder::new()?,
             cells: CellIterator::new()?,
             master: None,
             writer: None,
@@ -191,6 +194,50 @@ impl Session {
 
     pub fn scroll_to(&mut self, row: usize) {
         self.term.scroll_viewport(ScrollViewport::Row(row));
+    }
+
+    pub fn scrolled_back(&self) -> usize {
+        self.term
+            .scrollbar()
+            .map(|s| s.offset as usize)
+            .unwrap_or(0)
+    }
+
+    pub fn history_rows(&self) -> usize {
+        self.term.scrollback_rows().unwrap_or(0)
+    }
+
+    /// Whether the running program asked for mouse events.
+    pub fn mouse_tracking(&self) -> bool {
+        self.term.is_mouse_tracking().unwrap_or(false)
+    }
+
+    /// Encodes a mouse event for the running program, if it wants one.
+    pub fn send_mouse(
+        &mut self,
+        action: mouse::Action,
+        button: Option<mouse::Button>,
+        cell: (u16, u16),
+        mods: ghostty_vt::key::Mods,
+    ) {
+        if !self.mouse_tracking() {
+            return;
+        }
+        let Ok(mut event) = mouse::Event::new() else {
+            return;
+        };
+        event.set_action(action);
+        event.set_button(button);
+        event.set_position(mouse::Position {
+            x: cell.0 as f32,
+            y: cell.1 as f32,
+        });
+        event.set_mods(mods);
+        self.mouse.set_options_from_terminal(&self.term);
+        let mut out = Vec::new();
+        if self.mouse.encode_to_vec(&event, &mut out).is_ok() && !out.is_empty() {
+            self.write(&out);
+        }
     }
 
     /// Reads the terminal's current viewport into owned rows.
