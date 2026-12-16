@@ -35,6 +35,12 @@ pub struct Session {
     pub cols: u16,
     pub rows: u16,
     pub title: String,
+    /// Set by a bell (BEL) until the app takes it.
+    bell: bool,
+    /// An OSC 52 clipboard write, waiting for the app to put it on the clipboard.
+    clipboard: Option<String>,
+    /// A desktop notification the program asked for.
+    notify: Option<(String, String)>,
 }
 
 impl Session {
@@ -57,12 +63,14 @@ impl Session {
             cols,
             rows,
             title: String::from("kern"),
+            bell: false,
+            clipboard: None,
+            notify: None,
         })
     }
 
     /// Spawns `$SHELL` on a pty and starts the reader thread. Called once, from `setup`.
-    pub fn start_shell(&mut self, waker: Waker) -> std::io::Result<()> {
-        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
+    pub fn start_shell(&mut self, waker: Waker, shell: &str) -> std::io::Result<()> {
         let pair = native_pty_system()
             .openpty(PtySize {
                 rows: self.rows,
@@ -72,7 +80,7 @@ impl Session {
             })
             .map_err(std::io::Error::other)?;
 
-        let mut cmd = CommandBuilder::new(&shell);
+        let mut cmd = CommandBuilder::new(shell);
         cmd.arg("-l");
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
@@ -135,15 +143,20 @@ impl Session {
         for event in events {
             match event {
                 Event::PtyWrite(bytes) => self.write(&bytes),
+                Event::Bell => self.bell = true,
+                Event::ClipboardWrite(write) => {
+                    // The first text representation wins; the app puts it on the clipboard.
+                    for content in &write.contents {
+                        if content.mime.starts_with("text/plain") {
+                            self.clipboard =
+                                Some(String::from_utf8_lossy(&content.data).into_owned());
+                            break;
+                        }
+                    }
+                }
+                Event::DesktopNotification { title, body } => self.notify = Some((title, body)),
                 Event::TitleChanged(title) => self.title = title,
-                // The program asked to put something on the clipboard; a terminal with a
-                // selection-aware UI would forward it, and kern keeps the pty answer only.
-                Event::ClipboardWrite(_)
-                | Event::Bell
-                | Event::PwdChanged(_)
-                | Event::DesktopNotification { .. }
-                | Event::ProgressReport { .. }
-                | Event::RenderHold(_) => {}
+                Event::PwdChanged(_) | Event::ProgressReport { .. } | Event::RenderHold(_) => {}
             }
         }
     }
@@ -210,6 +223,38 @@ impl Session {
 
     pub fn history_rows(&self) -> usize {
         self.term.scrollback_rows().unwrap_or(0)
+    }
+
+    /// Takes the bell flag, if a BEL arrived.
+    pub fn take_bell(&mut self) -> bool {
+        std::mem::take(&mut self.bell)
+    }
+
+    /// Takes an OSC 52 clipboard write, if one arrived.
+    pub fn take_clipboard(&mut self) -> Option<String> {
+        self.clipboard.take()
+    }
+
+    /// Takes a desktop notification the program asked for.
+    pub fn take_notify(&mut self) -> Option<(String, String)> {
+        self.notify.take()
+    }
+
+    /// Pastes text the way the running program asked: bracketed when it enabled DEC 2004,
+    /// otherwise with newlines as carriage returns.
+    pub fn paste(&mut self, text: &str) {
+        if self
+            .term
+            .mode(ghostty_vt::terminal::Mode::BRACKETED_PASTE)
+            .unwrap_or(false)
+        {
+            let mut out = b"\x1b[200~".to_vec();
+            out.extend_from_slice(text.as_bytes());
+            out.extend_from_slice(b"\x1b[201~");
+            self.write(&out);
+        } else {
+            self.write(text.replace('\n', "\r").as_bytes());
+        }
     }
 
     /// Whether the running program asked for mouse events.
@@ -372,7 +417,8 @@ mod tests {
     fn shell_round_trip() {
         let waker: Waker = Arc::new(|| {});
         let mut s = Session::new(80, 24).unwrap();
-        s.start_shell(waker).unwrap();
+        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
+        s.start_shell(waker, &shell).unwrap();
 
         let text = |s: &mut Session| -> String {
             s.drain();

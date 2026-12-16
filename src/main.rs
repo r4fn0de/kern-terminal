@@ -5,6 +5,7 @@
 //! one active), one view of it, and the handlers that move keys, scrolls and drags between the
 //! two.
 
+mod config;
 mod keymap;
 mod screen;
 mod session;
@@ -19,12 +20,12 @@ use rune::{
 };
 use rune_kit::Kit;
 
+use crate::config::Config;
 use crate::keymap::Keys;
 use crate::screen::{Caret, Line, RowStyle, Screen};
 use crate::session::Session;
 
-/// Terminal font size in points at zoom 1, and the cell height that goes with it.
-const FONT_SIZE: f32 = 13.0;
+/// Cell height in points at zoom 1 (the font size comes from the config).
 const CELL_H: f32 = 17.0;
 /// Characters in the invisible probe that measures the font's advance.
 const PROBE: usize = 64;
@@ -32,6 +33,8 @@ const PROBE: usize = 64;
 const TAB_H: f32 = 30.0;
 /// Width of the scrollbar.
 const BAR_W: f32 = 6.0;
+/// How many rows a single search into the scrollback may read, to keep Enter responsive.
+const SEARCH_ROWS: usize = 4000;
 
 #[derive(Clone, Copy)]
 struct Selection {
@@ -56,6 +59,12 @@ struct Pane {
     screen: Screen,
     selection: Option<Selection>,
     title: String,
+    /// A bell rang in this pane and nobody looked at it yet.
+    bell: bool,
+    /// The tab this pane belongs to: panes of one group sit side by side.
+    group: usize,
+    /// This pane's grid rect in window points, from its own layout handler.
+    grid: [f32; 4],
 }
 
 pub struct State {
@@ -67,17 +76,24 @@ pub struct State {
     /// Measured cell size in points; the width comes from the probe, the height from `CELL_H`
     /// and the zoom.
     cell: [f32; 2],
-    /// The grid's rect in window points, from its layout handler.
-    grid: [f32; 4],
+    /// Next tab group id; groups keep their id when panes come and go.
+    next_group: usize,
     /// Display scale, for the pixel size the pty and terminal are told.
     scale: f32,
     zoom: f32,
+    /// Settings read at startup, and the font family resolved from them once (the `Family`
+    /// type wants a `'static` name).
+    config: Config,
+    family: Option<&'static str>,
     /// Half-period phase of the cursor blink.
     blink_on: bool,
     /// Modifiers as of the last key event, for clicks that need ⌘.
     mods: Mods,
-    /// Where the last press landed, for double-click word selection.
+    /// Where and when the last press landed, and how many clicks it made in a row:
+    /// 1 starts a selection, 2 picks the word, 3 picks the line.
     last_press: (u16, u16),
+    last_click: std::time::Instant,
+    clicks: u8,
     /// The open search: its query and which match the user is on.
     /// The latest scroll offset of the wheel catcher in the view. It is always reset to 0, so
     /// any other value is the wheel delta since the last poll.
@@ -96,6 +112,11 @@ struct Search {
 
 impl State {
     fn new() -> Self {
+        let config = Config::load();
+        let family = config
+            .font
+            .clone()
+            .map(|name| &*Box::leak(name.into_boxed_str()));
         let mut session = Session::new(80, 24).expect("a terminal");
         let screen = session.snapshot();
         let pane = Pane {
@@ -103,22 +124,29 @@ impl State {
             title: String::from("shell"),
             session,
             selection: None,
+            bell: false,
+            group: 0,
+            grid: [0.0; 4],
         };
         State {
             panes: vec![pane],
             active: 0,
             keys: Keys::new().expect("a key encoder"),
             waker: None,
-            cell: [FONT_SIZE * 0.6, CELL_H],
-            grid: [0.0; 4],
+            cell: [config.font_size * 0.6, CELL_H],
+            next_group: 1,
             scale: 2.0,
-            zoom: 1.0,
+            zoom: config.zoom,
             blink_on: true,
             mods: Mods::default(),
             last_press: (0, 0),
+            last_click: std::time::Instant::now(),
+            clicks: 0,
             wheel: Rc::new(Cell::new(0.0)),
             search: None,
             matches: Vec::new(),
+            config,
+            family,
             title: String::from("kern"),
         }
     }
@@ -143,6 +171,70 @@ impl State {
         let screen = self.pane_mut().session.snapshot();
         self.pane_mut().screen = screen;
         self.find_matches();
+    }
+
+    /// Moves to the next (or previous) match: within the viewport when there is one, and
+    /// otherwise paging through the scrollback.
+    fn next_match(&mut self, forward: bool) {
+        let Some(search) = &self.search else { return };
+        let n = self.matches.len();
+        if n > 0 {
+            let cur = search.current.min(n - 1);
+            let next = if forward {
+                cur + 1
+            } else {
+                cur.wrapping_sub(1)
+            };
+            if next < n {
+                self.search.as_mut().expect("open").current = next;
+                return;
+            }
+        }
+        self.search_history(if forward { 1 } else { -1 });
+    }
+
+    /// Pages the viewport through the history looking for the query, then parks the viewport
+    /// on the match. One snapshot per page, so the cost stays in the tens of milliseconds.
+    fn search_history(&mut self, direction: isize) {
+        let Some(search) = &self.search else { return };
+        let query = search.query.to_lowercase();
+        if query.is_empty() {
+            return;
+        }
+        let rows = self.rows() as usize;
+        let history = self.pane().session.history_rows();
+        if history == 0 || rows == 0 {
+            return;
+        }
+        let mut back = self.pane().session.scrolled_back();
+        let mut budget = history.min(SEARCH_ROWS);
+        while budget > 0 {
+            let step = rows as isize;
+            back = (back as isize + direction * step).clamp(0, history as isize) as usize;
+            budget = budget.saturating_sub(rows);
+            let top = history - back;
+            self.pane_mut().session.scroll_to(top);
+            let screen = self.pane_mut().session.snapshot();
+            let hit = screen
+                .lines
+                .iter()
+                .position(|line| line.text.to_lowercase().contains(&query));
+            if let Some(y) = hit {
+                let target = top.saturating_sub(rows / 3) + y;
+                self.pane_mut().session.scroll_to(target.min(history));
+                self.pane_mut().screen = self.pane_mut().session.snapshot();
+                self.find_matches();
+                let current = self
+                    .matches
+                    .iter()
+                    .position(|&(row, _, _)| row as usize >= y.saturating_sub(rows / 3))
+                    .unwrap_or(0);
+                if let Some(search) = &mut self.search {
+                    search.current = current;
+                }
+                return;
+            }
+        }
     }
 
     /// Collects every place the query appears in the viewport. Search is viewport-only:
@@ -170,24 +262,47 @@ impl State {
         self.matches = found;
     }
 
-    fn new_pane(&mut self) {
+    /// Opens a pane in tab `group`, right after the focused pane when it is that tab.
+    fn open_pane(&mut self, group: usize) {
         let mut session =
             Session::new(self.cols().max(20), self.rows().max(5)).expect("a terminal");
+        let shell = self.config.shell();
         if let Some(waker) = &self.waker
-            && let Err(err) = session.start_shell(waker.clone())
+            && let Err(err) = session.start_shell(waker.clone(), &shell)
         {
             eprintln!("kern: could not start the shell: {err}");
         }
         let title = session.title.clone();
         let screen = session.snapshot();
-        self.panes.push(Pane {
+        let at = if group == self.active_group() {
+            self.active + 1
+        } else {
+            self.panes.len()
+        };
+        let pane = Pane {
             screen,
             title,
             session,
             selection: None,
-        });
-        self.active = self.panes.len() - 1;
-        self.fit();
+            bell: false,
+            group,
+            grid: [0.0; 4],
+        };
+        self.panes.insert(at, pane);
+        self.active = at;
+        self.fit_all();
+    }
+
+    fn new_tab(&mut self) {
+        let group = self.next_group;
+        self.next_group += 1;
+        self.open_pane(group);
+    }
+
+    /// Splits the focused pane: a new pane beside it in the same tab.
+    fn split(&mut self) {
+        let group = self.active_group();
+        self.open_pane(group);
     }
 
     fn close_pane(&mut self) {
@@ -198,38 +313,96 @@ impl State {
         if self.active >= self.panes.len() {
             self.active = self.panes.len() - 1;
         }
-        self.fit();
+        self.fit_all();
         self.refresh();
     }
 
-    fn select(&mut self, index: usize) {
-        if index < self.panes.len() && index != self.active {
+    /// Makes a pane the focused one, reading its screen again if it changed.
+    fn focus(&mut self, index: usize) {
+        if index != self.active && index < self.panes.len() {
             self.active = index;
             self.refresh();
         }
     }
 
-    /// A new grid size means a new terminal and pty size for the active pane.
-    fn on_grid_layout(&mut self, rect: [f32; 4], tx: &mut Tx) {
-        self.grid = rect;
-        self.scale = tx.scale();
-        self.fit();
+    fn select(&mut self, index: usize) {
+        if index < self.panes.len() {
+            self.panes[index].bell = false;
+            if index != self.active {
+                self.active = index;
+                self.refresh();
+            }
+        }
     }
 
-    fn fit(&mut self) {
-        let (w, h) = (self.grid[2], self.grid[3]);
+    /// Focuses the first pane of a tab.
+    fn select_group(&mut self, group: usize) {
+        if let Some(index) = self.panes.iter().position(|pane| pane.group == group) {
+            self.select(index);
+        }
+    }
+
+    fn active_group(&self) -> usize {
+        self.panes[self.active].group
+    }
+
+    /// Indices of the panes in the focused tab, left to right.
+    fn group_panes(&self) -> Vec<usize> {
+        let group = self.active_group();
+        (0..self.panes.len())
+            .filter(|&i| self.panes[i].group == group)
+            .collect()
+    }
+
+    /// The tab group ids, in the order they were opened.
+    fn groups(&self) -> Vec<usize> {
+        let mut out: Vec<usize> = Vec::new();
+        for pane in &self.panes {
+            if !out.contains(&pane.group) {
+                out.push(pane.group);
+            }
+        }
+        out
+    }
+
+    /// A pane's grid settled: remember its rect and refit it.
+    fn on_grid_layout(&mut self, index: usize, rect: [f32; 4], tx: &mut Tx) {
+        if let Some(pane) = self.panes.get_mut(index) {
+            pane.grid = rect;
+        }
+        self.scale = tx.scale();
+        self.fit(index);
+    }
+
+    /// Sizes one pane's terminal and pty from its grid rect and the measured cell.
+    fn fit(&mut self, index: usize) {
+        let Some(pane) = self.panes.get(index) else {
+            return;
+        };
+        let [_, _, w, h] = pane.grid;
         if w <= 0.0 || h <= 0.0 || self.cell[0] <= 0.0 {
             return;
         }
         let cols = (w / self.cell[0]).floor().max(1.0) as u16;
         let rows = (h / self.cell[1]).floor().max(1.0) as u16;
-        if cols == self.cols() && rows == self.rows() {
+        if cols == pane.session.cols && rows == pane.session.rows {
             return;
         }
         let cell_w = (self.cell[0] * self.scale).round() as u32;
         let cell_h = (self.cell[1] * self.scale).round() as u32;
-        self.pane_mut().session.resize(cols, rows, cell_w, cell_h);
-        self.refresh();
+        self.panes[index].session.resize(cols, rows, cell_w, cell_h);
+        // Every pane redraws, not just the focused one: a resize reflows them all.
+        let screen = self.panes[index].session.snapshot();
+        self.panes[index].screen = screen;
+        if index == self.active {
+            self.find_matches();
+        }
+    }
+
+    fn fit_all(&mut self) {
+        for index in 0..self.panes.len() {
+            self.fit(index);
+        }
     }
 
     fn set_zoom(&mut self, zoom: f32) {
@@ -239,29 +412,38 @@ impl State {
         }
         self.zoom = zoom;
         self.cell[1] = CELL_H * zoom;
-        self.fit();
+        self.fit_all();
     }
 
-    /// The pointer in window points, as a terminal cell.
-    fn cell_at(&self, x: f32, y: f32) -> (u16, u16) {
-        let col = ((x - self.grid[0]) / self.cell[0]).floor().max(0.0) as u16;
-        let row = ((y - self.grid[1]) / self.cell[1]).floor().max(0.0) as u16;
+    /// The pointer in window points, as a cell of pane `index`.
+    fn cell_at(&self, index: usize, x: f32, y: f32) -> (u16, u16) {
+        let pane = &self.panes[index];
+        let col = ((x - pane.grid[0]) / self.cell[0]).floor().max(0.0) as u16;
+        let row = ((y - pane.grid[1]) / self.cell[1]).floor().max(0.0) as u16;
         (
-            col.min(self.cols().saturating_sub(1)),
-            row.min(self.rows().saturating_sub(1)),
+            col.min(pane.session.cols.saturating_sub(1)),
+            row.min(pane.session.rows.saturating_sub(1)),
         )
     }
 
-    fn on_press(&mut self, button: PointerButton, ev: PointerEvent, _tx: &mut Tx) {
+    fn on_press(&mut self, index: usize, button: PointerButton, ev: PointerEvent, _tx: &mut Tx) {
+        // A press focuses the pane it lands in.
+        self.focus(index);
+        let grid = self.panes[index].grid;
         // A press outside the grid (a tab, the scrollbar) is not a terminal click.
-        if ev.window_y < self.grid[1] || ev.window_y > self.grid[1] + self.grid[3] {
+        if ev.window_y < grid[1] || ev.window_y > grid[1] + grid[3] {
             return;
         }
-        if ev.window_x > self.grid[0] + self.grid[2] - BAR_W * 2.0 {
+        if ev.window_x > grid[0] + grid[2] - BAR_W * 2.0 {
             return;
         }
-        let cell = self.cell_at(ev.window_x, ev.window_y);
+        let cell = self.cell_at(index, ev.window_x, ev.window_y);
+        let now = std::time::Instant::now();
+        let repeat =
+            cell == self.last_press && now.duration_since(self.last_click).as_millis() < 400;
+        self.clicks = if repeat { self.clicks % 3 + 1 } else { 1 };
         self.last_press = cell;
+        self.last_click = now;
         let Some(button) = mouse_button(button) else {
             return;
         };
@@ -280,15 +462,32 @@ impl State {
             }
             return;
         }
-        self.pane_mut().selection = Some(Selection {
-            anchor: cell,
-            head: cell,
-        });
+        match self.clicks {
+            2 => self.select_word(),
+            3 => self.select_line(cell.1),
+            _ => {
+                self.pane_mut().selection = Some(Selection {
+                    anchor: cell,
+                    head: cell,
+                })
+            }
+        }
     }
 
-    fn on_drag(&mut self, drag: &mut Drag, _tx: &mut Tx) {
+    fn on_drag(&mut self, index: usize, drag: &mut Drag, _tx: &mut Tx) {
+        self.focus(index);
+        let grid = self.panes[index].grid;
         let [x, y] = drag.window_point();
-        let cell = self.cell_at(x, y);
+        // Dragging past an edge scrolls the viewport; the selection stays in viewport cells,
+        // shortcut: it does not extend into the scrollback, upgrade with scrollback-aware rows.
+        if !self.pane().session.mouse_tracking() && self.pane().selection.is_some() {
+            if y < grid[1] {
+                self.scroll(1);
+            } else if y > grid[1] + grid[3] {
+                self.scroll(-1);
+            }
+        }
+        let cell = self.cell_at(index, x, y);
         let tracking = self.pane().session.mouse_tracking();
         if tracking {
             let mods = vt_mods(self.mods);
@@ -305,7 +504,14 @@ impl State {
         }
     }
 
-    fn on_drag_end(&mut self, _outcome: rune::DragOutcome, _tx: &mut Tx) {
+    fn on_drag_end(&mut self, index: usize, _outcome: rune::DragOutcome, tx: &mut Tx) {
+        self.focus(index);
+        if self.config.copy_on_select && !self.pane().session.mouse_tracking() {
+            let text = self.selected_text();
+            if !text.is_empty() {
+                tx.copy(text);
+            }
+        }
         if self.pane().session.mouse_tracking() {
             let cell = self.pane().screen.cursor.unwrap_or((0, 0));
             let mods = vt_mods(self.mods);
@@ -319,7 +525,7 @@ impl State {
     }
 
     /// Double click: select the word under the pointer.
-    fn select_word(&mut self, _tx: &mut Tx) {
+    fn select_word(&mut self) {
         let cell = self.last_press;
         let Some(line) = self.pane().screen.lines.get(cell.1 as usize) else {
             return;
@@ -330,6 +536,15 @@ impl State {
         let anchor = (from, cell.1);
         let head = (to.saturating_sub(1), cell.1);
         self.pane_mut().selection = Some(Selection { anchor, head });
+    }
+
+    /// Triple click: the whole line.
+    fn select_line(&mut self, y: u16) {
+        let cols = self.cols();
+        self.pane_mut().selection = Some(Selection {
+            anchor: (0, y),
+            head: (cols.saturating_sub(1), y),
+        });
     }
 
     fn select_all(&mut self) {
@@ -375,6 +590,19 @@ impl State {
         self.pane_mut().session.scroll(delta);
         self.refresh();
     }
+}
+
+/// Shows a desktop notification with the system's own tool.
+fn notify(title: &str, body: &str) {
+    let escape = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
+    let script = format!(
+        "display notification \"{}\" with title \"{}\"",
+        escape(body),
+        escape(title)
+    );
+    let _ = std::process::Command::new("osascript")
+        .args(["-e", &script])
+        .spawn();
 }
 
 fn open_url(url: &str) {
@@ -529,24 +757,34 @@ fn tab_bar(s: &State, k: &Kit) -> El {
         .padding(4.0)
         .gap(4.0)
         .fill(k.c.page);
-    for (i, pane) in s.panes.iter().enumerate() {
-        let active = i == s.active;
+    for group in s.groups() {
+        let active = group == s.active_group();
+        let pane = s.panes.iter().find(|pane| pane.group == group);
+        let title = pane.map(|pane| pane.title.clone()).unwrap_or_default();
+        let bell = s.panes.iter().any(|pane| pane.group == group && pane.bell);
+        let panes = s.panes.iter().filter(|pane| pane.group == group).count();
         bar = bar.child(
             row()
-                .key(format!("tab-{i}"))
+                .key(format!("tab-{group}"))
                 .h_full()
                 .padding(4.0)
                 .radius(6.0)
                 .fill(if active { k.c.layer_02 } else { k.c.page })
-                .on_press(move |s: &mut State, _tx: &mut Tx| s.select(i))
+                .on_press(move |s: &mut State, _tx: &mut Tx| s.select_group(group))
                 .child(
-                    text(pane.title.clone())
-                        .font(TextStyle::new(12.0, 500.0))
-                        .color(if active {
-                            k.c.text_base
-                        } else {
-                            k.c.text_muted
-                        }),
+                    text(if bell {
+                        format!("{title} •")
+                    } else if panes > 1 {
+                        format!("{title} ({panes})")
+                    } else {
+                        title
+                    })
+                    .font(TextStyle::new(12.0, 500.0))
+                    .color(if active {
+                        k.c.text_base
+                    } else {
+                        k.c.text_muted
+                    }),
                 ),
         );
     }
@@ -556,7 +794,7 @@ fn tab_bar(s: &State, k: &Kit) -> El {
             .h_full()
             .padding(4.0)
             .radius(6.0)
-            .on_press(|s: &mut State, _tx: &mut Tx| s.new_pane())
+            .on_press(|s: &mut State, _tx: &mut Tx| s.new_tab())
             .child(
                 text("+")
                     .font(TextStyle::new(13.0, 500.0))
@@ -564,6 +802,138 @@ fn tab_bar(s: &State, k: &Kit) -> El {
             ),
     );
     bar
+}
+
+/// The monospace font at the current size and zoom.
+fn font(s: &State) -> TextStyle {
+    let family = match s.family {
+        Some(name) => Family::Named(name),
+        None => Family::SystemMono,
+    };
+    TextStyle::new(s.config.font_size * s.zoom, 400.0)
+        .family(family)
+        .lh(CELL_H * s.zoom)
+}
+
+/// One pane: its rows in the terminal's colors, its probe, cursor, scrollbar and the
+/// wheel catcher that turns wheel events into scrolling.
+fn pane_grid(s: &State, index: usize, k: &Kit, colors: Colors) -> El {
+    let pane = &s.panes[index];
+    let font = font(s);
+    let line_h = CELL_H * s.zoom;
+    let grid = pane.grid;
+
+    let mut cell = col()
+        .key(format!("grid-{index}"))
+        .w_full()
+        .h_full()
+        .grow(1.0)
+        .shrink()
+        .fill(colors.bg)
+        .on_layout_tx(move |s: &mut State, rect, tx| s.on_grid_layout(index, rect, tx))
+        .on_any_press(move |s: &mut State, button, ev, tx| s.on_press(index, button, ev, tx))
+        .on_drag(move |s: &mut State, drag, tx| s.on_drag(index, drag, tx))
+        .on_drag_end(move |s: &mut State, outcome, tx| s.on_drag_end(index, outcome, tx));
+
+    let wheel = s.wheel.clone();
+    // Absolute, so its tall content scrolls inside the grid instead of stretching it.
+    let mut vt = col()
+        .key(format!("vt-{index}"))
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .scroll(ScrollSpec::default())
+        .on_scroll_offset(move |pos: ScrollPos| wheel.set(pos.offset[1]));
+    for (y, line) in pane.screen.lines.iter().enumerate() {
+        vt = vt.child(
+            rich(line.text.clone(), line_spans(line, y as u16, s, colors))
+                .key(format!("row-{index}-{y}"))
+                .font(font)
+                .radius(0.0)
+                .h(line_h),
+        );
+    }
+    // Room to scroll: the wheel catcher never moves the terminal itself.
+    vt = vt.child(col().key(format!("vt-room-{index}")).w_full().h(2000.0));
+    cell = cell.child(vt);
+
+    // An invisible row of one repeated glyph: its laid-out width is the font's advance, which
+    // is the terminal's cell width.
+    cell = cell.child(
+        text("M".repeat(PROBE))
+            .key(format!("probe-{index}"))
+            .absolute(0.0, 0.0)
+            .opacity(0.0)
+            .font(font)
+            .on_layout_tx(|s: &mut State, rect, _tx| {
+                if rect[2] > 0.0 {
+                    s.cell[0] = rect[2] / PROBE as f32;
+                    s.fit_all();
+                }
+            }),
+    );
+
+    // A bar or underline cursor is a shape; the block cursor inverts its cell in the text.
+    if let Some((x, y)) = pane
+        .screen
+        .cursor
+        .filter(|_| s.blink_on && index == s.active)
+    {
+        let [ox, oy, ..] = grid;
+        let [cw, ch] = s.cell;
+        let ink = color(pane.screen.cursor_color);
+        let shape = match pane.screen.caret {
+            Caret::Bar => Some(Shape::new().rect([0.0, 0.0, 2.0, ch], ink)),
+            Caret::Underline => Some(Shape::new().rect([0.0, ch - 2.0, cw, 2.0], ink)),
+            Caret::Block => None,
+        };
+        if let Some(shape) = shape {
+            cell = cell.child(
+                canvas(shape)
+                    .key(format!("caret-{index}"))
+                    .absolute(ox + x as f32 * cw, oy + y as f32 * ch)
+                    .size(cw, ch),
+            );
+        }
+    }
+
+    // Scrollbar: a thumb over the history, draggable to any row.
+    let history = pane.session.history_rows();
+    if history > 0 && grid[3] > 0.0 {
+        let rows = pane.session.rows as usize;
+        let total = history + rows;
+        let track = grid[3];
+        let back = pane.session.scrolled_back();
+        let thumb = (track * rows as f32 / total as f32).max(24.0);
+        let travel = (track - thumb).max(0.0);
+        let pos = (total - rows).max(1) as f32;
+        let top = travel * ((total - rows - back) as f32 / pos).clamp(0.0, 1.0);
+        cell = cell.child(
+            col()
+                .key(format!("thumb-{index}"))
+                .absolute(grid[2] - BAR_W - 2.0, top)
+                .size(BAR_W, thumb)
+                .radius(BAR_W / 2.0)
+                .fill(k.c.text_faint)
+                .on_drag(move |s: &mut State, drag, _tx| {
+                    let [_, y] = drag.window_point();
+                    let track = s.panes[index].grid[3];
+                    let rows = s.panes[index].session.rows as usize;
+                    let total = s.panes[index].session.history_rows() + rows;
+                    let thumb = (track * rows as f32 / total as f32).max(24.0);
+                    let travel = (track - thumb).max(1.0);
+                    let frac =
+                        ((y - s.panes[index].grid[1] - thumb / 2.0) / travel).clamp(0.0, 1.0);
+                    let row = (frac * (total - rows) as f32) as usize;
+                    s.panes[index].session.scroll_to(row);
+                    if index == s.active {
+                        s.refresh();
+                    }
+                }),
+        );
+    }
+
+    cell
 }
 
 fn view(s: &State, cx: &mut Cx<State>) -> El {
@@ -575,13 +945,6 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         hit: mix(k.c.page, k.c.warning.bg, 0.30),
         hit_current: mix(k.c.page, k.c.warning.bg, 0.70),
     };
-    let size = FONT_SIZE * s.zoom;
-    let line_h = CELL_H * s.zoom;
-    let font = TextStyle::new(size, 400.0)
-        .family(Family::SystemMono)
-        .lh(line_h);
-
-    let pane = s.pane();
     let mut root = col()
         .key("root")
         .w_full()
@@ -589,110 +952,11 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .fill(colors.bg)
         .child(tab_bar(s, &k));
 
-    let mut grid = col()
-        .key("grid")
-        .w_full()
-        .grow(1.0)
-        .shrink()
-        .fill(colors.bg)
-        .on_layout_tx(|s: &mut State, rect, tx| s.on_grid_layout(rect, tx))
-        .on_any_press(|s: &mut State, button, ev, tx| s.on_press(button, ev, tx))
-        .on_drag(|s: &mut State, drag, tx| s.on_drag(drag, tx))
-        .on_drag_end(|s: &mut State, outcome, tx| s.on_drag_end(outcome, tx))
-        .on_double_press(|s: &mut State, tx: &mut Tx| s.select_word(tx));
-
-    let wheel = s.wheel.clone();
-    // Absolute, so its tall content scrolls inside the grid instead of stretching it.
-    let mut vt = col()
-        .key("vt")
-        .absolute(0.0, 0.0)
-        .w_full()
-        .h_full()
-        .scroll(ScrollSpec::default())
-        .on_scroll_offset(move |pos: ScrollPos| wheel.set(pos.offset[1]));
-    for (y, line) in pane.screen.lines.iter().enumerate() {
-        vt = vt.child(
-            rich(line.text.clone(), line_spans(line, y as u16, s, colors))
-                .key(format!("row-{y}"))
-                .font(font)
-                .radius(0.0)
-                .h(line_h),
-        );
+    let mut strip = row().key("panes").w_full().grow(1.0).shrink();
+    for index in s.group_panes() {
+        strip = strip.child(pane_grid(s, index, &k, colors));
     }
-    // Room to scroll: the wheel catcher never moves the terminal itself.
-    vt = vt.child(col().key("vt-room").w_full().h(2000.0));
-    grid = grid.child(vt);
-
-    // An invisible row of one repeated glyph: its laid-out width is the font's advance, which
-    // is the terminal's cell width.
-    grid = grid.child(
-        text("M".repeat(PROBE))
-            .key("probe")
-            .absolute(0.0, 0.0)
-            .opacity(0.0)
-            .font(font)
-            .on_layout_tx(|s: &mut State, rect, _tx| {
-                if rect[2] > 0.0 {
-                    s.cell[0] = rect[2] / PROBE as f32;
-                    s.fit();
-                }
-            }),
-    );
-
-    // A bar or underline cursor is a shape; the block cursor inverts its cell in the text.
-    if let Some((x, y)) = pane.screen.cursor.filter(|_| s.blink_on) {
-        let [ox, oy, ..] = s.grid;
-        let [cw, ch] = s.cell;
-        let ink = color(pane.screen.cursor_color);
-        let shape = match pane.screen.caret {
-            Caret::Bar => Some(Shape::new().rect([0.0, 0.0, 2.0, ch], ink)),
-            Caret::Underline => Some(Shape::new().rect([0.0, ch - 2.0, cw, 2.0], ink)),
-            Caret::Block => None,
-        };
-        if let Some(shape) = shape {
-            grid = grid.child(
-                canvas(shape)
-                    .key("caret")
-                    .absolute(ox + x as f32 * cw, oy + y as f32 * ch)
-                    .size(cw, ch),
-            );
-        }
-    }
-
-    // Scrollbar: a thumb over the history, draggable to any row.
-    let history = pane.session.history_rows();
-    if history > 0 && s.grid[3] > 0.0 {
-        let rows = pane.session.rows as usize;
-        let total = history + rows;
-        let track = s.grid[3];
-        let back = pane.session.scrolled_back();
-        let thumb = (track * rows as f32 / total as f32).max(24.0);
-        let travel = (track - thumb).max(0.0);
-        let pos = (total - rows).max(1) as f32;
-        let top = travel * ((total - rows - back) as f32 / pos).clamp(0.0, 1.0);
-        grid = grid.child(
-            col()
-                .key("thumb")
-                .absolute(s.grid[2] - BAR_W - 2.0, top)
-                .size(BAR_W, thumb)
-                .radius(BAR_W / 2.0)
-                .fill(k.c.text_faint)
-                .on_drag(|s: &mut State, drag, _tx| {
-                    let [_, y] = drag.window_point();
-                    let track = s.grid[3];
-                    let rows = s.pane().session.rows as usize;
-                    let total = s.pane().session.history_rows() + rows;
-                    let thumb = (track * rows as f32 / total as f32).max(24.0);
-                    let travel = (track - thumb).max(1.0);
-                    let frac = ((y - s.grid[1] - thumb / 2.0) / travel).clamp(0.0, 1.0);
-                    let row = (frac * (total - rows) as f32) as usize;
-                    s.pane_mut().session.scroll_to(row);
-                    s.refresh();
-                }),
-        );
-    }
-
-    root = root.child(grid);
+    root = root.child(strip);
 
     if let Some(search) = &s.search {
         let count = s.matches.len();
@@ -706,7 +970,10 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         root = root.child(
             row()
                 .key("search")
-                .absolute(12.0, s.grid[1] + s.grid[3] - 34.0)
+                .absolute(
+                    12.0,
+                    s.panes[s.active].grid[1] + s.panes[s.active].grid[3] - 34.0,
+                )
                 .h(26.0)
                 .padding(6.0)
                 .radius(6.0)
@@ -723,7 +990,8 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
 
 fn setup(s: &mut State, waker: Waker) {
     s.waker = Some(waker.clone());
-    if let Err(err) = s.pane_mut().session.start_shell(waker) {
+    let shell = s.config.shell();
+    if let Err(err) = s.pane_mut().session.start_shell(waker, &shell) {
         eprintln!("kern: could not start the shell: {err}");
     }
 }
@@ -781,6 +1049,18 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             s.panes[i].title = title;
             changed = true;
         }
+        if s.panes[i].session.take_bell() && !s.panes[i].bell {
+            s.panes[i].bell = true;
+            changed = true;
+        }
+        if i == s.active {
+            if let Some(text) = s.panes[i].session.take_clipboard() {
+                tx.copy(text);
+            }
+            if let Some((title, body)) = s.panes[i].session.take_notify() {
+                notify(&title, &body);
+            }
+        }
     }
     if s.pane().screen.cursor.is_some() {
         let on = (t % 1.06) < 0.53;
@@ -813,12 +1093,7 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.search.is_some() && !ev.mods.cmd {
         match &ev.key {
             Key::Escape => s.search = None,
-            Key::Enter => {
-                if !s.matches.is_empty() {
-                    let current = &mut s.search.as_mut().expect("open").current;
-                    *current = (*current + 1) % s.matches.len();
-                }
-            }
+            Key::Enter => s.next_match(!ev.mods.shift),
             Key::Backspace => {
                 if let Some(search) = &mut s.search {
                     search.query.pop();
@@ -865,7 +1140,7 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             tx.read_clipboard(|s: &mut State, content, _tx| {
                 let text = content.text();
                 if !text.is_empty() {
-                    s.pane_mut().session.write(text.as_bytes());
+                    s.pane_mut().session.paste(text);
                 }
             });
             return true;
@@ -879,7 +1154,11 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             return true;
         }
         if ev.is_command('t') {
-            s.new_pane();
+            s.new_tab();
+            return true;
+        }
+        if ev.is_command('d') {
+            s.split();
             return true;
         }
         if ev.is_command('w') {
@@ -901,7 +1180,10 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         if let Key::Text(digits) = &ev.key
             && let Some(digit) = digits.chars().next().and_then(|c| c.to_digit(10))
         {
-            s.select(digit.saturating_sub(1) as usize);
+            let group = s.groups().get(digit.saturating_sub(1) as usize).copied();
+            if let Some(group) = group {
+                s.select_group(group);
+            }
             return true;
         }
     }
@@ -961,6 +1243,25 @@ fn spec() -> AppSpec<State> {
                 }
                 s.pane_mut().session.feed(&bytes);
                 s.refresh();
+            }),
+            ("split", |s: &mut State| {
+                s.pane_mut().session.feed_demo();
+                s.refresh();
+                s.split();
+                s.split();
+            }),
+            ("hsearch", |s: &mut State| {
+                let mut bytes = Vec::new();
+                for n in 0..120 {
+                    bytes.extend_from_slice(format!("linha {n:03}\r\n").as_bytes());
+                }
+                s.pane_mut().session.feed(&bytes);
+                s.search = Some(Search {
+                    query: String::from("linha 010"),
+                    current: 0,
+                });
+                s.refresh();
+                s.next_match(true);
             }),
             ("search", |s: &mut State| {
                 s.pane_mut().session.feed_demo();
