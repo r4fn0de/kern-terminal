@@ -1,6 +1,9 @@
+use std::collections::HashMap;
+use std::time::Instant;
+
 use rune::{Drag, Phase, PointerButton, PointerEvent, TextEdit, Tx, Waker, WheelEvent};
 
-use crate::config::{Config, ThemeMode};
+use crate::config::{Config, ThemeMode, WindowFrame};
 use crate::input::{mouse_button, vt_mods};
 use crate::keymap::Keys;
 use crate::platform::open_url;
@@ -8,6 +11,7 @@ use crate::screen::Screen;
 use crate::session::Session;
 use crate::settings;
 use crate::theme::terminal_theme_bytes;
+use crate::ui::tab_bar::compact_tab_title;
 use crate::ui::terminal::terminal_line_height;
 
 pub(crate) const CELL_H: f32 = 17.0;
@@ -18,8 +22,6 @@ pub(crate) const PROBE: usize = 64;
 pub(crate) const TAB_H: f32 = 40.0;
 /// Width of the scrollbar.
 pub(crate) const BAR_W: f32 = 6.0;
-/// How many rows a single search into the scrollback may read, to keep Enter responsive.
-pub(crate) const SEARCH_ROWS: usize = 4000;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Selection {
@@ -39,6 +41,26 @@ impl Selection {
 }
 
 /// One terminal: its shell, the last screen read from it, and this pane's own selection.
+pub(crate) struct TabMeta {
+    pub(crate) custom_name: Option<String>,
+    pub(crate) pinned: bool,
+    pub(crate) last_activity: Instant,
+    pub(crate) last_output: Option<Instant>,
+    pub(crate) unread: bool,
+}
+
+impl TabMeta {
+    fn new() -> Self {
+        Self {
+            custom_name: None,
+            pinned: false,
+            last_activity: Instant::now(),
+            last_output: None,
+            unread: false,
+        }
+    }
+}
+
 pub(crate) struct Pane {
     pub(crate) session: Session,
     pub(crate) screen: Screen,
@@ -55,6 +77,9 @@ pub(crate) struct Pane {
 pub struct State {
     pub(crate) panes: Vec<Pane>,
     pub(crate) active: usize,
+    pub(crate) tabs: HashMap<usize, TabMeta>,
+    pub(crate) renaming_group: Option<usize>,
+    pub(crate) rename_edit: TextEdit,
     pub(crate) keys: Keys,
     /// Kept from `setup` so a new tab can start its shell and wake the app.
     pub(crate) waker: Option<Waker>,
@@ -79,6 +104,8 @@ pub struct State {
     pub(crate) clicks: u8,
     /// The open search: its query and which match the user is on.
     pub(crate) search: Option<Search>,
+    /// A pane an action asked to close while its shell still had a command running.
+    pub(crate) confirm_close: Option<usize>,
     /// Every occurrence of the query in the viewport, as (row, first column, last column + 1).
     pub(crate) matches: Vec<(u16, u16, u16)>,
     pub(crate) title: String,
@@ -116,6 +143,12 @@ pub struct State {
 pub(crate) struct Search {
     pub(crate) query: String,
     pub(crate) current: usize,
+    /// Matching history rows (absolute from the top of the scrollback), scanned on Enter.
+    pub(crate) hits: Vec<usize>,
+    /// The hit parked in the viewport.
+    pub(crate) hit: usize,
+    /// The query `hits` was scanned for; a different query invalidates them.
+    pub(crate) scanned: String,
 }
 
 /// Whether a settings change can alter ghostty's snapshot or the terminal grid contents.
@@ -123,6 +156,8 @@ pub(crate) fn terminal_snapshot_config_changed(before: &Config, after: &Config) 
     before.theme != after.theme
         || before.font != after.font
         || before.font_size.to_bits() != after.font_size.to_bits()
+        || before.font_weight.to_bits() != after.font_weight.to_bits()
+        || before.line_height.to_bits() != after.line_height.to_bits()
         || before.zoom.to_bits() != after.zoom.to_bits()
         || before.cursor_style != after.cursor_style
         || before.cursor_blink != after.cursor_blink
@@ -159,6 +194,9 @@ impl State {
         State {
             panes: vec![pane],
             active: 0,
+            tabs: HashMap::from([(0, TabMeta::new())]),
+            renaming_group: None,
+            rename_edit: TextEdit::default(),
             keys: Keys::new().expect("a key encoder"),
             waker: None,
             cell: [config.font_size * 0.6, CELL_H],
@@ -170,6 +208,7 @@ impl State {
             last_click: std::time::Instant::now(),
             clicks: 0,
             search: None,
+            confirm_close: None,
             matches: Vec::new(),
             config,
             family,
@@ -245,6 +284,8 @@ impl State {
         let old_smooth_scrolling = self.config.smooth_scrolling;
         f(&mut self.config);
         self.config.font_size = self.config.font_size.clamp(10.0, 24.0);
+        self.config.font_weight = self.config.font_weight.clamp(100.0, 900.0);
+        self.config.line_height = self.config.line_height.clamp(0.8, 2.0);
         self.config.opacity = self.config.opacity.clamp(0.60, 1.00);
         self.config.zoom = self.zoom;
         let theme_changed = self.config.theme != before.theme;
@@ -325,78 +366,109 @@ impl State {
         self.find_matches();
     }
 
-    /// Moves to the next (or previous) match: within the viewport when there is one, and
-    /// otherwise paging through the scrollback.
+    /// Moves to the next (or previous) match. The first time for a query it scans the whole
+    /// scrollback and parks the viewport on the newest hit; after that it walks the hits.
     pub(crate) fn next_match(&mut self, forward: bool) {
-        let Some(search) = &self.search else { return };
-        let n = self.matches.len();
-        if n > 0 {
-            let cur = search.current.min(n - 1);
-            let next = if forward {
-                cur + 1
-            } else {
-                cur.wrapping_sub(1)
-            };
-            if next < n {
-                self.search.as_mut().expect("open").current = next;
-                return;
+        let (fresh, hit) = match &self.search {
+            Some(search) if search.scanned != search.query => (true, 0),
+            Some(search) if !search.hits.is_empty() => {
+                let n = search.hits.len();
+                (
+                    false,
+                    if forward {
+                        (search.hit + 1) % n
+                    } else {
+                        (search.hit + n - 1) % n
+                    },
+                )
             }
+            _ => return,
+        };
+        if fresh {
+            self.scan_history();
+        } else if let Some(search) = &mut self.search {
+            search.hit = hit;
         }
-        self.search_history(if forward { 1 } else { -1 });
+        let Some(&row) = self
+            .search
+            .as_ref()
+            .and_then(|search| search.hits.get(search.hit))
+        else {
+            return;
+        };
+        self.park_on(row);
     }
 
-    /// Pages the viewport through the history looking for the query, then parks the viewport
-    /// on the match. One snapshot per page, so the cost stays in the tens of milliseconds.
-    pub(crate) fn search_history(&mut self, direction: isize) {
-        let Some(search) = &self.search else { return };
-        let query = search.query.to_lowercase();
-        if query.is_empty() {
+    /// Scans the scrollback once for the query and keeps the matching history rows.
+    fn scan_history(&mut self) {
+        let Some(query) = self.search.as_ref().map(|search| search.query.clone()) else {
             return;
-        }
-        let rows = self.rows() as usize;
-        let history = self.pane().session.history_rows();
-        if history == 0 || rows == 0 {
-            return;
-        }
-        let mut back = self.pane().session.scrolled_back();
-        let mut budget = history.min(SEARCH_ROWS);
-        while budget > 0 {
-            let step = rows as isize;
-            back = (back as isize + direction * step).clamp(0, history as isize) as usize;
-            budget = budget.saturating_sub(rows);
-            let top = history - back;
-            self.pane_mut().session.scroll_to(top);
-            let screen = self.pane_mut().session.snapshot();
-            let hit = screen
-                .lines
-                .iter()
-                .position(|line| line.text.to_lowercase().contains(&query));
-            if let Some(y) = hit {
-                let target = top + y;
-                self.pane_mut().session.scroll_to(target.min(history));
-                self.pane_mut().screen = self.pane_mut().session.snapshot();
-                self.find_matches();
-                let current = self
-                    .matches
-                    .iter()
-                    .position(|&(row, _, _)| row as usize >= y.saturating_sub(rows / 3))
-                    .unwrap_or(0);
-                if let Some(search) = &mut self.search {
-                    search.current = current;
-                }
-                return;
-            }
-        }
-    }
-
-    /// Collects every place the query appears in the viewport. Search is viewport-only:
-    /// shortcut: no scrollback search, upgrade when ghostty-vt exposes a search API.
-    pub(crate) fn find_matches(&mut self) {
-        self.matches.clear();
-        let Some(search) = &self.search else { return };
-        let needle = search.query.to_lowercase();
+        };
+        let needle = query.to_lowercase();
         if needle.is_empty() {
             return;
+        }
+        let (screen, top) = self.pane_mut().session.history_snapshot();
+        let hits: Vec<usize> = screen
+            .lines
+            .iter()
+            .enumerate()
+            .filter(|(_, line)| line.text.to_lowercase().contains(&needle))
+            .map(|(index, _)| top + index)
+            .collect();
+        if let Some(search) = &mut self.search {
+            search.scanned = query;
+            search.hits = hits;
+            // Start on the newest hit, nearest the prompt the user is looking at.
+            search.hit = search.hits.len().saturating_sub(1);
+        }
+    }
+
+    /// Scrolls the viewport so history row `row` sits a third of the way down, then re-reads it.
+    fn park_on(&mut self, row: usize) {
+        let rows = self.rows() as usize;
+        let history = self.pane().session.history_rows();
+        let top = row.saturating_sub(rows / 3).min(history);
+        self.pane_mut().session.scroll_to(top);
+        self.pane_mut().screen = self.pane_mut().session.snapshot();
+        self.find_matches();
+        let line = row.saturating_sub(top);
+        let current = self
+            .matches
+            .iter()
+            .position(|&(y, _, _)| y as usize >= line)
+            .unwrap_or(0);
+        if let Some(search) = &mut self.search {
+            search.current = current;
+        }
+    }
+
+    /// The match the search bar shows: position and count, from the history scan once it ran.
+    pub(crate) fn search_position(&self) -> (usize, usize) {
+        match &self.search {
+            Some(search) if search.scanned == search.query && !search.hits.is_empty() => {
+                (search.hit, search.hits.len())
+            }
+            Some(search) => (search.current, self.matches.len()),
+            None => (0, 0),
+        }
+    }
+
+    /// Collects every place the query appears in the viewport, for highlighting.
+    pub(crate) fn find_matches(&mut self) {
+        self.matches.clear();
+        let Some(query) = self.search.as_ref().map(|search| search.query.clone()) else {
+            return;
+        };
+        let needle = query.to_lowercase();
+        if needle.is_empty() {
+            return;
+        }
+        if let Some(search) = &mut self.search
+            && search.scanned != search.query
+        {
+            search.hits.clear();
+            search.hit = 0;
         }
         let mut found = Vec::new();
         for (y, line) in self.pane().screen.lines.iter().enumerate() {
@@ -414,6 +486,81 @@ impl State {
             }
         }
         self.matches = found;
+    }
+
+    pub(crate) fn toggle_sidebar(&mut self, tx: &mut Tx) {
+        self.update_config(|config| config.sidebar = !config.sidebar);
+        self.notify_action(
+            if self.config.sidebar {
+                "Sidebar shown"
+            } else {
+                "Sidebar hidden"
+            },
+            tx,
+        );
+    }
+
+    pub(crate) fn tab_meta_mut(&mut self, group: usize) -> &mut TabMeta {
+        self.tabs.entry(group).or_insert_with(TabMeta::new)
+    }
+
+    pub(crate) fn toggle_pin_group(&mut self, group: usize) {
+        let meta = self.tab_meta_mut(group);
+        meta.pinned = !meta.pinned;
+    }
+
+    pub(crate) fn begin_rename_group(&mut self, group: usize) {
+        self.renaming_group = Some(group);
+        self.rename_edit.replace_text(self.tab_display_title(group));
+        self.rename_edit.focused = true;
+    }
+
+    pub(crate) fn commit_rename(&mut self) {
+        let Some(group) = self.renaming_group.take() else {
+            return;
+        };
+        let trimmed = self.rename_edit.text.trim().to_string();
+        self.tab_meta_mut(group).custom_name = (!trimmed.is_empty()).then_some(trimmed);
+        self.rename_edit.focused = false;
+    }
+
+    pub(crate) fn cancel_rename(&mut self) {
+        self.renaming_group = None;
+        self.rename_edit.focused = false;
+    }
+
+    pub(crate) fn tab_raw_title(&self, group: usize) -> &str {
+        self.panes
+            .iter()
+            .find(|pane| pane.group == group)
+            .map(|pane| pane.title.as_str())
+            .unwrap_or("")
+    }
+
+    pub(crate) fn tab_display_title(&self, group: usize) -> String {
+        if let Some(custom) = self
+            .tabs
+            .get(&group)
+            .and_then(|meta| meta.custom_name.as_deref())
+        {
+            return custom.to_string();
+        }
+        compact_tab_title(self.tab_raw_title(group)).to_string()
+    }
+
+    pub(crate) fn tab_subtitle(&self, group: usize) -> Option<String> {
+        let title = self.tab_raw_title(group).trim();
+        let is_path = |value: &str| {
+            value == "~" || value == "/" || value.starts_with("~/") || value.starts_with('/')
+        };
+        if let Some((prefix, suffix)) = title.split_once(':')
+            && prefix.contains('@')
+            && !prefix.chars().any(char::is_whitespace)
+            && (suffix.starts_with('~') || suffix.starts_with('/'))
+        {
+            return Some(suffix.to_string());
+        }
+        is_path(title).then(|| title.to_string())
     }
 
     /// Opens a pane in tab `group`, right after the focused pane when it is that tab.
@@ -447,6 +594,7 @@ impl State {
             group,
             grid: [0.0; 4],
         };
+        self.tab_meta_mut(group);
         self.panes.insert(at, pane);
         self.active = at;
         self.fit_all();
@@ -469,11 +617,38 @@ impl State {
             return;
         }
         self.panes.remove(self.active);
+        let live: std::collections::HashSet<usize> =
+            self.panes.iter().map(|pane| pane.group).collect();
+        self.tabs.retain(|group, _| live.contains(group));
+        if self
+            .renaming_group
+            .is_some_and(|group| !live.contains(&group))
+        {
+            self.cancel_rename();
+        }
         if self.active >= self.panes.len() {
             self.active = self.panes.len() - 1;
         }
         self.fit_all();
         self.refresh();
+    }
+
+    /// Closes the focused pane, asking first when a command is still running in it.
+    pub(crate) fn close_pane_or_confirm(&mut self) {
+        if self.panes.len() == 1 {
+            return;
+        }
+        if self.panes[self.active].session.foreground_job() {
+            self.confirm_close = Some(self.active);
+        } else {
+            self.close_pane();
+        }
+    }
+
+    /// Closes the pane the confirmation was about.
+    pub(crate) fn confirm_close_pane(&mut self) {
+        self.confirm_close = None;
+        self.close_pane();
     }
 
     /// Makes a pane the focused one, reading its screen again if it changed.
@@ -486,7 +661,15 @@ impl State {
 
     pub(crate) fn select(&mut self, index: usize) {
         if index < self.panes.len() {
-            self.panes[index].bell = false;
+            let group = self.panes[index].group;
+            for pane in &mut self.panes {
+                if pane.group == group {
+                    pane.bell = false;
+                }
+            }
+            if let Some(meta) = self.tabs.get_mut(&group) {
+                meta.unread = false;
+            }
             if index != self.active {
                 self.active = index;
                 self.refresh();
@@ -597,7 +780,7 @@ impl State {
             return;
         }
         self.zoom = zoom;
-        self.cell[1] = terminal_line_height(self.config.font_size, zoom);
+        self.cell[1] = terminal_line_height(self.config.font_size, zoom, self.config.line_height);
         self.fit_all();
     }
 
@@ -1001,11 +1184,41 @@ pub(crate) fn apply_config(s: &mut State, config: Config) {
             .map(|name| &*Box::leak(name.into_boxed_str()));
     }
     s.zoom = config.zoom;
-    s.cell[1] = terminal_line_height(config.font_size, config.zoom);
+    s.cell[1] = terminal_line_height(config.font_size, config.zoom, config.line_height);
     for pane in &mut s.panes {
         pane.session
             .apply_cursor_prefs(config.cursor_style, config.cursor_blink);
     }
     s.config = config;
     s.fit_all();
+}
+
+/// Rebuilds the saved window frame as the placement the app reopens at.
+pub(crate) fn saved_window_placement(frame: WindowFrame) -> rune::WindowPlacement {
+    rune::WindowPlacement {
+        position: frame.position,
+        content_position: frame.position,
+        content_size: frame.content_size,
+        scale: frame.scale,
+        maximized: frame.maximized,
+        full_screen: frame.full_screen,
+        ..Default::default()
+    }
+}
+
+/// Saves the window's frame whenever it moves or resizes, so the next launch reopens it there.
+pub(crate) fn remember_window_placement(
+    s: &mut State,
+    placement: rune::WindowPlacement,
+    _tx: &mut Tx,
+) -> bool {
+    s.config.window = Some(WindowFrame {
+        position: placement.position,
+        content_size: placement.content_size,
+        scale: placement.scale,
+        maximized: placement.maximized,
+        full_screen: placement.full_screen,
+    });
+    save_config_async(&s.config);
+    false
 }

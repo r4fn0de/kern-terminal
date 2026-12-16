@@ -2,6 +2,7 @@ use rune::{Color, El, TextStyle, Tx, col, row, text};
 use rune_kit::Kit;
 
 use crate::state::{State, TAB_H};
+use crate::ui::sidebar::sidebar_glyph;
 
 pub(crate) fn compact_tab_title(raw: &str) -> &str {
     let title = raw.trim();
@@ -55,21 +56,32 @@ pub(crate) fn tab_bar(s: &State, k: &Kit, inset: f32) -> El {
         .gap(6.0)
         .center_y()
         .window_drag()
-        // Room for the traffic lights, so the first tab starts after them.
-        .child(col().key("traffic-space").w(inset + 12.0));
+        // Room for the traffic lights, so the first control starts after them.
+        .child(col().key("traffic-space").w(inset + 12.0))
+        .child(
+            row()
+                .key("sidebar-toggle")
+                .w(28.0)
+                .h(28.0)
+                .center()
+                .radius(7.0)
+                .hover(k.c.hover)
+                .on_press(|s: &mut State, tx: &mut Tx| s.toggle_sidebar(tx))
+                .help("Show sidebar (⌘B)")
+                .child(sidebar_glyph(k.c.text_muted)),
+        );
     for group in s.groups() {
         let active = group == s.active_group();
         let pane = s.panes.iter().find(|pane| pane.group == group);
         let full_title = pane.map(|pane| pane.title.clone()).unwrap_or_default();
         let bell = s.panes.iter().any(|pane| pane.group == group && pane.bell);
         let panes = s.panes.iter().filter(|pane| pane.group == group).count();
-        let label = compact_tab_title(&full_title);
+        let label = s.tab_display_title(group);
         let help = if !full_title.is_empty() && full_title != label {
             full_title.clone()
         } else {
             String::from("Switch tab")
         };
-        let label = label.to_string();
         bar = bar.child(
             row()
                 .key(format!("tab-{group}"))

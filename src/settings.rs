@@ -7,7 +7,7 @@ use rune::{
 use rune_kit::{Button, ControlSize, Kit, SegmentedControl, Switch, TextInput};
 
 use crate::State;
-use crate::config::{CursorShape, ThemeMode};
+use crate::config::{Config, CursorShape, ThemeMode};
 
 /// The top-level pages in Settings.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -71,8 +71,11 @@ enum ControlKind {
     Shell,
     Theme,
     Opacity,
+    Sidebar,
     FontFamily,
     FontSize,
+    FontWeight,
+    LineHeight,
     CursorStyle,
     CursorBlink,
     SmoothScrolling,
@@ -123,6 +126,14 @@ const ROWS: &[RowSpec] = &[
         control: ControlKind::Opacity,
     },
     RowSpec {
+        section: SettingsSection::Appearance,
+        card: "Layout",
+        key: "sidebar",
+        title: "Sidebar",
+        description: "Show session sidebar instead of the top tab bar",
+        control: ControlKind::Sidebar,
+    },
+    RowSpec {
         section: SettingsSection::Typography,
         card: "Font",
         key: "font-family",
@@ -137,6 +148,22 @@ const ROWS: &[RowSpec] = &[
         title: "Font size",
         description: "Base point size before zoom",
         control: ControlKind::FontSize,
+    },
+    RowSpec {
+        section: SettingsSection::Typography,
+        card: "Font",
+        key: "font-weight",
+        title: "Font weight",
+        description: "Stroke weight of terminal text",
+        control: ControlKind::FontWeight,
+    },
+    RowSpec {
+        section: SettingsSection::Typography,
+        card: "Font",
+        key: "line-height",
+        title: "Line height",
+        description: "Vertical rhythm between terminal rows",
+        control: ControlKind::LineHeight,
     },
     RowSpec {
         section: SettingsSection::Terminal,
@@ -335,17 +362,11 @@ fn stepper_value(value: String, minus: El, plus: El, k: &Kit) -> El {
         .child(plus)
 }
 
-fn step_button(label: &'static str, delta: f32, opacity: bool, k: &Kit) -> El {
+fn step_button(label: &'static str, delta: f32, adjust: fn(&mut Config, f32), k: &Kit) -> El {
     Button::new(label)
         .control_size(ControlSize::Mini)
         .on_press(move |s: &mut State| {
-            s.update_config(|config| {
-                if opacity {
-                    config.opacity = ((config.opacity * 100.0).round() + delta) / 100.0;
-                } else {
-                    config.font_size = config.font_size.round() + delta;
-                }
-            });
+            s.update_config(|config| adjust(config, delta));
         })
         .build(k)
 }
@@ -394,11 +415,31 @@ fn control_for(spec: &RowSpec, s: &State, k: &Kit) -> El {
             let opacity = (s.config.opacity * 100.0).round() as i32;
             stepper_value(
                 format!("{opacity}%"),
-                step_button("−", -5.0, true, k),
-                step_button("+", 5.0, true, k),
+                step_button(
+                    "−",
+                    -5.0,
+                    |config, delta| {
+                        config.opacity = ((config.opacity * 100.0).round() + delta) / 100.0;
+                    },
+                    k,
+                ),
+                step_button(
+                    "+",
+                    5.0,
+                    |config, delta| {
+                        config.opacity = ((config.opacity * 100.0).round() + delta) / 100.0;
+                    },
+                    k,
+                ),
                 k,
             )
         }
+        ControlKind::Sidebar => switch_control(
+            "Sidebar",
+            s.config.sidebar,
+            |s| s.update_config(|config| config.sidebar = !config.sidebar),
+            k,
+        ),
         ControlKind::FontFamily => {
             let index = match s.config.font.as_deref() {
                 Some("SF Mono") => 1,
@@ -424,8 +465,67 @@ fn control_for(spec: &RowSpec, s: &State, k: &Kit) -> El {
             let size = s.config.font_size.round() as i32;
             stepper_value(
                 format!("{size} pt"),
-                step_button("−", -1.0, false, k),
-                step_button("+", 1.0, false, k),
+                step_button(
+                    "−",
+                    -1.0,
+                    |config, delta| config.font_size = config.font_size.round() + delta,
+                    k,
+                ),
+                step_button(
+                    "+",
+                    1.0,
+                    |config, delta| config.font_size = config.font_size.round() + delta,
+                    k,
+                ),
+                k,
+            )
+        }
+        ControlKind::FontWeight => {
+            let index = match s.config.font_weight.round() as i32 {
+                300 => 0,
+                500 => 2,
+                600 => 3,
+                700 => 4,
+                _ => 1,
+            };
+            SegmentedControl::new(
+                &["Light", "Regular", "Medium", "Semibold", "Bold"],
+                Some(index),
+            )
+            .label("Font weight")
+            .fit()
+            .on_pick(|s: &mut State, index, _tx| {
+                let weight = match index {
+                    0 => 300.0,
+                    2 => 500.0,
+                    3 => 600.0,
+                    4 => 700.0,
+                    _ => 400.0,
+                };
+                s.update_config(|config| config.font_weight = weight);
+            })
+            .build(k)
+        }
+        ControlKind::LineHeight => {
+            let value = format!("{:.2}×", s.config.line_height);
+            stepper_value(
+                value,
+                step_button(
+                    "−",
+                    -5.0,
+                    |config, delta| {
+                        config.line_height = ((config.line_height * 100.0).round() + delta) / 100.0;
+                    },
+                    k,
+                ),
+                step_button(
+                    "+",
+                    5.0,
+                    |config, delta| {
+                        config.line_height = ((config.line_height * 100.0).round() + delta) / 100.0;
+                    },
+                    k,
+                ),
                 k,
             )
         }
@@ -694,6 +794,8 @@ fn shortcuts_content(k: &Kit) -> Vec<El> {
                 shortcut_row("close-pane", "Close pane", "⌘W", k),
                 shortcut_row("switch-tab", "Switch tab", "⌘⇧[ / ⌘⇧]", k),
                 shortcut_row("jump-tab", "Jump to tab", "⌘1–9", k),
+                shortcut_row("toggle-sidebar", "Toggle sidebar", "⌘B", k),
+                shortcut_row("rename-session", "Rename session", "⌘R", k),
             ],
             k,
         ),
@@ -728,14 +830,24 @@ fn shortcuts_content(k: &Kit) -> Vec<El> {
 fn section_content(s: &State, k: &Kit) -> Vec<El> {
     match s.settings_section {
         SettingsSection::General => general_content(s, k),
-        SettingsSection::Appearance => vec![specs_card(
-            "appearance-theme",
-            "Theme",
-            SettingsSection::Appearance,
-            "Theme",
-            s,
-            k,
-        )],
+        SettingsSection::Appearance => vec![
+            specs_card(
+                "appearance-theme",
+                "Theme",
+                SettingsSection::Appearance,
+                "Theme",
+                s,
+                k,
+            ),
+            specs_card(
+                "appearance-layout",
+                "Layout",
+                SettingsSection::Appearance,
+                "Layout",
+                s,
+                k,
+            ),
+        ],
         SettingsSection::Typography => typography_content(s, k),
         SettingsSection::Terminal => vec![
             specs_card(

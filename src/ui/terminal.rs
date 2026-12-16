@@ -182,19 +182,26 @@ pub(crate) fn background_shape(s: &State, index: usize, c: Colors, line_h: f32) 
     shape
 }
 
-pub(crate) fn terminal_line_height(font_size: f32, zoom: f32) -> f32 {
-    CELL_H * zoom * (font_size.clamp(10.0, 24.0) / 13.0)
+pub(crate) fn terminal_line_height(font_size: f32, zoom: f32, line_height: f32) -> f32 {
+    CELL_H * zoom * (font_size.clamp(10.0, 24.0) / 13.0) * line_height.clamp(0.8, 2.0)
 }
 
-/// The monospace font at the current size and zoom.
+/// The monospace font at the current size, weight and line height.
 pub(crate) fn font(s: &State) -> TextStyle {
     let family = match s.family {
         Some(name) => Family::Named(name),
         None => Family::SystemMono,
     };
-    TextStyle::new(s.config.font_size * s.zoom, 400.0)
-        .family(family)
-        .lh(terminal_line_height(s.config.font_size, s.zoom))
+    TextStyle::new(
+        s.config.font_size * s.zoom,
+        s.config.font_weight.clamp(100.0, 900.0),
+    )
+    .family(family)
+    .lh(terminal_line_height(
+        s.config.font_size,
+        s.zoom,
+        s.config.line_height,
+    ))
 }
 
 pub(crate) fn visual_cell(line: &Line, x: u16) -> Option<(usize, u16)> {
@@ -217,7 +224,7 @@ pub(crate) fn visual_cell(line: &Line, x: u16) -> Option<(usize, u16)> {
 pub(crate) fn pane_grid(s: &State, index: usize, k: &Kit, colors: Colors) -> El {
     let pane = &s.panes[index];
     let font = font(s);
-    let line_h = terminal_line_height(s.config.font_size, s.zoom);
+    let line_h = terminal_line_height(s.config.font_size, s.zoom, s.config.line_height);
     let grid = pane.grid;
 
     let mut cell = col()

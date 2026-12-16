@@ -68,8 +68,8 @@ PY
 "$bin" --scene split --tree "$tmp/split.json" --settle >/dev/null 2>&1
 [ "$(rows "$tmp/split.json" | cut -d' ' -f1 | sort -u | tr '\n' ' ')" = "0 1 2 " ] || fail "split: expected three panes"
 
-# Searching the scrollback parks the viewport on the match.
+# Searching the scrollback parks the viewport with the match in the top third.
 "$bin" --scene hsearch --tree "$tmp/hsearch.json" --settle >/dev/null 2>&1
-rows "$tmp/hsearch.json" | grep -q '^0 0 linha 010' || fail "search: match not at the top"
+rows "$tmp/hsearch.json" | grep -Eq '^0 [0-9] linha 010' || fail "search: match not in the top third"
 
 echo "smoke: ok"

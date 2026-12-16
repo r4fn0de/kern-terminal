@@ -66,12 +66,29 @@ impl FromStr for CursorShape {
     }
 }
 
+/// Where the window was last left: position and content size in physical pixels, the
+/// display's scale, and the maximized/full-screen flags.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct WindowFrame {
+    pub position: (i32, i32),
+    pub content_size: (u32, u32),
+    pub scale: f64,
+    pub maximized: bool,
+    pub full_screen: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct Config {
     /// Font family; the system's monospace font when absent.
     pub font: Option<String>,
     /// Terminal font size in points.
     pub font_size: f32,
+    /// Font weight (100..=900); 400 is regular.
+    pub font_weight: f32,
+    /// Line height as a multiple of the font's own row height.
+    pub line_height: f32,
+    /// The window's last frame, so it reopens where it was left.
+    pub window: Option<WindowFrame>,
     /// Initial zoom factor.
     pub zoom: f32,
     /// Shell to run; `$SHELL` when absent.
@@ -90,6 +107,8 @@ pub struct Config {
     pub action_notices: bool,
     /// Whether trackpad and wheel scrolling glides line by line with momentum.
     pub smooth_scrolling: bool,
+    /// Whether the session sidebar replaces the top tab bar.
+    pub sidebar: bool,
 }
 
 impl Default for Config {
@@ -97,6 +116,9 @@ impl Default for Config {
         Config {
             font: None,
             font_size: 13.0,
+            font_weight: 400.0,
+            line_height: 1.0,
+            window: None,
             zoom: 1.0,
             shell: None,
             copy_on_select: false,
@@ -106,6 +128,7 @@ impl Default for Config {
             cursor_blink: true,
             action_notices: true,
             smooth_scrolling: true,
+            sidebar: true,
         }
     }
 }
@@ -120,6 +143,27 @@ fn bool_value(value: &str) -> Option<bool> {
 
 fn quoted(value: &str) -> String {
     format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+/// Parses `window = x, y, w, h, scale, maximized, fullscreen`; the last two are optional.
+fn window_value(value: &str) -> Option<WindowFrame> {
+    let parts: Vec<&str> = value.split(',').map(str::trim).collect();
+    if parts.len() < 5 {
+        return None;
+    }
+    Some(WindowFrame {
+        position: (parts[0].parse().ok()?, parts[1].parse().ok()?),
+        content_size: (parts[2].parse().ok()?, parts[3].parse().ok()?),
+        scale: parts[4].parse().ok()?,
+        maximized: parts
+            .get(5)
+            .and_then(|part| bool_value(part))
+            .unwrap_or(false),
+        full_screen: parts
+            .get(6)
+            .and_then(|part| bool_value(part))
+            .unwrap_or(false),
+    })
 }
 
 impl Config {
@@ -160,6 +204,21 @@ impl Config {
                         .map(|size: f32| size.clamp(10.0, 24.0))
                         .unwrap_or(self.font_size);
                 }
+                "font_weight" => {
+                    self.font_weight = value
+                        .parse()
+                        .map(|weight: f32| weight.clamp(100.0, 900.0))
+                        .unwrap_or(self.font_weight);
+                }
+                "line_height" => {
+                    self.line_height = value
+                        .parse()
+                        .map(|height: f32| height.clamp(0.8, 2.0))
+                        .unwrap_or(self.line_height);
+                }
+                "window" => {
+                    self.window = window_value(value).or(self.window);
+                }
                 "zoom" => self.zoom = value.parse().unwrap_or(self.zoom),
                 "shell" => {
                     self.shell = (!value.is_empty()).then(|| value.to_string());
@@ -188,6 +247,9 @@ impl Config {
                 "smooth_scrolling" => {
                     self.smooth_scrolling = bool_value(value).unwrap_or(self.smooth_scrolling);
                 }
+                "sidebar" => {
+                    self.sidebar = bool_value(value).unwrap_or(self.sidebar);
+                }
                 _ => {}
             }
         }
@@ -204,6 +266,7 @@ impl Config {
         out.push_str(&format!("cursor_blink = {}\n", self.cursor_blink));
         out.push_str(&format!("action_notices = {}\n", self.action_notices));
         out.push_str(&format!("smooth_scrolling = {}\n", self.smooth_scrolling));
+        out.push_str(&format!("sidebar = {}\n", self.sidebar));
         match &self.font {
             Some(font) => out.push_str(&format!("font = {}\n", quoted(font))),
             None => out.push_str("font = system\n"),
@@ -212,6 +275,26 @@ impl Config {
             "font_size = {:.0}\n",
             self.font_size.clamp(10.0, 24.0)
         ));
+        out.push_str(&format!(
+            "font_weight = {:.0}\n",
+            self.font_weight.clamp(100.0, 900.0)
+        ));
+        out.push_str(&format!(
+            "line_height = {:.2}\n",
+            self.line_height.clamp(0.8, 2.0)
+        ));
+        if let Some(window) = &self.window {
+            out.push_str(&format!(
+                "window = {}, {}, {}, {}, {}, {}, {}\n",
+                window.position.0,
+                window.position.1,
+                window.content_size.0,
+                window.content_size.1,
+                window.scale,
+                u8::from(window.maximized),
+                u8::from(window.full_screen),
+            ));
+        }
         out.push_str(&format!("zoom = {:.2}\n", self.zoom));
         if let Some(shell) = &self.shell {
             out.push_str(&format!("shell = {}\n", quoted(shell)));
@@ -257,6 +340,15 @@ mod tests {
         let mut config = Config {
             font: Some(String::from("JetBrains Mono")),
             font_size: 18.0,
+            font_weight: 600.0,
+            line_height: 1.25,
+            window: Some(WindowFrame {
+                position: (120, 80),
+                content_size: (1200, 800),
+                scale: 2.0,
+                maximized: false,
+                full_screen: true,
+            }),
             zoom: 1.2,
             shell: Some(String::from("/bin/zsh")),
             copy_on_select: true,
@@ -266,12 +358,16 @@ mod tests {
             cursor_blink: false,
             action_notices: false,
             smooth_scrolling: false,
+            sidebar: false,
         };
         let formatted = config.format();
         let mut round_trip = Config::default();
         round_trip.apply(&formatted);
         assert_eq!(round_trip.font, config.font);
         assert_eq!(round_trip.font_size, config.font_size);
+        assert_eq!(round_trip.font_weight, config.font_weight);
+        assert_eq!(round_trip.line_height, config.line_height);
+        assert_eq!(round_trip.window, config.window);
         assert_eq!(round_trip.zoom, config.zoom);
         assert_eq!(round_trip.shell, config.shell);
         assert_eq!(round_trip.copy_on_select, config.copy_on_select);
@@ -281,6 +377,7 @@ mod tests {
         assert_eq!(round_trip.cursor_blink, config.cursor_blink);
         assert_eq!(round_trip.action_notices, config.action_notices);
         assert_eq!(round_trip.smooth_scrolling, config.smooth_scrolling);
+        assert_eq!(round_trip.sidebar, config.sidebar);
 
         config.font = None;
         config.font_size = 30.0;

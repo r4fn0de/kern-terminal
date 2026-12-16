@@ -9,7 +9,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 
 use ghostty_vt::Terminal;
 use ghostty_vt::mouse;
-use ghostty_vt::render::{CellIterator, CursorVisualStyle, RenderState, RowIterator};
+use ghostty_vt::render::{CellIterator, CursorVisualStyle, Overscan, RenderState, RowIterator};
 use ghostty_vt::screen::CellWide;
 use ghostty_vt::terminal::{Event, Options as TermOptions, ScrollViewport};
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
@@ -20,6 +20,8 @@ use crate::screen::{Caret, Line, RowStyle, Run, Screen};
 
 /// Rows of scrollback kept by the terminal, in bytes of line storage.
 const SCROLLBACK_BYTES: usize = 8 * 1024 * 1024;
+/// How many scrollback rows a single search may read, to keep Enter responsive.
+const SCAN_ROWS: usize = 4000;
 
 pub struct Session {
     term: Terminal,
@@ -279,6 +281,62 @@ impl Session {
 
     pub fn history_rows(&self) -> usize {
         self.term.scrollback_rows().unwrap_or(0)
+    }
+
+    /// Reads the scrollback and the viewport in one pass, for searching history. `top` is the
+    /// history row of the first line, so line `i` sits at history row `top + i`.
+    /// shortcut: scans the newest `SCAN_ROWS` rows, raise it when older history matters.
+    pub fn history_snapshot(&mut self) -> (Screen, usize) {
+        let history = self.history_rows();
+        if history == 0 {
+            return (self.snapshot(), 0);
+        }
+        let back = self.scrolled_back();
+        // Scan from the bottom so the newest history is always included.
+        self.scroll_to(usize::MAX);
+        let above = history.min(SCAN_ROWS).min(u16::MAX as usize) as u16;
+        let _ = self.render.set_overscan(Overscan { above, below: 0 });
+        let screen = self.snapshot();
+        let _ = self.render.set_overscan(Overscan::default());
+        self.scroll_to(history.saturating_sub(back));
+        (screen, history - above as usize)
+    }
+
+    /// Whether a command is running in the foreground of this shell (not just the prompt):
+    /// the pty's foreground process group is not the shell's own.
+    pub fn foreground_job(&mut self) -> bool {
+        if let Some(child) = &mut self.child
+            && !matches!(child.try_wait(), Ok(None))
+        {
+            // The shell exited; there is no work left to protect.
+            return false;
+        }
+        #[cfg(unix)]
+        {
+            let Some(master) = &self.master else {
+                return false;
+            };
+            let Some(fd) = master.as_raw_fd() else {
+                return false;
+            };
+            // The shell is the pty's session leader, so its pid is its process group.
+            let Some(shell) = self
+                .child
+                .as_ref()
+                .and_then(|child| child.process_id())
+                .map(|pid| pid as libc::pid_t)
+            else {
+                return false;
+            };
+            let mut foreground: libc::pid_t = 0;
+            // SAFETY: TIOCGPGRP reads the live pty's foreground group into `foreground`.
+            let ok = unsafe { libc::ioctl(fd, libc::TIOCGPGRP as _, &mut foreground) } == 0;
+            ok && foreground > 0 && foreground != shell
+        }
+        #[cfg(not(unix))]
+        {
+            false
+        }
     }
 
     /// Takes the bell flag, if a BEL arrived.
@@ -608,6 +666,82 @@ mod tests {
 
         s.scroll_to(0);
         assert_eq!(s.scrolled_back(), s.history_rows());
+    }
+
+    #[test]
+    fn history_snapshot_reads_the_scrollback_above_the_viewport() {
+        let mut s = Session::new(20, 4).unwrap();
+        for n in 0..40 {
+            s.feed(format!("linha {n:03}\r\n").as_bytes());
+        }
+        let history = s.history_rows();
+        assert!(history > 0);
+        s.scroll(-3);
+        let back = s.scrolled_back();
+
+        let (screen, top) = s.history_snapshot();
+        assert_eq!(top, history.saturating_sub(SCAN_ROWS));
+        assert!(screen.lines.len() >= history);
+        assert!(screen.lines[0].text.starts_with("linha"));
+        assert!(
+            screen
+                .lines
+                .iter()
+                .any(|line| line.text.contains("linha 039")),
+            "the newest history must be scanned too"
+        );
+
+        // The overscan is reset for the next viewport snapshot, and the scroll position kept.
+        assert_eq!(s.snapshot().lines.len(), 4);
+        assert_eq!(s.scrolled_back(), back);
+    }
+
+    #[test]
+    fn foreground_job_is_false_without_a_shell() {
+        // No pty opened yet: nothing is running, so closing need not ask.
+        let mut s = Session::new(20, 4).unwrap();
+        assert!(!s.foreground_job());
+    }
+
+    #[test]
+    fn foreground_job_sees_a_running_command() {
+        let waker: Waker = Arc::new(|| {});
+        let mut s = Session::new(80, 24).unwrap();
+        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
+        s.start_shell(waker, &shell).unwrap();
+
+        let wait = |s: &mut Session, secs: u64, f: &dyn Fn(&mut Session) -> bool| -> bool {
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_secs(secs) {
+                s.drain();
+                if f(s) {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            false
+        };
+        assert!(
+            wait(&mut s, 10, &|s| {
+                s.snapshot()
+                    .lines
+                    .iter()
+                    .any(|line| !line.text.trim().is_empty())
+            }),
+            "the shell printed no prompt"
+        );
+        assert!(!s.foreground_job(), "at the prompt only the shell runs");
+
+        s.write(b"sleep 5\n");
+        assert!(
+            wait(&mut s, 5, &|s| s.foreground_job()),
+            "the running command was not seen"
+        );
+        s.write(&[0x03]);
+        assert!(
+            wait(&mut s, 5, &|s| !s.foreground_job()),
+            "the shell did not come back to the foreground"
+        );
     }
 
     #[test]

@@ -90,7 +90,11 @@ fn assert_caret_alignment(style: CursorShape, caret: Caret) {
 
     let grid = rt.state.pane().grid;
     let (x, y) = rt.state.pane().screen.cursor.expect("a visible cursor");
-    let line_h = terminal_line_height(rt.state.config.font_size, rt.state.zoom);
+    let line_h = terminal_line_height(
+        rt.state.config.font_size,
+        rt.state.zoom,
+        rt.state.config.line_height,
+    );
     let expected = [
         grid[0] + x as f32 * rt.state.cell[0],
         grid[1] + y as f32 * line_h,
@@ -133,6 +137,7 @@ fn command_key(key: Key) -> KeyEvent {
 #[test]
 fn tabs_have_standard_uniform_width_and_fixed_controls_stay_visible() {
     let mut rt = configured_runtime();
+    rt.state.config.sidebar = false;
     rt.update(|s, _| {
         s.new_tab();
         s.new_tab();
@@ -156,6 +161,7 @@ fn tabs_have_standard_uniform_width_and_fixed_controls_stay_visible() {
 #[test]
 fn compact_tabs_keep_full_shortened_title_in_tooltip() {
     let mut rt = configured_runtime();
+    rt.state.config.sidebar = false;
     rt.update(|s, _| {
         s.pane_mut().title = String::from("user@host:~/a/b/kern-terminal");
         s.pane_mut().session.title = String::from("user@host:~/a/b/kern-terminal");
@@ -185,6 +191,7 @@ fn compact_tabs_keep_full_shortened_title_in_tooltip() {
 fn long_program_titles_truncate_inside_the_standard_tab() {
     let long_title = "nvim src/main.rs --with-an-extremely-long-command-line-title-that-cannot-fit";
     let mut rt = configured_runtime();
+    rt.state.config.sidebar = false;
     rt.update(|s, _| {
         s.pane_mut().title = String::from(long_title);
         s.pane_mut().session.title = String::from(long_title);
@@ -220,6 +227,7 @@ fn long_program_titles_truncate_inside_the_standard_tab() {
 #[test]
 fn many_tabs_shrink_evenly_without_hiding_fixed_controls() {
     let mut rt = configured_runtime();
+    rt.state.config.sidebar = false;
     rt.update(|s, _| {
         for _ in 0..7 {
             s.new_tab();
@@ -597,4 +605,136 @@ fn command_c_shows_copied_toast_and_poll_clears_it() {
     }
     rt.frame(2.0);
     assert_eq!(rt.state.notice, None);
+}
+
+#[test]
+fn sidebar_renders_by_default_with_session_chrome() {
+    let mut rt = configured_runtime();
+    rt.frame(0.0);
+
+    for key in [
+        "sidebar",
+        "sidebar-tab-0",
+        "session-header",
+        "sidebar-toggle",
+        "tab-new",
+        "tab-settings",
+    ] {
+        assert!(rt.find(key).is_some(), "missing sidebar chrome key {key}");
+    }
+    assert!(
+        rt.find("tabs").is_none(),
+        "top tab bar renders while sidebar is on"
+    );
+}
+
+#[test]
+fn command_b_toggles_sidebar_and_top_tab_bar() {
+    let mut rt = configured_runtime();
+    rt.frame(0.0);
+    assert!(rt.find("sidebar").is_some());
+    assert!(rt.find("tabs").is_none());
+
+    rt.key(command_key(Key::Command('b')));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.find("sidebar").is_none());
+    assert!(rt.find("tabs").is_some());
+    assert!(!rt.state.config.sidebar);
+
+    rt.key(command_key(Key::Command('b')));
+    rt.frame(2.0 / 60.0);
+    assert!(rt.find("sidebar").is_some());
+    assert!(rt.find("tabs").is_none());
+    assert!(rt.state.config.sidebar);
+}
+
+#[test]
+fn clicking_sidebar_row_selects_group_and_clears_attention() {
+    let mut rt = configured_runtime();
+    rt.update(|s, _| {
+        s.new_tab();
+        let group = s.active_group();
+        s.tab_meta_mut(group).unread = true;
+        s.pane_mut().bell = true;
+        s.select_group(0);
+    });
+    rt.frame(0.0);
+    assert!(rt.state.tabs.get(&1).is_some_and(|meta| meta.unread));
+
+    let (x, y) = rt.find("sidebar-tab-1").expect("second sidebar row");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1.0 / 60.0);
+
+    assert_eq!(rt.state.active_group(), 1);
+    assert!(!rt.state.tabs.get(&1).is_some_and(|meta| meta.unread));
+    assert!(
+        !rt.state
+            .panes
+            .iter()
+            .any(|pane| pane.group == 1 && pane.bell)
+    );
+}
+
+#[test]
+fn secondary_click_pins_group_into_pinned_section() {
+    let mut rt = configured_runtime();
+    rt.update(|s, _| {
+        s.new_tab();
+        s.select_group(0);
+    });
+    rt.frame(0.0);
+    assert!(rt.find("sidebar-section-pinned").is_none());
+
+    let (x, y) = rt.find("sidebar-tab-1").expect("second sidebar row");
+    rt.secondary_down(x, y);
+    rt.secondary_up(x, y);
+    rt.frame(1.0 / 60.0);
+
+    assert!(rt.state.tabs.get(&1).is_some_and(|meta| meta.pinned));
+    assert!(rt.find("sidebar-section-pinned").is_some());
+}
+
+#[test]
+fn command_r_renames_session_and_escape_cancels() {
+    let mut rt = configured_runtime();
+    rt.frame(0.0);
+
+    rt.key(command_key(Key::Command('r')));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.renaming_group, Some(0));
+    assert!(rt.find("sidebar-rename-input").is_some());
+
+    rt.state.rename_edit.replace_text("");
+    for ch in "harp-review".chars() {
+        rt.key(KeyEvent {
+            key: Key::Text(ch.to_string()),
+            mods: Mods::default(),
+        });
+    }
+    rt.frame(2.0 / 60.0);
+    assert_eq!(rt.state.rename_edit.text, "harp-review");
+    rt.key(KeyEvent {
+        key: Key::Enter,
+        mods: Mods::default(),
+    });
+    rt.frame(3.0 / 60.0);
+    assert_eq!(rt.state.renaming_group, None);
+    assert_eq!(rt.state.tab_display_title(0), "harp-review");
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|element| element.text.as_deref() == Some("harp-review"))
+    );
+
+    rt.key(command_key(Key::Command('r')));
+    rt.frame(4.0 / 60.0);
+    rt.state.rename_edit.replace_text("discarded");
+    rt.key(KeyEvent {
+        key: Key::Escape,
+        mods: Mods::default(),
+    });
+    rt.frame(5.0 / 60.0);
+    assert_eq!(rt.state.renaming_group, None);
+    assert_eq!(rt.state.tab_display_title(0), "harp-review");
 }

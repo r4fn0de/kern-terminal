@@ -1,0 +1,2757 @@
+{
+  "accessibility": {
+    "bounds": [
+      0.0,
+      0.0,
+      900.0,
+      560.0
+    ],
+    "children": [
+      {
+        "bounds": [
+          0.0,
+          0.0,
+          900.0,
+          560.0
+        ],
+        "children": [
+          {
+            "bounds": [
+              0.0,
+              0.0,
+              900.0,
+              560.0
+            ],
+            "children": [
+              {
+                "bounds": [
+                  0.0,
+                  0.0,
+                  224.0,
+                  560.0
+                ],
+                "children": [
+                  {
+                    "bounds": [
+                      0.0,
+                      0.0,
+                      224.0,
+                      40.0
+                    ],
+                    "children": [
+                      {
+                        "bounds": [
+                          0.0,
+                          20.0,
+                          82.0,
+                          0.0
+                        ],
+                        "key": "traffic-space",
+                        "role": "group"
+                      },
+                      {
+                        "actions": [
+                          "click"
+                        ],
+                        "bounds": [
+                          156.0,
+                          6.0,
+                          28.0,
+                          28.0
+                        ],
+                        "key": "sidebar-toggle",
+                        "name": "Hide sidebar (⌘B)",
+                        "role": "button"
+                      },
+                      {
+                        "actions": [
+                          "click"
+                        ],
+                        "bounds": [
+                          188.0,
+                          6.0,
+                          28.0,
+                          28.0
+                        ],
+                        "children": [
+                          {
+                            "bounds": [
+                              197.7,
+                              11.9,
+                              8.7,
+                              16.3
+                            ],
+                            "name": "+",
+                            "role": "label"
+                          }
+                        ],
+                        "description": "New tab (⌘T)",
+                        "key": "tab-new",
+                        "name": "+",
+                        "role": "button"
+                      }
+                    ],
+                    "key": "sidebar-top",
+                    "role": "group"
+                  },
+                  {
+                    "actions": [
+                      "scroll-up",
+                      "scroll-down",
+                      "set-scroll-offset"
+                    ],
+                    "bounds": [
+                      0.0,
+                      40.0,
+                      224.0,
+                      484.0
+                    ],
+                    "children": [
+                      {
+                        "actions": [
+                          "scroll-into-view"
+                        ],
+                        "bounds": [
+                          8.0,
+                          44.0,
+                          208.0,
+                          57.0
+                        ],
+                        "children": [
+                          {
+                            "actions": [
+                              "scroll-into-view"
+                            ],
+                            "bounds": [
+                              18.0,
+                              47.8,
+                              50.3,
+                              14.4
+                            ],
+                            "name": "Sessions",
+                            "role": "label"
+                          },
+                          {
+                            "actions": [
+                              "scroll-into-view"
+                            ],
+                            "bounds": [
+                              73.3,
+                              47.8,
+                              4.8,
+                              14.4
+                            ],
+                            "name": "1",
+                            "role": "label"
+                          },
+                          {
+                            "actions": [
+                              "click",
+                              "context-menu",
+                              "scroll-into-view"
+                            ],
+                            "bounds": [
+                              8.0,
+                              69.0,
+                              208.0,
+                              32.0
+                            ],
+                            "children": [
+                              {
+                                "actions": [
+                                  "scroll-into-view"
+                                ],
+                                "bounds": [
+                                  18.0,
+                                  76.9,
+                                  135.8,
+                                  16.3
+                                ],
+                                "name": "kern",
+                                "role": "label"
+                              },
+                              {
+                                "actions": [
+                                  "scroll-into-view"
+                                ],
+                                "bounds": [
+                                  161.8,
+                                  78.1,
+                                  22.2,
+                                  13.8
+                                ],
+                                "name": "now",
+                                "role": "label"
+                              }
+                            ],
+                            "key": "sidebar-tab-0",
+                            "name": "kern now",
+                            "role": "button"
+                          }
+                        ],
+                        "key": "sidebar-section-sessions",
+                        "role": "group"
+                      }
+                    ],
+                    "key": "sidebar-list",
+                    "role": "scroll-view",
+                    "scroll": [
+                      0.0,
+                      0.0,
+                      0.0
+                    ],
+                    "states": [
+                      "clips"
+                    ]
+                  },
+                  {
+                    "bounds": [
+                      0.0,
+                      524.0,
+                      224.0,
+                      36.0
+                    ],
+                    "children": [
+                      {
+                        "bounds": [
+                          10.0,
+                          535.1,
+                          47.8,
+                          13.8
+                        ],
+                        "name": "1 session",
+                        "role": "label"
+                      },
+                      {
+                        "actions": [
+                          "click"
+                        ],
+                        "bounds": [
+                          186.0,
+                          528.0,
+                          28.0,
+                          28.0
+                        ],
+                        "children": [
+                          {
+                            "bounds": [
+                              195.9,
+                              533.9,
+                              8.2,
+                              16.3
+                            ],
+                            "name": "⚙",
+                            "role": "label"
+                          }
+                        ],
+                        "description": "Settings (⌘,)",
+                        "key": "tab-settings",
+                        "name": "⚙",
+                        "role": "button"
+                      }
+                    ],
+                    "key": "sidebar-footer",
+                    "role": "group"
+                  }
+                ],
+                "key": "sidebar",
+                "role": "group"
+              },
+              {
+                "bounds": [
+                  224.0,
+                  0.0,
+                  676.0,
+                  560.0
+                ],
+                "children": [
+                  {
+                    "bounds": [
+                      224.0,
+                      6.0,
+                      670.0,
+                      548.0
+                    ],
+                    "children": [
+                      {
+                        "bounds": [
+                          224.0,
+                          6.0,
+                          670.0,
+                          38.0
+                        ],
+                        "children": [
+                          {
+                            "bounds": [
+                              238.0,
+                              16.9,
+                              28.0,
+                              16.3
+                            ],
+                            "name": "kern",
+                            "role": "label"
+                          },
+                          {
+                            "bounds": [
+                              812.5,
+                              17.8,
+                              67.5,
+                              14.4
+                            ],
+                            "name": "Active · now",
+                            "role": "label"
+                          }
+                        ],
+                        "key": "session-header",
+                        "role": "group"
+                      },
+                      {
+                        "bounds": [
+                          224.0,
+                          44.0,
+                          670.0,
+                          510.0
+                        ],
+                        "children": [
+                          {
+                            "bounds": [
+                              232.0,
+                              52.0,
+                              654.0,
+                              494.0
+                            ],
+                            "children": [
+                              {
+                                "actions": [
+                                  "context-menu"
+                                ],
+                                "bounds": [
+                                  232.0,
+                                  52.0,
+                                  654.0,
+                                  494.0
+                                ],
+                                "children": [
+                                  {
+                                    "bounds": [
+                                      232.0,
+                                      52.0,
+                                      0.0,
+                                      0.0
+                                    ],
+                                    "key": "cell-bg-0",
+                                    "role": "image"
+                                  },
+                                  {
+                                    "bounds": [
+                                      232.0,
+                                      52.0,
+                                      654.0,
+                                      17.0
+                                    ],
+                                    "key": "row-0-0",
+                                    "name": "linha 002                                                                       ",
+                                    "role": "label"
+                                  },
+                                  {
+                                    "bounds": [
+                                      232.0,
+                                      69.0,
+                                      654.0,
+                                      17.0
+                                    ],
+                                    "key": "row-0-1",
+                                    "name": "linha 003                                                                       ",
+                                    "role": "label"
+                                  },
+                                  {
+                                    "bounds": [
+                                      232.0,
+                                      86.0,
+                                      654.0,
+                                      17.0
+                                    ],
+                                    "key": "row-0-2",
+                                    "name": "linha 004                                                                       ",
+                                    "role": "label"
+                                  },
+                                  {
+                                    "bounds": [
+                                      232.0,
+                                      103.0,
+                                      654.0,
+                                      17.0
+                                    ],
+                                    "key": "row-0-3",
+                                    "name": "linha 005                                                                       ",
+                                    "role": "label"
+                                  },
+                                  {
+                                    "bounds": [
+                                      232.0,
+                                      120.0,
+                                      654.0,
+                                      17.0
+                                    ],
+                                    "key": "row-0-4",
+                                    "name": "linha 006                                                                       ",
+                                    "role": "label"
+                                  },
+                                  {
+                                    "bounds": [
+                                      232.0,
+                                      137.0,
+                                      654.0,
+                                      17.0
+                                    ],
+                                    "key": "row-0-5",
+                                    "name": "linha 007                                                                       ",
+                                    "role": "label"
+                                  },
+                                  {
+                                    "bounds": [
+                                      232.0,
+                                      154.0,
+                                      654.0,
+                                      17.0
+                                    ],
+                                    "key": "row-0-6",
+                                    "name": "linha 008                                                                       ",
+                                    "role": "label"
+                                  },
+                                  {
+                                    "bounds": [
+                                      232.0,
+                                      171.0,
+                                      654.0,
+                                      17.0
+                                    ],
+                                    "key": "row-0-7",
+                                    "name": "linha 009                                                                       ",
+                                    "role": "label"
+                                  },
+                                  {
+                                    "bounds": [
+                                      232.0,
+                                      188.0,
+                                      654.0,
+                                      17.0
+                                    ],
+                                    "key": "row-0-8",
+                                    "name": "linha 010                                                                       ",
+                                    "role": "label"
+                                  },
+                                  {
+                                    "bounds": [
+                                      232.0,
+                                      205.0,
+                                      654.0,
+                                      17.0
+                                    ],
+                                    "key": "row-0-9",
+                                    "name": "linha 011                                                                       ",
+                                    "role": "label"
+                                  },
+                                  {
+                                    "bounds": [
+                                      232.0,
+                                      222.0,
+                                      654.0,
+                                      17.0
+                                    ],
+                                    "key": "row-0-10",
+                                    "name": "linha 012                                                                       ",
+                                    "role": "label"
+                                  },
+                                  {
+                                    "bounds": [
+                                      232.0,
+                                      239.0,
+                                      654.0,
+                                      17.0
+                                    ],
+                                    "key": "row-0-11",
+                                    "name": "linha 013                                                                       ",
+                                    "role": "label"
+                                  },
+                                  {
+                                    "bounds": [
+                                      232.0,
+                                      256.0,
+                                      654.0,
+                                      17.0
+                                    ],
+                                    "key": "row-0-12",
+                                    "name": "linha 014                                                                       ",
+                                    "role": "label"
+                                  },
+                                  {
+                                    "bounds": [
+                                      232.0,
+                                      273.0,
+                                      654.0,
+                                      17.0
+                                    ],
+                                    "key": "row-0-13",
+                                    "name": "linha 015                                                                       ",
+                                    "role": "label"
+                                  },
+                                  {
+                                    "bounds": [
+                                      232.0,
+                                      290.0,
+                                      654.0,
+                                      17.0
+                                    ],
+                                    "key": "row-0-14",
+                                    "name": "linha 016                                                                       ",
+                                    "role": "label"
+                                  },
+                                  {
+                                    "bounds": [
+                                      232.0,
+                                      307.0,
+                                      654.0,
+                                      17.0
+                                    ],
+                                    "key": "row-0-15",
+                                    "name": "linha 017                                                                       ",
+                                    "role": "label"
+                                  },
+                                  {
+                                    "bounds": [
+                                      232.0,
+                                      324.0,
+                                      654.0,
+                                      17.0
+                                    ],
+                                    "key": "row-0-16",
+                                    "name": "linha 018                                                                       ",
+                                    "role": "label"
+                                  },
+                                  {
+                                    "bounds": [
+                                      232.0,
+                                      341.0,
+                                      654.0,
+                                      17.0
+                                    ],
+                                    "key": "row-0-17",
+                                    "name": "linha 019                                                                       ",
+                                    "role": "label"
+                                  },
+                                  {
+                                    "bounds": [
+                                      232.0,
+                                      358.0,
+                                      654.0,
+                                      17.0
+                                    ],
+                                    "key": "row-0-18",
+                                    "name": "linha 020                                                                       ",
+                                    "role": "label"
+                                  },
+                                  {
+                                    "bounds": [
+                                      232.0,
+                                      375.0,
+                                      654.0,
+                                      17.0
+                                    ],
+                                    "key": "row-0-19",
+                                    "name": "linha 021                                                                       ",
+                                    "role": "label"
+                                  },
+                                  {
+                                    "bounds": [
+                                      232.0,
+                                      392.0,
+                                      654.0,
+                                      17.0
+                                    ],
+                                    "key": "row-0-20",
+                                    "name": "linha 022                                                                       ",
+                                    "role": "label"
+                                  },
+                                  {
+                                    "bounds": [
+                                      232.0,
+                                      409.0,
+                                      654.0,
+                                      17.0
+                                    ],
+                                    "key": "row-0-21",
+                                    "name": "linha 023                                                                       ",
+                                    "role": "label"
+                                  },
+                                  {
+                                    "bounds": [
+                                      232.0,
+                                      426.0,
+                                      654.0,
+                                      17.0
+                                    ],
+                                    "key": "row-0-22",
+                                    "name": "linha 024                                                                       ",
+                                    "role": "label"
+                                  },
+                                  {
+                                    "bounds": [
+                                      232.0,
+                                      443.0,
+                                      654.0,
+                                      17.0
+                                    ],
+                                    "key": "row-0-23",
+                                    "name": "linha 025                                                                       ",
+                                    "role": "label"
+                                  },
+                                  {
+                                    "bounds": [
+                                      232.0,
+                                      443.0,
+                                      7.8,
+                                      17.0
+                                    ],
+                                    "key": "ime-0",
+                                    "role": "group"
+                                  }
+                                ],
+                                "key": "grid-0",
+                                "role": "group"
+                              }
+                            ],
+                            "key": "panes",
+                            "role": "group"
+                          }
+                        ],
+                        "key": "terminal-area",
+                        "role": "group"
+                      }
+                    ],
+                    "key": "card",
+                    "role": "group"
+                  }
+                ],
+                "key": "body",
+                "role": "group"
+              },
+              {
+                "bounds": [
+                  12.0,
+                  -34.0,
+                  94.3,
+                  28.0
+                ],
+                "children": [
+                  {
+                    "bounds": [
+                      22.0,
+                      -27.5,
+                      74.3,
+                      15.0
+                    ],
+                    "name": "linha 010   1/1",
+                    "role": "label"
+                  }
+                ],
+                "key": "search",
+                "role": "group"
+              }
+            ],
+            "key": "root",
+            "role": "group"
+          }
+        ],
+        "key": "kit-root",
+        "role": "group"
+      },
+      {
+        "bounds": [
+          0.0,
+          0.0,
+          1.0,
+          1.0
+        ],
+        "role": "status",
+        "states": [
+          "live-polite"
+        ]
+      }
+    ],
+    "name": "kern",
+    "role": "window"
+  },
+  "anim_t": 0.0,
+  "animating": false,
+  "dark_system": true,
+  "elements": [
+    {
+      "backdropBlur": 0.0,
+      "baseline": 20.0,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "kit-root",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root",
+      "radius": 0.0,
+      "rect": [
+        0.0,
+        0.0,
+        900.0,
+        560.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 20.0,
+      "blur": 0.0,
+      "fill": "#121314b8",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "root",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root",
+      "radius": 0.0,
+      "rect": [
+        0.0,
+        0.0,
+        900.0,
+        560.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 20.0,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "sidebar",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/sidebar",
+      "radius": 0.0,
+      "rect": [
+        0.0,
+        0.0,
+        224.0,
+        560.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 20.0,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "sidebar-top",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/sidebar/sidebar-top",
+      "radius": 0.0,
+      "rect": [
+        0.0,
+        0.0,
+        224.0,
+        40.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "traffic-space",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/sidebar/sidebar-top/traffic-space",
+      "radius": 0.0,
+      "rect": [
+        0.0,
+        20.0,
+        82.0,
+        0.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/sidebar/sidebar-top/#1",
+      "radius": 0.0,
+      "rect": [
+        82.0,
+        20.0,
+        74.0,
+        0.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 25.5,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/sidebar/sidebar-top/#2",
+      "radius": 0.0,
+      "rect": [
+        156.0,
+        6.0,
+        60.0,
+        28.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 25.5,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "help": "Hide sidebar (⌘B)",
+      "inert": false,
+      "key": "sidebar-toggle",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/sidebar/sidebar-top/#2/sidebar-toggle",
+      "radius": 7.0,
+      "rect": [
+        156.0,
+        6.0,
+        28.0,
+        28.0
+      ],
+      "role": "button",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/sidebar/sidebar-top/#2/sidebar-toggle/#0",
+      "radius": 0.0,
+      "rect": [
+        163.0,
+        14.5,
+        14.0,
+        11.0
+      ],
+      "role": "image",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 24.38,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "help": "New tab (⌘T)",
+      "inert": false,
+      "key": "tab-new",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/sidebar/sidebar-top/#2/tab-new",
+      "radius": 7.0,
+      "rect": [
+        188.0,
+        6.0,
+        28.0,
+        28.0
+      ],
+      "role": "button",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 24.38,
+      "blur": 0.0,
+      "color": "#a2a5aaff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/sidebar/sidebar-top/#2/tab-new/#0",
+      "radius": 0.0,
+      "rect": [
+        197.66,
+        11.88,
+        8.68,
+        16.25
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "+",
+      "textSize": [
+        8.68,
+        16.25
+      ],
+      "textStyle": {
+        "family": "Inter",
+        "italic": false,
+        "lineHeight": 16.25,
+        "size": 13.0,
+        "tracking": 0.0,
+        "weight": 500.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 58.81,
+      "blur": 0.0,
+      "clips": true,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "sidebar-list",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/sidebar/sidebar-list",
+      "radius": 0.0,
+      "rect": [
+        0.0,
+        40.0,
+        224.0,
+        484.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 58.81,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "sidebar-section-sessions",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/sidebar/sidebar-list/sidebar-section-sessions",
+      "radius": 0.0,
+      "rect": [
+        8.0,
+        44.0,
+        208.0,
+        57.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 58.81,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/sidebar/sidebar-list/sidebar-section-sessions/#0",
+      "radius": 0.0,
+      "rect": [
+        8.0,
+        44.0,
+        208.0,
+        22.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 58.81,
+      "blur": 0.0,
+      "color": "#a2a5aacc",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/sidebar/sidebar-list/sidebar-section-sessions/#0/#0",
+      "radius": 0.0,
+      "rect": [
+        18.0,
+        47.81,
+        50.28,
+        14.38
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "Sessions",
+      "textSize": [
+        50.28,
+        14.38
+      ],
+      "textStyle": {
+        "family": "Inter",
+        "italic": false,
+        "lineHeight": 14.38,
+        "size": 11.5,
+        "tracking": 0.0,
+        "weight": 650.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 58.81,
+      "blur": 0.0,
+      "color": "#a2a5aacc",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/sidebar/sidebar-list/sidebar-section-sessions/#0/#1",
+      "radius": 0.0,
+      "rect": [
+        73.28,
+        47.81,
+        4.77,
+        14.38
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "1",
+      "textSize": [
+        4.77,
+        14.38
+      ],
+      "textStyle": {
+        "family": "Inter",
+        "italic": false,
+        "lineHeight": 14.38,
+        "size": 11.5,
+        "tracking": 0.0,
+        "weight": 500.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/sidebar/sidebar-list/sidebar-section-sessions/#0/#2",
+      "radius": 0.0,
+      "rect": [
+        83.05,
+        55.0,
+        122.95,
+        0.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 89.38,
+      "blur": 0.0,
+      "borderColor": "#ffffff0e",
+      "fill": "#ffffff0d",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "sidebar-tab-0",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/sidebar/sidebar-list/sidebar-section-sessions/sidebar-tab-0",
+      "radius": 8.0,
+      "rect": [
+        8.0,
+        69.0,
+        208.0,
+        32.0
+      ],
+      "role": "button",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 89.38,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/sidebar/sidebar-list/sidebar-section-sessions/sidebar-tab-0/#0",
+      "radius": 0.0,
+      "rect": [
+        18.0,
+        76.88,
+        188.0,
+        16.25
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 89.38,
+      "blur": 0.0,
+      "color": "#eff0f2ff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/sidebar/sidebar-list/sidebar-section-sessions/sidebar-tab-0/#0/#0",
+      "radius": 0.0,
+      "rect": [
+        18.0,
+        76.88,
+        135.8,
+        16.25
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "kern",
+      "textSize": [
+        28.04,
+        16.25
+      ],
+      "textStyle": {
+        "family": "Inter",
+        "italic": false,
+        "lineHeight": 16.25,
+        "size": 13.0,
+        "tracking": 0.0,
+        "weight": 600.0
+      },
+      "truncate": true
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 88.63,
+      "blur": 0.0,
+      "color": "#a2a5aacc",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/sidebar/sidebar-list/sidebar-section-sessions/sidebar-tab-0/#0/#1",
+      "radius": 0.0,
+      "rect": [
+        161.8,
+        78.13,
+        22.2,
+        13.75
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "now",
+      "textSize": [
+        22.2,
+        13.75
+      ],
+      "textStyle": {
+        "family": "Inter",
+        "italic": false,
+        "lineHeight": 13.75,
+        "size": 11.0,
+        "tracking": 0.0,
+        "weight": 430.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/sidebar/sidebar-list/sidebar-section-sessions/sidebar-tab-0/#0/#2",
+      "radius": 0.0,
+      "rect": [
+        192.0,
+        78.0,
+        14.0,
+        14.0
+      ],
+      "role": "image",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 545.63,
+      "blur": 0.0,
+      "borderColor": "#ffffff0e",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "sidebar-footer",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/sidebar/sidebar-footer",
+      "radius": 0.0,
+      "rect": [
+        0.0,
+        524.0,
+        224.0,
+        36.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 545.63,
+      "blur": 0.0,
+      "color": "#a2a5aacc",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/sidebar/sidebar-footer/#0",
+      "radius": 0.0,
+      "rect": [
+        10.0,
+        535.13,
+        47.77,
+        13.75
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "1 session",
+      "textSize": [
+        47.77,
+        13.75
+      ],
+      "textStyle": {
+        "family": "Inter",
+        "italic": false,
+        "lineHeight": 13.75,
+        "size": 11.0,
+        "tracking": 0.0,
+        "weight": 430.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/sidebar/sidebar-footer/#1",
+      "radius": 0.0,
+      "rect": [
+        57.77,
+        542.0,
+        128.23,
+        0.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 546.38,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "help": "Settings (⌘,)",
+      "inert": false,
+      "key": "tab-settings",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/sidebar/sidebar-footer/tab-settings",
+      "radius": 7.0,
+      "rect": [
+        186.0,
+        528.0,
+        28.0,
+        28.0
+      ],
+      "role": "button",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 546.38,
+      "blur": 0.0,
+      "color": "#a2a5aaff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/sidebar/sidebar-footer/tab-settings/#0",
+      "radius": 0.0,
+      "rect": [
+        195.9,
+        533.88,
+        8.2,
+        16.25
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "⚙",
+      "textSize": [
+        8.2,
+        16.25
+      ],
+      "textStyle": {
+        "family": "Apple Symbols",
+        "italic": false,
+        "lineHeight": 16.25,
+        "size": 13.0,
+        "tracking": 0.0,
+        "weight": 400.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 29.38,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "body",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/body",
+      "radius": 0.0,
+      "rect": [
+        224.0,
+        0.0,
+        676.0,
+        560.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 29.38,
+      "blur": 0.0,
+      "borderColor": "#ffffff0e",
+      "fill": "#1c1d20f2",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "card",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/body/card",
+      "radius": 10.0,
+      "rect": [
+        224.0,
+        6.0,
+        670.0,
+        548.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 29.38,
+      "blur": 0.0,
+      "borderColor": "#ffffff0e",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "session-header",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/body/card/session-header",
+      "radius": 0.0,
+      "rect": [
+        224.0,
+        6.0,
+        670.0,
+        38.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 29.38,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/body/card/session-header/#0",
+      "radius": 0.0,
+      "rect": [
+        238.0,
+        16.88,
+        566.52,
+        16.25
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 29.38,
+      "blur": 0.0,
+      "color": "#eff0f2ff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/body/card/session-header/#0/#0",
+      "radius": 0.0,
+      "rect": [
+        238.0,
+        16.88,
+        28.04,
+        16.25
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "kern",
+      "textSize": [
+        28.04,
+        16.25
+      ],
+      "textStyle": {
+        "family": "Inter",
+        "italic": false,
+        "lineHeight": 16.25,
+        "size": 13.0,
+        "tracking": 0.0,
+        "weight": 600.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 28.81,
+      "blur": 0.0,
+      "color": "#a2a5aaff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/body/card/session-header/#1",
+      "radius": 0.0,
+      "rect": [
+        812.52,
+        17.81,
+        67.48,
+        14.38
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "Active · now",
+      "textSize": [
+        67.48,
+        14.38
+      ],
+      "textStyle": {
+        "family": "Inter",
+        "italic": false,
+        "lineHeight": 14.38,
+        "size": 11.5,
+        "tracking": 0.0,
+        "weight": 480.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 65.5,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "terminal-area",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/body/card/terminal-area",
+      "radius": 0.0,
+      "rect": [
+        224.0,
+        44.0,
+        670.0,
+        510.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 65.5,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "panes",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/body/card/terminal-area/panes",
+      "radius": 0.0,
+      "rect": [
+        232.0,
+        52.0,
+        654.0,
+        494.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 65.5,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "grid-0",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/body/card/terminal-area/panes/grid-0",
+      "radius": 0.0,
+      "rect": [
+        232.0,
+        52.0,
+        654.0,
+        494.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "cell-bg-0",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/body/card/terminal-area/panes/grid-0/cell-bg-0",
+      "radius": 0.0,
+      "rect": [
+        232.0,
+        52.0,
+        0.0,
+        0.0
+      ],
+      "role": "image",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 65.5,
+      "blur": 0.0,
+      "color": "#ffffffff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "row-0-0",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/body/card/terminal-area/panes/grid-0/row-0-0",
+      "radius": 0.0,
+      "rect": [
+        232.0,
+        52.0,
+        654.0,
+        17.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "linha 002                                                                       ",
+      "textSize": [
+        642.89,
+        17.0
+      ],
+      "textStyle": {
+        "family": ".SF NS Mono",
+        "italic": false,
+        "lineHeight": 17.0,
+        "size": 13.0,
+        "tracking": 0.0,
+        "weight": 400.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 82.5,
+      "blur": 0.0,
+      "color": "#ffffffff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "row-0-1",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/body/card/terminal-area/panes/grid-0/row-0-1",
+      "radius": 0.0,
+      "rect": [
+        232.0,
+        69.0,
+        654.0,
+        17.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "linha 003                                                                       ",
+      "textSize": [
+        642.89,
+        17.0
+      ],
+      "textStyle": {
+        "family": ".SF NS Mono",
+        "italic": false,
+        "lineHeight": 17.0,
+        "size": 13.0,
+        "tracking": 0.0,
+        "weight": 400.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 99.5,
+      "blur": 0.0,
+      "color": "#ffffffff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "row-0-2",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/body/card/terminal-area/panes/grid-0/row-0-2",
+      "radius": 0.0,
+      "rect": [
+        232.0,
+        86.0,
+        654.0,
+        17.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "linha 004                                                                       ",
+      "textSize": [
+        642.89,
+        17.0
+      ],
+      "textStyle": {
+        "family": ".SF NS Mono",
+        "italic": false,
+        "lineHeight": 17.0,
+        "size": 13.0,
+        "tracking": 0.0,
+        "weight": 400.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 116.5,
+      "blur": 0.0,
+      "color": "#ffffffff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "row-0-3",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/body/card/terminal-area/panes/grid-0/row-0-3",
+      "radius": 0.0,
+      "rect": [
+        232.0,
+        103.0,
+        654.0,
+        17.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "linha 005                                                                       ",
+      "textSize": [
+        642.89,
+        17.0
+      ],
+      "textStyle": {
+        "family": ".SF NS Mono",
+        "italic": false,
+        "lineHeight": 17.0,
+        "size": 13.0,
+        "tracking": 0.0,
+        "weight": 400.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 133.5,
+      "blur": 0.0,
+      "color": "#ffffffff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "row-0-4",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/body/card/terminal-area/panes/grid-0/row-0-4",
+      "radius": 0.0,
+      "rect": [
+        232.0,
+        120.0,
+        654.0,
+        17.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "linha 006                                                                       ",
+      "textSize": [
+        642.89,
+        17.0
+      ],
+      "textStyle": {
+        "family": ".SF NS Mono",
+        "italic": false,
+        "lineHeight": 17.0,
+        "size": 13.0,
+        "tracking": 0.0,
+        "weight": 400.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 150.5,
+      "blur": 0.0,
+      "color": "#ffffffff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "row-0-5",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/body/card/terminal-area/panes/grid-0/row-0-5",
+      "radius": 0.0,
+      "rect": [
+        232.0,
+        137.0,
+        654.0,
+        17.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "linha 007                                                                       ",
+      "textSize": [
+        642.89,
+        17.0
+      ],
+      "textStyle": {
+        "family": ".SF NS Mono",
+        "italic": false,
+        "lineHeight": 17.0,
+        "size": 13.0,
+        "tracking": 0.0,
+        "weight": 400.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 167.5,
+      "blur": 0.0,
+      "color": "#ffffffff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "row-0-6",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/body/card/terminal-area/panes/grid-0/row-0-6",
+      "radius": 0.0,
+      "rect": [
+        232.0,
+        154.0,
+        654.0,
+        17.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "linha 008                                                                       ",
+      "textSize": [
+        642.89,
+        17.0
+      ],
+      "textStyle": {
+        "family": ".SF NS Mono",
+        "italic": false,
+        "lineHeight": 17.0,
+        "size": 13.0,
+        "tracking": 0.0,
+        "weight": 400.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 184.5,
+      "blur": 0.0,
+      "color": "#ffffffff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "row-0-7",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/body/card/terminal-area/panes/grid-0/row-0-7",
+      "radius": 0.0,
+      "rect": [
+        232.0,
+        171.0,
+        654.0,
+        17.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "linha 009                                                                       ",
+      "textSize": [
+        642.89,
+        17.0
+      ],
+      "textStyle": {
+        "family": ".SF NS Mono",
+        "italic": false,
+        "lineHeight": 17.0,
+        "size": 13.0,
+        "tracking": 0.0,
+        "weight": 400.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 201.5,
+      "blur": 0.0,
+      "color": "#ffffffff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "row-0-8",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/body/card/terminal-area/panes/grid-0/row-0-8",
+      "radius": 0.0,
+      "rect": [
+        232.0,
+        188.0,
+        654.0,
+        17.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "linha 010                                                                       ",
+      "textSize": [
+        642.89,
+        17.0
+      ],
+      "textStyle": {
+        "family": ".SF NS Mono",
+        "italic": false,
+        "lineHeight": 17.0,
+        "size": 13.0,
+        "tracking": 0.0,
+        "weight": 400.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 218.5,
+      "blur": 0.0,
+      "color": "#ffffffff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "row-0-9",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/body/card/terminal-area/panes/grid-0/row-0-9",
+      "radius": 0.0,
+      "rect": [
+        232.0,
+        205.0,
+        654.0,
+        17.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "linha 011                                                                       ",
+      "textSize": [
+        642.89,
+        17.0
+      ],
+      "textStyle": {
+        "family": ".SF NS Mono",
+        "italic": false,
+        "lineHeight": 17.0,
+        "size": 13.0,
+        "tracking": 0.0,
+        "weight": 400.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 235.5,
+      "blur": 0.0,
+      "color": "#ffffffff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "row-0-10",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/body/card/terminal-area/panes/grid-0/row-0-10",
+      "radius": 0.0,
+      "rect": [
+        232.0,
+        222.0,
+        654.0,
+        17.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "linha 012                                                                       ",
+      "textSize": [
+        642.89,
+        17.0
+      ],
+      "textStyle": {
+        "family": ".SF NS Mono",
+        "italic": false,
+        "lineHeight": 17.0,
+        "size": 13.0,
+        "tracking": 0.0,
+        "weight": 400.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 252.5,
+      "blur": 0.0,
+      "color": "#ffffffff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "row-0-11",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/body/card/terminal-area/panes/grid-0/row-0-11",
+      "radius": 0.0,
+      "rect": [
+        232.0,
+        239.0,
+        654.0,
+        17.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "linha 013                                                                       ",
+      "textSize": [
+        642.89,
+        17.0
+      ],
+      "textStyle": {
+        "family": ".SF NS Mono",
+        "italic": false,
+        "lineHeight": 17.0,
+        "size": 13.0,
+        "tracking": 0.0,
+        "weight": 400.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 269.5,
+      "blur": 0.0,
+      "color": "#ffffffff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "row-0-12",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/body/card/terminal-area/panes/grid-0/row-0-12",
+      "radius": 0.0,
+      "rect": [
+        232.0,
+        256.0,
+        654.0,
+        17.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "linha 014                                                                       ",
+      "textSize": [
+        642.89,
+        17.0
+      ],
+      "textStyle": {
+        "family": ".SF NS Mono",
+        "italic": false,
+        "lineHeight": 17.0,
+        "size": 13.0,
+        "tracking": 0.0,
+        "weight": 400.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 286.5,
+      "blur": 0.0,
+      "color": "#ffffffff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "row-0-13",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/body/card/terminal-area/panes/grid-0/row-0-13",
+      "radius": 0.0,
+      "rect": [
+        232.0,
+        273.0,
+        654.0,
+        17.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "linha 015                                                                       ",
+      "textSize": [
+        642.89,
+        17.0
+      ],
+      "textStyle": {
+        "family": ".SF NS Mono",
+        "italic": false,
+        "lineHeight": 17.0,
+        "size": 13.0,
+        "tracking": 0.0,
+        "weight": 400.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 303.5,
+      "blur": 0.0,
+      "color": "#ffffffff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "row-0-14",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/body/card/terminal-area/panes/grid-0/row-0-14",
+      "radius": 0.0,
+      "rect": [
+        232.0,
+        290.0,
+        654.0,
+        17.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "linha 016                                                                       ",
+      "textSize": [
+        642.89,
+        17.0
+      ],
+      "textStyle": {
+        "family": ".SF NS Mono",
+        "italic": false,
+        "lineHeight": 17.0,
+        "size": 13.0,
+        "tracking": 0.0,
+        "weight": 400.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 320.5,
+      "blur": 0.0,
+      "color": "#ffffffff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "row-0-15",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/body/card/terminal-area/panes/grid-0/row-0-15",
+      "radius": 0.0,
+      "rect": [
+        232.0,
+        307.0,
+        654.0,
+        17.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "linha 017                                                                       ",
+      "textSize": [
+        642.89,
+        17.0
+      ],
+      "textStyle": {
+        "family": ".SF NS Mono",
+        "italic": false,
+        "lineHeight": 17.0,
+        "size": 13.0,
+        "tracking": 0.0,
+        "weight": 400.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 337.5,
+      "blur": 0.0,
+      "color": "#ffffffff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "row-0-16",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/body/card/terminal-area/panes/grid-0/row-0-16",
+      "radius": 0.0,
+      "rect": [
+        232.0,
+        324.0,
+        654.0,
+        17.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "linha 018                                                                       ",
+      "textSize": [
+        642.89,
+        17.0
+      ],
+      "textStyle": {
+        "family": ".SF NS Mono",
+        "italic": false,
+        "lineHeight": 17.0,
+        "size": 13.0,
+        "tracking": 0.0,
+        "weight": 400.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 354.5,
+      "blur": 0.0,
+      "color": "#ffffffff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "row-0-17",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/body/card/terminal-area/panes/grid-0/row-0-17",
+      "radius": 0.0,
+      "rect": [
+        232.0,
+        341.0,
+        654.0,
+        17.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "linha 019                                                                       ",
+      "textSize": [
+        642.89,
+        17.0
+      ],
+      "textStyle": {
+        "family": ".SF NS Mono",
+        "italic": false,
+        "lineHeight": 17.0,
+        "size": 13.0,
+        "tracking": 0.0,
+        "weight": 400.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 371.5,
+      "blur": 0.0,
+      "color": "#ffffffff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "row-0-18",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/body/card/terminal-area/panes/grid-0/row-0-18",
+      "radius": 0.0,
+      "rect": [
+        232.0,
+        358.0,
+        654.0,
+        17.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "linha 020                                                                       ",
+      "textSize": [
+        642.89,
+        17.0
+      ],
+      "textStyle": {
+        "family": ".SF NS Mono",
+        "italic": false,
+        "lineHeight": 17.0,
+        "size": 13.0,
+        "tracking": 0.0,
+        "weight": 400.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 388.5,
+      "blur": 0.0,
+      "color": "#ffffffff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "row-0-19",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/body/card/terminal-area/panes/grid-0/row-0-19",
+      "radius": 0.0,
+      "rect": [
+        232.0,
+        375.0,
+        654.0,
+        17.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "linha 021                                                                       ",
+      "textSize": [
+        642.89,
+        17.0
+      ],
+      "textStyle": {
+        "family": ".SF NS Mono",
+        "italic": false,
+        "lineHeight": 17.0,
+        "size": 13.0,
+        "tracking": 0.0,
+        "weight": 400.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 405.5,
+      "blur": 0.0,
+      "color": "#ffffffff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "row-0-20",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/body/card/terminal-area/panes/grid-0/row-0-20",
+      "radius": 0.0,
+      "rect": [
+        232.0,
+        392.0,
+        654.0,
+        17.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "linha 022                                                                       ",
+      "textSize": [
+        642.89,
+        17.0
+      ],
+      "textStyle": {
+        "family": ".SF NS Mono",
+        "italic": false,
+        "lineHeight": 17.0,
+        "size": 13.0,
+        "tracking": 0.0,
+        "weight": 400.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 422.5,
+      "blur": 0.0,
+      "color": "#ffffffff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "row-0-21",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/body/card/terminal-area/panes/grid-0/row-0-21",
+      "radius": 0.0,
+      "rect": [
+        232.0,
+        409.0,
+        654.0,
+        17.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "linha 023                                                                       ",
+      "textSize": [
+        642.89,
+        17.0
+      ],
+      "textStyle": {
+        "family": ".SF NS Mono",
+        "italic": false,
+        "lineHeight": 17.0,
+        "size": 13.0,
+        "tracking": 0.0,
+        "weight": 400.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 439.5,
+      "blur": 0.0,
+      "color": "#ffffffff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "row-0-22",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/body/card/terminal-area/panes/grid-0/row-0-22",
+      "radius": 0.0,
+      "rect": [
+        232.0,
+        426.0,
+        654.0,
+        17.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "linha 024                                                                       ",
+      "textSize": [
+        642.89,
+        17.0
+      ],
+      "textStyle": {
+        "family": ".SF NS Mono",
+        "italic": false,
+        "lineHeight": 17.0,
+        "size": 13.0,
+        "tracking": 0.0,
+        "weight": 400.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 456.5,
+      "blur": 0.0,
+      "color": "#ffffffff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "row-0-23",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/body/card/terminal-area/panes/grid-0/row-0-23",
+      "radius": 0.0,
+      "rect": [
+        232.0,
+        443.0,
+        654.0,
+        17.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "linha 025                                                                       ",
+      "textSize": [
+        642.89,
+        17.0
+      ],
+      "textStyle": {
+        "family": ".SF NS Mono",
+        "italic": false,
+        "lineHeight": 17.0,
+        "size": 13.0,
+        "tracking": 0.0,
+        "weight": 400.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 65.5,
+      "blur": 0.0,
+      "color": "#ffffffff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "probe-0",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 0.0,
+      "path": "kit-root/root/body/card/terminal-area/panes/grid-0/probe-0",
+      "radius": 0.0,
+      "rect": [
+        232.0,
+        52.0,
+        514.31,
+        17.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "MMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMM",
+      "textSize": [
+        514.31,
+        17.0
+      ],
+      "textStyle": {
+        "family": ".SF NS Mono",
+        "italic": false,
+        "lineHeight": 17.0,
+        "size": 13.0,
+        "tracking": 0.0,
+        "weight": 400.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "ime-0",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/body/card/terminal-area/panes/grid-0/ime-0",
+      "radius": 0.0,
+      "rect": [
+        232.0,
+        443.0,
+        7.8,
+        17.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": -16.0,
+      "blur": 0.0,
+      "borderColor": "#ffffff0d",
+      "fill": "#1c1d20f5",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "search",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/search",
+      "radius": 8.0,
+      "rect": [
+        12.0,
+        -34.0,
+        94.34,
+        28.0
+      ],
+      "role": "group",
+      "scale": 1.0,
+      "shadows": [
+        {
+          "blur": 0.0,
+          "color": "#ffffff0d",
+          "inset": false,
+          "spread": 0.5,
+          "x": 0.0,
+          "y": 0.0
+        },
+        {
+          "blur": 8.0,
+          "color": "#0000006b",
+          "inset": false,
+          "spread": 0.0,
+          "x": 0.0,
+          "y": 4.0
+        }
+      ]
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": -16.0,
+      "blur": 0.0,
+      "color": "#eff0f2ff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/search/#0",
+      "radius": 0.0,
+      "rect": [
+        22.0,
+        -27.5,
+        74.34,
+        15.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "linha 010   1/1",
+      "textSize": [
+        74.34,
+        15.0
+      ],
+      "textStyle": {
+        "family": "Inter",
+        "italic": false,
+        "lineHeight": 15.0,
+        "size": 12.0,
+        "tracking": 0.0,
+        "weight": 400.0
+      }
+    }
+  ],
+  "imeArea": [
+    232.0,
+    443.0,
+    8.0,
+    17.0
+  ],
+  "reduced_motion": false,
+  "scale": 2.0,
+  "t": 0.0,
+  "time_scale": 1.0,
+  "title": "kern",
+  "viewport": [
+    900.0,
+    560.0
+  ],
+  "warnings": []
+}

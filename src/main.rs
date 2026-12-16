@@ -18,13 +18,14 @@ mod ui;
 
 use rune::tok::TextStyle;
 use rune::{AppSpec, Cx, El, SystemMaterial, Tx, Waker, col, row, text};
-use rune_kit::{Kit, Toast, ToastRegion};
+use rune_kit::{Button, ControlSize, Kit, Toast, ToastRegion};
 
 use crate::config::Config;
 use crate::input::{on_ime, on_key, on_key_capture};
 use crate::platform::notify;
 use crate::state::{Search, TAB_H, apply_config};
 use crate::theme::terminal_colors;
+use crate::ui::sidebar::{session_header, sidebar};
 use crate::ui::tab_bar::tab_bar;
 use crate::ui::terminal::pane_grid;
 
@@ -43,19 +44,6 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     let k = Kit::neutral(dark);
     let colors = terminal_colors(&k);
-    // The window itself is a system material (a blurred backdrop); the tabs sit on it and the
-    // terminal sits in a card above it.
-    let mut root = col()
-        .key("root")
-        .w_full()
-        .h_full()
-        .system_material(SystemMaterial::Sidebar)
-        .fill(k.c.page.alpha(if dark { 0.72 } else { 0.78 }))
-        .on_window_focus(|s: &mut State, focused, tx| {
-            s.pane_mut().session.send_focus(focused);
-            tx.live_only();
-        })
-        .child(tab_bar(s, &k, cx.titlebar_inset()));
 
     let mut strip = row().key("panes").w_full().grow(1.0).shrink().gap(8.0);
     let pane_indexes = s.group_panes();
@@ -71,42 +59,98 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         }
         strip = strip.child(pane_grid(s, index, &k, colors));
     }
-    root = root.child(
+
+    let material = |root: El| {
+        root.w_full()
+            .h_full()
+            .system_material(SystemMaterial::Sidebar)
+            .fill(k.c.page.alpha(if dark { 0.72 } else { 0.78 }))
+            .on_window_focus(|s: &mut State, focused, tx| {
+                s.pane_mut().session.send_focus(focused);
+                tx.live_only();
+            })
+    };
+
+    let card_body = |strip: El| {
         col()
-            .key("body")
+            .key("card")
             .w_full()
             .grow(1.0)
             .shrink()
-            .px(4.0)
-            .pt(2.0)
-            .pb(4.0)
-            .child(
-                col()
-                    .key("card")
-                    .w_full()
-                    .grow(1.0)
-                    .shrink()
-                    .padding(8.0)
-                    .radius(10.0)
-                    .fill(k.c.bg_base.alpha(s.config.opacity.clamp(0.60, 1.00)))
-                    .border(1.0, k.c.border_muted)
-                    .child(strip),
-            ),
-    );
+            .radius(10.0)
+            .fill(k.c.bg_base.alpha(s.config.opacity.clamp(0.60, 1.00)))
+            .border(1.0, k.c.border_muted)
+            .child(strip)
+    };
+
+    // The window itself is a system material (a blurred backdrop); navigation and the terminal
+    // card sit above it.
+    let mut root = if s.config.sidebar {
+        let terminal = col()
+            .key("terminal-area")
+            .w_full()
+            .grow(1.0)
+            .shrink()
+            .padding(8.0)
+            .child(strip);
+        let card = col()
+            .key("card")
+            .w_full()
+            .grow(1.0)
+            .shrink()
+            .radius(10.0)
+            .fill(k.c.bg_base.alpha(s.config.opacity.clamp(0.60, 1.00)))
+            .border(1.0, k.c.border_muted)
+            .child(session_header(s, &k))
+            .child(terminal);
+        material(
+            row()
+                .key("root")
+                .child(sidebar(s, &k, cx.titlebar_inset()))
+                .child(
+                    col()
+                        .key("body")
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
+                        .h_full()
+                        .py(6.0)
+                        .pr(6.0)
+                        .child(card),
+                ),
+        )
+    } else {
+        material(
+            col()
+                .key("root")
+                .child(tab_bar(s, &k, cx.titlebar_inset()))
+                .child(
+                    col()
+                        .key("body")
+                        .w_full()
+                        .grow(1.0)
+                        .shrink()
+                        .px(4.0)
+                        .pt(2.0)
+                        .pb(4.0)
+                        .child(card_body(strip.padding(8.0))),
+                ),
+        )
+    };
 
     if let Some(search) = &s.search {
-        let count = s.matches.len();
+        let (index, count) = s.search_position();
         let label = if search.query.is_empty() {
             String::from("Search…")
         } else if count == 0 {
             format!("{}   no results", search.query)
         } else {
-            format!("{}   {}/{}", search.query, search.current + 1, count)
+            format!("{}   {}/{}", search.query, index + 1, count)
         };
         let search_bar = row()
             .key("search")
             .absolute(
-                12.0,
+                s.panes[s.active].grid[0] + 12.0,
                 s.panes[s.active].grid[1] + s.panes[s.active].grid[3] - 34.0,
             )
             .h(28.0)
@@ -121,6 +165,56 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                     .color(k.c.text_base),
             );
         root = root.child(k.elevate(search_bar, &k.elevation.floating));
+    }
+    if let Some(index) = s.confirm_close {
+        let title = s
+            .panes
+            .get(index)
+            .map(|pane| pane.title.clone())
+            .unwrap_or_default();
+        let (width, height) = cx.window_size();
+        let dialog = col()
+            .key("confirm-close")
+            .absolute(
+                ((width - 320.0) / 2.0).max(8.0),
+                ((height - 150.0) / 2.0).max(8.0),
+            )
+            .w(320.0)
+            .gap(10.0)
+            .padding(16.0)
+            .radius(10.0)
+            .fill(k.c.bg_base)
+            .border(1.0, k.c.border_base)
+            .child(
+                text(format!("Close “{title}”?"))
+                    .font(TextStyle::new(13.0, 600.0))
+                    .color(k.c.text_base),
+            )
+            .child(
+                text("A command is still running in this tab.")
+                    .font(TextStyle::new(11.5, 400.0))
+                    .color(k.c.text_muted),
+            )
+            .child(
+                row()
+                    .w_full()
+                    .gap(8.0)
+                    .center_y()
+                    .child(col().grow(1.0))
+                    .child(
+                        Button::new("Cancel")
+                            .control_size(ControlSize::Small)
+                            .on_press(|s: &mut State| s.confirm_close = None)
+                            .build(&k),
+                    )
+                    .child(
+                        Button::new("Close")
+                            .control_size(ControlSize::Small)
+                            .on_press(|s: &mut State| s.confirm_close_pane())
+                            .build(&k),
+                    ),
+            );
+        root = root.child(k.elevate(dialog, &k.elevation.floating));
     }
     let overlays = if let Some((seq, msg, _)) = &s.notice {
         vec![
@@ -171,6 +265,24 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     for i in 0..s.panes.len() {
         if s.panes[i].session.drain() {
             changed = true;
+            let group = s.panes[i].group;
+            let inactive = group != s.active_group();
+            let now = std::time::Instant::now();
+            let meta = s
+                .tabs
+                .entry(group)
+                .or_insert_with(|| crate::state::TabMeta {
+                    custom_name: None,
+                    pinned: false,
+                    last_activity: now,
+                    last_output: None,
+                    unread: false,
+                });
+            meta.last_activity = now;
+            meta.last_output = Some(now);
+            if inactive {
+                meta.unread = true;
+            }
             if i == s.active {
                 let screen = s.panes[i].session.snapshot();
                 s.panes[i].screen = screen;
@@ -267,7 +379,7 @@ fn spec() -> AppSpec<State> {
                 s.pane_mut().session.feed(&bytes);
                 s.search = Some(Search {
                     query: String::from("linha 010"),
-                    current: 0,
+                    ..Search::default()
                 });
                 s.refresh();
                 s.next_match(true);
@@ -277,6 +389,25 @@ fn spec() -> AppSpec<State> {
                     b"\x1b[32m\xE2\x9E\x9C\x1b[0m  \x1b[36mkern-terminal\x1b[0m \x1b[34mgit:(\x1b[31mmain\x1b[34m)\x1b[0m \x1b[33m\xE2\x9C\x97\x1b[0m\r\n                      \x1b[31mred\x1b[0m \x1b[32mgreen\x1b[0m \x1b[33myellow\x1b[0m \x1b[34mblue\x1b[0m \x1b[35mmagenta\x1b[0m \x1b[36mcyan\x1b[0m\r\n                      \x1b[91mbright-red\x1b[0m \x1b[92mbright-green\x1b[0m \x1b[93mbright-yellow\x1b[0m\r\n                      \x1b[94mbright-blue\x1b[0m \x1b[95mbright-magenta\x1b[0m \x1b[96mbright-cyan\x1b[0m \x1b[90mmuted\x1b[0m\r\n",
                 );
                 s.refresh();
+            }),
+            ("sidebar", |s: &mut State| {
+                s.pane_mut().session.feed_demo();
+                s.pane_mut().title = String::from("user@host:~/code/kern-terminal");
+                s.pane_mut().session.title = String::from("user@host:~/code/kern-terminal");
+                s.refresh();
+                s.tab_meta_mut(0).pinned = true;
+                s.tab_meta_mut(0).last_output = Some(std::time::Instant::now());
+
+                s.new_tab();
+                s.pane_mut().title = String::from("pi");
+                s.pane_mut().session.title = String::from("pi");
+                s.pane_mut().bell = true;
+                s.tab_meta_mut(1).unread = true;
+
+                s.new_tab();
+                s.pane_mut().title = String::from("cargo test");
+                s.pane_mut().session.title = String::from("cargo test");
+                s.select_group(0);
             }),
             ("settings", |s: &mut State| {
                 rune::scene_window(settings::window_spec());
@@ -289,9 +420,14 @@ fn spec() -> AppSpec<State> {
                 s.pane_mut().session.feed_demo();
                 s.search = Some(Search {
                     query: String::from("hello"),
-                    current: 0,
+                    ..Search::default()
                 });
                 s.refresh();
+            }),
+            ("confirm", |s: &mut State| {
+                s.pane_mut().session.feed_demo();
+                s.refresh();
+                s.confirm_close = Some(s.active);
             }),
         ],
         ..AppSpec::new("kern", (900.0, 560.0), State::new, view)
@@ -300,9 +436,14 @@ fn spec() -> AppSpec<State> {
 
 fn main() {
     rune::prewarm_gpu();
-    rune::App::new(spec())
+    let saved_window = Config::load().window;
+    let mut app = rune::App::new(spec())
         .titlebar(rune::Titlebar::new(TAB_H).traffic_lights(14.0, 15.0))
         .on_key_capture(on_key_capture)
         .on_ime(on_ime)
-        .run();
+        .on_placement(state::remember_window_placement);
+    if let Some(window) = saved_window {
+        app = app.window_placement(state::saved_window_placement(window));
+    }
+    app.run();
 }

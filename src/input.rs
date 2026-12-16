@@ -39,6 +39,28 @@ pub(crate) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         s.open_settings(tx);
         return true;
     }
+    if s.renaming_group.is_some() {
+        match ev.key {
+            Key::Enter => {
+                s.commit_rename();
+                return true;
+            }
+            Key::Escape => {
+                s.cancel_rename();
+                return true;
+            }
+            _ => return false,
+        }
+    }
+    if s.confirm_close.is_some() {
+        match &ev.key {
+            Key::Escape => s.confirm_close = None,
+            Key::Enter => s.confirm_close_pane(),
+            _ if ev.is_command('w') => s.confirm_close_pane(),
+            _ => {}
+        }
+        return true;
+    }
     if s.search.is_some() && !ev.mods.cmd {
         match &ev.key {
             Key::Escape => s.search = None,
@@ -111,6 +133,15 @@ pub(crate) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 _ => {}
             }
         }
+        if ev.is_command('b') {
+            s.toggle_sidebar(tx);
+            return true;
+        }
+        if ev.is_command('r') && s.config.sidebar {
+            s.begin_rename_group(s.active_group());
+            tx.focus_when_shown("sidebar-rename-input", false);
+            return true;
+        }
         if ev.is_command('f') {
             s.search = if s.search.is_some() {
                 None
@@ -163,7 +194,7 @@ pub(crate) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             return true;
         }
         if ev.is_command('w') {
-            s.close_pane();
+            s.close_pane_or_confirm();
             return true;
         }
         if ev.is_command('=') || ev.is_command('+') {
