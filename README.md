@@ -1,59 +1,139 @@
 # kern
 
-A terminal for macOS: the UI is [Rune](https://github.com/anomalyco/rune), the terminal
-emulation is [libghostty-vt](https://github.com/ghostty-org/ghostty) through the `ghostty-vt`
-crate.
+A native GPU-accelerated terminal for macOS built with [Rune](https://github.com/anomalyco/rune)
+(`rune-kit` + `wgpu`) and [libghostty-vt](https://github.com/ghostty-org/ghostty) via the
+`ghostty-vt` crate.
 
-## Running
+## Features
+
+- **Native macOS UI**: translucent `SystemMaterial::Sidebar` chrome, native traffic lights,
+  compact standard-width tabs with full-path tooltips, and split panes.
+- **Native Settings window (`⌘,`)**: dedicated secondary macOS window (`SharedWindowSpec`)
+  sharing live state with the terminal — full-bleed sidebar, live search, grouped preference
+  cards, and instant preview without blocking the terminal.
+- **Full TUI & coding-agent compatibility**: SGR mouse tracking (`1000`/`1002`/`1003`/`1006`),
+  window focus reporting (`DEC 1004`), Kitty keyboard protocol (`CSI u`), OSC 52 clipboard,
+  bracketed paste, and `DEC 2031` light/dark color-scheme reporting.
+- **Accents & IME**: macOS dead keys (`´`, `~`, `^`, `` ` ``, `¨`) and inline preedit via
+  `on_ime` + `.ime_cursor()`.
+- **Theme synchronization**: Light, Dark, and System modes derived from `rune-kit` semantic
+  tokens with WCAG-checked contrast and synchronized `ghostty-vt` 16-color ANSI palettes.
+- **Smooth & crisp scrolling**: configurable smooth trackpad scrolling with momentum or
+  discrete line stepping, plus draggable scrollbar thumb.
+- **Low-overhead rendering**: `rune::memo` row caching, `Live<f32>` cursor blink without tree
+  commits, and off-thread config persistence.
+
+## Running & Development
 
 ```sh
-cargo run              # a window with your $SHELL
-./scripts/bundle.sh    # builds target/Kern.app (release, ad-hoc signed)
+cargo run              # launch a terminal window with your $SHELL
+./scripts/bundle.sh    # build target/Kern.app (release, ad-hoc signed)
 ```
 
 The first build compiles Rune, which takes a while. Every dependency is pinned to the Rune
-revision in `Cargo.toml`, including the `[patch.crates-io]` table.
+revision in `Cargo.toml`, including the `[patch.crates-io]` table. `[profile.dev.package."*"]`
+enables `opt-level = 2` so dev builds stay responsive.
+
+### Verification
+
+```sh
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test --locked
+./scripts/smoke.sh
+```
+
+Headless inspection scenes (for visual and chrome checks):
+
+```sh
+cargo run -- --scene demo --chrome --snap target/kern-demo.png
+cargo run -- --scene settings --window settings --chrome --snap target/kern-settings.png
+```
 
 ## Keys
 
 | Keys | Action |
 | --- | --- |
-| ⌘T / ⌘W | new tab / close pane |
-| ⌘D | split the focused pane |
-| ⌘1…⌘9 | focus tab *n* |
-| ⌘= / ⌘- / ⌘0 | zoom in / out / reset |
-| ⌘A, ⌘C, ⌘V | select all, copy, paste (bracketed when the program asks) |
-| ⌘K | clear |
-| ⌘F | search: type, ⏎ next, ⇧⏎ previous, esc closes |
-| ⇧PageUp / ⇧PageDown / ⇧Home / ⇧End | scroll the history |
-| ⌘-click | open the link under the pointer |
+| `⌘T` / `⌘W` | New tab / close pane |
+| `⌘D` | Split the focused pane |
+| `⌘1`…`⌘9` | Focus tab *n* |
+| `⌘⇧[` / `⌘⇧]` | Previous / next tab |
+| `⌘,` | Open or focus Settings window |
+| `⌘=` / `⌘-` / `⌘0` | Zoom in / out / reset |
+| `⌘A`, `⌘C`, `⌘V` | Select all, copy, paste (bracketed when requested) |
+| `⌘K` | Clear terminal |
+| `⌘F` | Search: type, `⏎` next, `⇧⏎` previous, `Esc` closes |
+| `⌘←` / `⌘→` / `⌘⌫` | Start of line / end of line / kill to start of line |
+| `⌥←` / `⌥→` / `⌥⌫` / `⌥⌦` | Word navigation & deletion (`ESC b`/`f`/`DEL`/`d` in legacy mode) |
+| `⇧PageUp` / `⇧PageDown` | Scroll history by page |
+| `⌘↑` / `⌘↓` / `⇧Home` / `⇧End` | Jump to top / bottom of history |
+| `⌘`-click | Open the link under the pointer |
 
-Drag to select, double click for a word, triple click for a line. The scrollbar thumb
-drags, and the wheel scrolls the history (or goes to programs that asked for mouse input).
+Drag to select, double-click for a word, triple-click for a line. The scrollbar thumb drags,
+and the wheel scrolls history (or forwards mouse events to programs with mouse tracking enabled).
 
 ## Configuration
 
-`~/.config/kern/config.conf` (or `$XDG_CONFIG_HOME/kern/config.conf`), one `key = value` per
-line, `#` for comments:
+Persisted at `~/.config/kern/config.conf` (or `$XDG_CONFIG_HOME/kern/config.conf`), one
+`key = value` per line (`#` for comments), and editable live from **Settings (`⌘,`)**:
 
-```
+```conf
 font = "SF Mono"
 font_size = 13
 zoom = 1.0
 shell = /bin/zsh
+theme = system           # system | light | dark
+opacity = 0.95           # 0.60..1.00
+cursor_style = block     # block | bar | underline
+cursor_blink = true
+smooth_scrolling = true
 copy_on_select = false
+notifications = true
 ```
 
-## Layout
+## Project Structure
 
-- `src/session.rs`: a shell on a pty plus the `ghostty-vt` terminal that interprets it.
-- `src/screen.rs`: an owned copy of what the terminal shows, one line at a time.
-- `src/keymap.rs`: Rune key events to terminal input.
-- `src/config.rs`: the settings file.
-- `src/main.rs`: the Rune app, one state and one view of it.
+```text
+kern-terminal/
+├── Cargo.toml           # Crate config, pinned Rune rev & [patch.crates-io], dev opt-level
+├── rust-toolchain.toml  # Pinned Rust toolchain
+├── scripts/
+│   ├── bundle.sh        # Builds and ad-hoc signs target/Kern.app
+│   ├── icon.py          # Generates the macOS app icon
+│   ├── smoke.sh         # Headless smoke checks (scenes, wheel, splits, scrollback search)
+│   └── wheel.json       # Scripted wheel input fixture for --script
+└── src/
+    ├── main.rs          # Entry point: module wiring, root view, setup, poll, scenes, main()
+    ├── state.rs         # Core app state (State, Pane, Selection, Search), tabs/splits,
+    │                    # scrolling, mouse/selection lifecycle, and async config updates
+    ├── session.rs       # PTY lifecycle + ghostty-vt wrapper (parsing, snapshots, mouse/focus,
+    │                    # theme palette & DEC color scheme)
+    ├── screen.rs        # Owned immutable screen snapshot (Screen, Line, Run, RowStyle, Caret)
+    ├── keymap.rs        # Rune KeyEvent -> terminal bytes (legacy shell bindings & Kitty CSI u)
+    ├── input.rs         # Keyboard capture/routing, macOS shortcuts, IME preedit/commit, mods
+    ├── theme.rs         # rune-kit semantic tokens -> terminal Colors, sRGB conversion, WCAG tests
+    ├── config.rs        # Config schema, defaults, parser, serializer, and file persistence
+    ├── platform.rs      # macOS integration helpers (notifications, opening URLs)
+    ├── settings.rs      # Native secondary Settings window (SharedWindowSpec), sidebar, live
+    │                    # search, and grouped preference sections
+    ├── ui/
+    │   ├── mod.rs       # UI submodules
+    │   ├── tab_bar.rs   # Titlebar tab strip, compact_tab_title, new-tab & settings actions
+    │   └── terminal.rs  # Pane grid, memoized rows, square cell backgrounds, Live<f32> cursor,
+    │                    # IME anchor, and scrollbar thumb
+    └── tests.rs         # Headless integration & regression tests (Runtime / HostRuntime)
+```
 
-## Scripts
+### Data Flow
 
-- `scripts/smoke.sh`: headless checks (scenes, wheel, splits, scrollback search).
-- `scripts/bundle.sh`: the `.app`, with an icon drawn by `scripts/icon.py`.
-- `scripts/wheel.json`: a scripted wheel event for `--script`.
+1. **PTY → Snapshot**: `session.rs` reads bytes from the PTY into `ghostty-vt` and wakes the
+   Rune event loop; `poll()` in `main.rs` drains sessions and updates `Pane::screen` (`screen.rs`).
+2. **State → View**: `view()` (`main.rs`) composes `ui::tab_bar` and `ui::terminal` from
+   `State` (`state.rs`) and `Colors` (`theme.rs`). Terminal rows are memoized per row and cursor
+   blinking updates a `Live<f32>` opacity handle without triggering view commits.
+3. **Input → PTY / App**: `input.rs` intercepts keys via `on_key_capture` (preserving `Tab` for
+   shells), encodes terminal input via `keymap.rs`, routes IME composition via `on_ime`, and
+   dispatches shortcuts/scroll/mouse handlers on `State`.
+4. **Settings ↔ Terminal**: `settings.rs` opens as a shared secondary native window
+   (`Tx::open_shared_window`) reading and mutating the same `State`, updating the terminal live
+   while saving `config.rs` off the UI thread.
