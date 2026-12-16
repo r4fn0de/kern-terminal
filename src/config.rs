@@ -2,6 +2,69 @@
 //! one `key = value` per line, `#` for comments. Unknown keys are ignored.
 
 use std::path::PathBuf;
+use std::str::FromStr;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ThemeMode {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl ThemeMode {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::Light => "light",
+            Self::Dark => "dark",
+        }
+    }
+}
+
+impl FromStr for ThemeMode {
+    type Err = ();
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "system" => Ok(Self::System),
+            "light" => Ok(Self::Light),
+            "dark" => Ok(Self::Dark),
+            _ => Err(()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CursorShape {
+    #[default]
+    Block,
+    Bar,
+    Underline,
+}
+
+impl CursorShape {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Block => "block",
+            Self::Bar => "bar",
+            Self::Underline => "underline",
+        }
+    }
+}
+
+impl FromStr for CursorShape {
+    type Err = ();
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "block" => Ok(Self::Block),
+            "bar" => Ok(Self::Bar),
+            "underline" => Ok(Self::Underline),
+            _ => Err(()),
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -15,6 +78,16 @@ pub struct Config {
     pub shell: Option<String>,
     /// Copy the selection to the clipboard as soon as the drag ends.
     pub copy_on_select: bool,
+    /// The terminal and chrome appearance.
+    pub theme: ThemeMode,
+    /// Opacity of the terminal card's base fill.
+    pub opacity: f32,
+    /// The cursor shape programs return to when they reset their cursor style.
+    pub cursor_style: CursorShape,
+    /// Whether the cursor blinks.
+    pub cursor_blink: bool,
+    /// Whether copy, paste, tab and zoom actions show a compact confirmation.
+    pub action_notices: bool,
 }
 
 impl Default for Config {
@@ -25,8 +98,25 @@ impl Default for Config {
             zoom: 1.0,
             shell: None,
             copy_on_select: false,
+            theme: ThemeMode::System,
+            opacity: 0.95,
+            cursor_style: CursorShape::Block,
+            cursor_blink: true,
+            action_notices: true,
         }
     }
+}
+
+fn bool_value(value: &str) -> Option<bool> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "true" | "yes" | "1" => Some(true),
+        "false" | "no" | "0" => Some(false),
+        _ => None,
+    }
+}
+
+fn quoted(value: &str) -> String {
+    format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
 impl Config {
@@ -57,14 +147,80 @@ impl Config {
             };
             let value = value.trim().trim_matches(['"', '\'']);
             match key.trim() {
-                "font" | "font_family" => self.font = Some(value.to_string()),
-                "font_size" => self.font_size = value.parse().unwrap_or(self.font_size),
+                "font" | "font_family" => {
+                    self.font = (!value.is_empty() && !value.eq_ignore_ascii_case("system"))
+                        .then(|| value.to_string());
+                }
+                "font_size" => {
+                    self.font_size = value
+                        .parse()
+                        .map(|size: f32| size.clamp(10.0, 24.0))
+                        .unwrap_or(self.font_size);
+                }
                 "zoom" => self.zoom = value.parse().unwrap_or(self.zoom),
-                "shell" => self.shell = Some(value.to_string()),
-                "copy_on_select" => self.copy_on_select = matches!(value, "true" | "yes" | "1"),
+                "shell" => {
+                    self.shell = (!value.is_empty()).then(|| value.to_string());
+                }
+                "copy_on_select" => {
+                    self.copy_on_select = bool_value(value).unwrap_or(self.copy_on_select);
+                }
+                "theme" => {
+                    self.theme = ThemeMode::from_str(value).unwrap_or(self.theme);
+                }
+                "opacity" => {
+                    self.opacity = value
+                        .parse()
+                        .map(|opacity: f32| opacity.clamp(0.60, 1.00))
+                        .unwrap_or(self.opacity);
+                }
+                "cursor_style" => {
+                    self.cursor_style = CursorShape::from_str(value).unwrap_or(self.cursor_style);
+                }
+                "cursor_blink" => {
+                    self.cursor_blink = bool_value(value).unwrap_or(self.cursor_blink);
+                }
+                "action_notices" => {
+                    self.action_notices = bool_value(value).unwrap_or(self.action_notices);
+                }
                 _ => {}
             }
         }
+    }
+
+    pub fn format(&self) -> String {
+        let mut out = String::from("# kern terminal settings\n");
+        out.push_str(&format!("theme = {}\n", self.theme.as_str()));
+        out.push_str(&format!(
+            "opacity = {:.2}\n",
+            self.opacity.clamp(0.60, 1.00)
+        ));
+        out.push_str(&format!("cursor_style = {}\n", self.cursor_style.as_str()));
+        out.push_str(&format!("cursor_blink = {}\n", self.cursor_blink));
+        out.push_str(&format!("action_notices = {}\n", self.action_notices));
+        match &self.font {
+            Some(font) => out.push_str(&format!("font = {}\n", quoted(font))),
+            None => out.push_str("font = system\n"),
+        }
+        out.push_str(&format!(
+            "font_size = {:.0}\n",
+            self.font_size.clamp(10.0, 24.0)
+        ));
+        out.push_str(&format!("zoom = {:.2}\n", self.zoom));
+        if let Some(shell) = &self.shell {
+            out.push_str(&format!("shell = {}\n", quoted(shell)));
+        }
+        out.push_str(&format!("copy_on_select = {}\n", self.copy_on_select));
+        out
+    }
+
+    pub fn save(&self) -> std::io::Result<()> {
+        let Some(path) = Self::path() else {
+            return Ok(());
+        };
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(path, self.format())
     }
 
     /// The shell to run: the configured one, else `$SHELL`, else `/bin/sh`.
@@ -87,5 +243,43 @@ mod tests {
         assert_eq!(config.font.as_deref(), Some("SF Mono"));
         assert_eq!(config.font_size, 15.0);
         assert!(config.copy_on_select);
+    }
+
+    #[test]
+    fn format_round_trips_every_terminal_setting() {
+        let mut config = Config {
+            font: Some(String::from("JetBrains Mono")),
+            font_size: 18.0,
+            zoom: 1.2,
+            shell: Some(String::from("/bin/zsh")),
+            copy_on_select: true,
+            theme: ThemeMode::Dark,
+            opacity: 0.82,
+            cursor_style: CursorShape::Bar,
+            cursor_blink: false,
+            action_notices: false,
+        };
+        let formatted = config.format();
+        let mut round_trip = Config::default();
+        round_trip.apply(&formatted);
+        assert_eq!(round_trip.font, config.font);
+        assert_eq!(round_trip.font_size, config.font_size);
+        assert_eq!(round_trip.zoom, config.zoom);
+        assert_eq!(round_trip.shell, config.shell);
+        assert_eq!(round_trip.copy_on_select, config.copy_on_select);
+        assert_eq!(round_trip.theme, config.theme);
+        assert_eq!(round_trip.opacity, config.opacity);
+        assert_eq!(round_trip.cursor_style, config.cursor_style);
+        assert_eq!(round_trip.cursor_blink, config.cursor_blink);
+        assert_eq!(round_trip.action_notices, config.action_notices);
+
+        config.font = None;
+        config.font_size = 30.0;
+        config.opacity = 0.2;
+        let mut clamped = Config::default();
+        clamped.apply(&config.format());
+        assert_eq!(clamped.font, None);
+        assert_eq!(clamped.font_size, 24.0);
+        assert_eq!(clamped.opacity, 0.60);
     }
 }

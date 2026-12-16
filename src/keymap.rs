@@ -55,7 +55,7 @@ impl Keys {
                 out.push(byte);
                 return;
             }
-            if ev.mods.alt {
+            if ev.mods.alt && text.is_ascii() {
                 out.push(0x1b);
             }
             if !ev.mods.ctrl {
@@ -280,6 +280,47 @@ mod tests {
         assert_eq!(
             encode(Key::Text(String::from("a")), Mods::default(), &term),
             b"a"
+        );
+    }
+
+    #[test]
+    fn accented_text_is_utf8_in_legacy_and_kitty_modes() {
+        for term in [term_with(b""), term_with(b"\x1b[>1u")] {
+            assert_eq!(
+                encode(Key::Text(String::from("á")), Mods::default(), &term),
+                "á".as_bytes()
+            );
+            assert_eq!(
+                encode(Key::Text(String::from("ç")), Mods::default(), &term),
+                "ç".as_bytes()
+            );
+        }
+    }
+
+    #[test]
+    fn alt_escapes_only_ascii_text_not_composed_unicode() {
+        let term = term_with(b"");
+        assert_eq!(
+            encode(
+                Key::Text(String::from("ç")),
+                Mods {
+                    alt: true,
+                    ..Mods::default()
+                },
+                &term,
+            ),
+            "ç".as_bytes()
+        );
+        assert_eq!(
+            encode(
+                Key::Text(String::from("b")),
+                Mods {
+                    alt: true,
+                    ..Mods::default()
+                },
+                &term,
+            ),
+            b"\x1bb"
         );
     }
 

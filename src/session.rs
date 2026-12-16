@@ -15,6 +15,7 @@ use ghostty_vt::terminal::{Event, Options as TermOptions, ScrollViewport};
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use rune::Waker;
 
+use crate::config::CursorShape;
 use crate::screen::{Caret, Line, RowStyle, Run, Screen};
 
 /// Rows of scrollback kept by the terminal, in bytes of line storage.
@@ -44,6 +45,8 @@ pub struct Session {
     clipboard: Option<String>,
     /// A desktop notification the program asked for.
     notify: Option<(String, String)>,
+    #[cfg(test)]
+    pub written: Vec<Vec<u8>>,
 }
 
 impl Session {
@@ -72,6 +75,8 @@ impl Session {
             bell: false,
             clipboard: None,
             notify: None,
+            #[cfg(test)]
+            written: Vec::new(),
         })
     }
 
@@ -171,6 +176,44 @@ impl Session {
         &self.term
     }
 
+    /// Applies the app's terminal colors to ghostty, so default colors, the first sixteen
+    /// palette entries, the cursor, and DEC 2031 all describe the active light or dark theme.
+    pub fn apply_theme(
+        &mut self,
+        dark: bool,
+        fg: [u8; 3],
+        bg: [u8; 3],
+        cursor: [u8; 3],
+        ansi: [[u8; 3]; 16],
+    ) {
+        let rgb = |[r, g, b]: [u8; 3]| ghostty_vt::style::RgbColor { r, g, b };
+        let _ = self.term.set_default_fg_color(Some(rgb(fg)));
+        let _ = self.term.set_default_bg_color(Some(rgb(bg)));
+        let _ = self.term.set_default_cursor_color(Some(rgb(cursor)));
+        if let Ok(mut palette) = self.term.default_color_palette() {
+            for (index, color) in ansi.iter().enumerate() {
+                palette.0[index] = rgb(*color);
+            }
+            let _ = self.term.set_default_color_palette(Some(palette));
+        }
+        self.term.set_color_scheme(Some(if dark {
+            ghostty_vt::terminal::ColorScheme::Dark
+        } else {
+            ghostty_vt::terminal::ColorScheme::Light
+        }));
+    }
+
+    /// Applies the app's cursor preference as the terminal's reset cursor style.
+    pub fn apply_cursor_prefs(&mut self, style: CursorShape, blink: bool) {
+        let style = match style {
+            CursorShape::Block => ghostty_vt::terminal::CursorStyle::Block,
+            CursorShape::Bar => ghostty_vt::terminal::CursorStyle::Bar,
+            CursorShape::Underline => ghostty_vt::terminal::CursorStyle::Underline,
+        };
+        let _ = self.term.set_default_cursor_style(Some(style));
+        let _ = self.term.set_default_cursor_blink(Some(blink));
+    }
+
     /// Writes bytes as if the shell had printed them, without a shell.
     pub fn feed(&mut self, bytes: &[u8]) {
         self.term.vt_write(bytes);
@@ -189,6 +232,8 @@ impl Session {
     }
 
     pub fn write(&mut self, bytes: &[u8]) {
+        #[cfg(test)]
+        self.written.push(bytes.to_vec());
         if let Some(writer) = &mut self.writer {
             let _ = writer.write_all(bytes);
             let _ = writer.flush();
