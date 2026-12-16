@@ -85,10 +85,8 @@ pub struct State {
     family: Option<&'static str>,
     /// Half-period phase of the cursor blink.
     blink_on: bool,
-    /// Modifiers as of the last key event, for clicks that need ⌘.
-    mods: Mods,
     /// Where and when the last press landed, and how many clicks it made in a row:
-    /// 1 starts a selection, 2 picks the word, 3 picks the line.
+    /// 1 arms a drag selection, 2 picks the word, 3 picks the line.
     last_press: (u16, u16),
     last_click: std::time::Instant,
     clicks: u8,
@@ -101,6 +99,9 @@ pub struct State {
     scroll_accum: f32,
     /// A mouse press a terminal program owns: its pane, button, and latest surface position.
     mouse_down: Option<(usize, ghostty_vt::mouse::Button, (f32, f32))>,
+    /// A primary press that may become a selection if it moves far enough: its pane,
+    /// starting cell, and starting window position.
+    sel_anchor: Option<(usize, (u16, u16), [f32; 2])>,
     /// Whether the window was already made transparent for the backdrop.
     transparent: bool,
 }
@@ -138,7 +139,6 @@ impl State {
             scale: 2.0,
             zoom: config.zoom,
             blink_on: true,
-            mods: Mods::default(),
             last_press: (0, 0),
             last_click: std::time::Instant::now(),
             clicks: 0,
@@ -149,6 +149,7 @@ impl State {
             title: String::from("kern"),
             scroll_accum: 0.0,
             mouse_down: None,
+            sel_anchor: None,
             transparent: false,
         }
     }
@@ -257,6 +258,8 @@ impl State {
                 let start = from + at;
                 let end = start + needle.len();
                 let (a, b) = line.cols_for(start, end);
+                let a = line.col_starts.get(a as usize).copied().unwrap_or(a);
+                let b = line.col_starts.get(b as usize).copied().unwrap_or(b);
                 found.push((y as u16, a, b));
                 from = end;
             }
@@ -467,7 +470,7 @@ impl State {
         let Some(button) = mouse_button(button) else {
             return;
         };
-        let mods = vt_mods(self.mods);
+        let mods = vt_mods(tx.mods());
         if self.panes[index].session.mouse_tracking() {
             let pos = self.mouse_pos(index, ev.window_x, ev.window_y);
             self.mouse_down = Some((index, button, pos));
@@ -483,32 +486,43 @@ impl State {
             }
             return;
         }
+        if button != ghostty_vt::mouse::Button::Left {
+            return;
+        }
         let now = std::time::Instant::now();
         let repeat =
             cell == self.last_press && now.duration_since(self.last_click).as_millis() < 400;
         self.clicks = if repeat { self.clicks % 3 + 1 } else { 1 };
         self.last_press = cell;
         self.last_click = now;
-        if self.mods.cmd {
+        if tx.mods().cmd {
             if let Some(url) = self.pane().screen.url_at(cell) {
                 open_url(&url);
             }
             return;
         }
         match self.clicks {
-            2 => self.select_word(),
-            3 => self.select_line(cell.1),
+            2 => {
+                self.sel_anchor = None;
+                self.select_word();
+            }
+            3 => {
+                self.sel_anchor = None;
+                self.select_line(cell.1);
+            }
             _ => {
-                self.pane_mut().selection = Some(Selection {
-                    anchor: cell,
-                    head: cell,
-                })
+                self.pane_mut().selection = None;
+                self.sel_anchor = Some((index, cell, [ev.window_x, ev.window_y]));
             }
         }
     }
 
     /// Releases the press a terminal program owns, at the last position the pointer occupied.
     fn on_press_up(&mut self, _index: usize, tx: &mut Tx) {
+        self.sel_anchor = None;
+        if self.mouse_down.is_none() {
+            return;
+        }
         if let Some((down_index, button, pos)) = self.mouse_down.take()
             && self
                 .panes
@@ -520,7 +534,7 @@ impl State {
                 Some(button),
                 pos,
                 false,
-                vt_mods(self.mods),
+                vt_mods(tx.mods()),
             );
         }
         tx.live_only();
@@ -532,7 +546,10 @@ impl State {
         let [x, y] = drag.window_point();
         // Dragging past an edge scrolls the viewport; the selection stays in viewport cells,
         // shortcut: it does not extend into the scrollback, upgrade with scrollback-aware rows.
-        if !self.pane().session.mouse_tracking() && self.pane().selection.is_some() {
+        if !self.pane().session.mouse_tracking()
+            && self.pane().selection.is_some()
+            && self.sel_anchor.is_some()
+        {
             if y < grid[1] {
                 self.scroll(-1);
             } else if y > grid[1] + grid[3] {
@@ -542,6 +559,10 @@ impl State {
         let cell = self.cell_at(index, x, y);
         let tracking = self.pane().session.mouse_tracking();
         if tracking {
+            if drag.phase == Phase::Down {
+                tx.live_only();
+                return;
+            }
             let pos = self.mouse_pos(index, x, y);
             let button = self
                 .mouse_down
@@ -556,7 +577,7 @@ impl State {
                 self.on_press_up(index, tx);
                 return;
             }
-            let mods = vt_mods(self.mods);
+            let mods = vt_mods(tx.mods());
             self.pane_mut().session.send_mouse(
                 ghostty_vt::mouse::Action::Motion,
                 Some(button),
@@ -567,7 +588,32 @@ impl State {
             tx.live_only();
             return;
         }
-        if let Some(sel) = &mut self.pane_mut().selection {
+        if drag.phase == Phase::Up {
+            self.sel_anchor = None;
+            if self.config.copy_on_select {
+                let text = self.selected_text();
+                if !text.is_empty() {
+                    tx.copy(text);
+                }
+            }
+            return;
+        }
+        if drag.phase == Phase::Down {
+            return;
+        }
+        if self.pane().selection.is_none() {
+            if let Some((anchor_index, anchor_cell, [ax, ay])) = self.sel_anchor
+                && anchor_index == index
+                && (cell != anchor_cell || (x - ax).hypot(y - ay) >= 3.0)
+            {
+                self.pane_mut().selection = Some(Selection {
+                    anchor: anchor_cell,
+                    head: cell,
+                });
+            }
+        } else if self.sel_anchor.is_some()
+            && let Some(sel) = &mut self.pane_mut().selection
+        {
             sel.head = cell;
         }
     }
@@ -594,7 +640,7 @@ impl State {
                 .is_some_and(|pane| pane.session.mouse_tracking())
         {
             let pos = self.mouse_pos(index, ev.window_x, ev.window_y);
-            let mods = vt_mods(self.mods);
+            let mods = vt_mods(tx.mods());
             self.panes[index].session.send_mouse(
                 ghostty_vt::mouse::Action::Motion,
                 None,
@@ -635,17 +681,6 @@ impl State {
             anchor: (0, 0),
             head: (cols.saturating_sub(1), rows.saturating_sub(1)),
         });
-    }
-
-    /// The selected cells on row `y`, as a half-open column range.
-    fn selection_on(&self, y: u16) -> Option<(u16, u16)> {
-        let (start, end) = self.pane().selection?.ordered();
-        if y < start.1 || y > end.1 {
-            return None;
-        }
-        let from = if y == start.1 { start.0 } else { 0 };
-        let to = if y == end.1 { end.0 + 1 } else { self.cols() };
-        Some((from, to.max(from + 1)))
     }
 
     fn selected_text(&self) -> String {
@@ -765,14 +800,6 @@ fn vt_mods(mods: Mods) -> ghostty_vt::key::Mods {
     out
 }
 
-fn rgb(color: Color) -> [u8; 3] {
-    [
-        (color.r * 255.0).round() as u8,
-        (color.g * 255.0).round() as u8,
-        (color.b * 255.0).round() as u8,
-    ]
-}
-
 fn color(c: [u8; 3]) -> Color {
     Color {
         r: c[0] as f32 / 255.0,
@@ -792,7 +819,7 @@ fn mix(a: Color, b: Color, t: f32) -> Color {
     }
 }
 
-/// One span per run of equal style, splitting the terminal's runs at the selection and cursor.
+/// The terminal palette entries the view adds to the cells' own colors.
 #[derive(Clone, Copy)]
 struct Colors {
     fg: Color,
@@ -802,72 +829,152 @@ struct Colors {
     hit_current: Color,
 }
 
-fn line_spans(line: &Line, y: u16, s: &State, c: Colors) -> Vec<Span> {
-    let screen = &s.pane().screen;
-    let sel_range = s.selection_on(y);
-    let cursor = match (screen.cursor, screen.caret) {
-        (Some((x, cy)), Caret::Block) if cy == y && s.blink_on => Some(x),
-        _ => None,
-    };
-    let sel_rgb = rgb(c.sel);
-    let hit_rgb = rgb(c.hit);
-    let current_rgb = rgb(c.hit_current);
-    let current = s.search.as_ref().map(|x| x.current).unwrap_or(0);
-    let find = |col: u16| -> Option<bool> {
+fn selection_cols(selection: Option<Selection>, cols: u16, y: u16) -> Option<(u16, u16)> {
+    let (start, end) = selection?.ordered();
+    if y < start.1 || y > end.1 {
+        return None;
+    }
+    let from = if y == start.1 { start.0 } else { 0 };
+    let to = if y == end.1 { end.0 + 1 } else { cols };
+    Some((from, to.max(from + 1)))
+}
+
+fn style_at(line: &Line, col: usize) -> RowStyle {
+    let start = line.offsets[col];
+    line.runs
+        .iter()
+        .find(|run| start < run.end)
+        .map(|run| run.style)
+        .unwrap_or_default()
+}
+
+/// Resolves a cell's terminal style, then applies the view's selection, search and cursor.
+fn cell_colors(
+    st: RowStyle,
+    c: Colors,
+    selected: bool,
+    search_hit: Option<bool>,
+    block_cursor: bool,
+    cursor_color: Color,
+) -> (Color, Option<Color>) {
+    let mut fg = st.fg.map(color).unwrap_or(c.fg);
+    let mut bg = st.bg.map(color);
+    if st.inverse {
+        let normal_fg = fg;
+        fg = bg.unwrap_or(c.bg);
+        bg = Some(normal_fg);
+    }
+    if st.faint {
+        fg = mix(fg, bg.unwrap_or(c.bg), 0.45);
+    }
+    if st.invisible {
+        fg = bg.unwrap_or(c.bg);
+    }
+    if selected {
+        bg = Some(c.sel);
+    }
+    if let Some(current) = search_hit {
+        bg = Some(if current { c.hit_current } else { c.hit });
+    }
+    if block_cursor {
+        fg = c.bg;
+        bg = Some(cursor_color);
+    }
+    (fg, bg)
+}
+
+fn visual_col(line: &Line, col: usize) -> u16 {
+    line.col_starts.get(col).copied().unwrap_or(col as u16)
+}
+
+fn cell_paint(
+    line: &Line,
+    y: u16,
+    index: usize,
+    col: usize,
+    s: &State,
+    c: Colors,
+) -> (Color, Option<Color>) {
+    let pane = &s.panes[index];
+    let x = visual_col(line, col);
+    let selected =
+        selection_cols(pane.selection, pane.session.cols, y).is_some_and(|(a, b)| x >= a && x < b);
+    let active = index == s.active;
+    let current = s.search.as_ref().map(|search| search.current).unwrap_or(0);
+    let search_hit = active.then(|| {
         s.matches
             .iter()
-            .position(|&(row, a, b)| row == y && col >= a && col < b)
+            .position(|&(row, a, b)| row == y && x >= a && x < b)
             .map(|i| i == current)
-    };
-    let bg_rgb = rgb(c.bg);
-    let cursor_rgb = rgb(color(screen.cursor_color));
+    });
+    let search_hit = search_hit.flatten();
+    let block_cursor = active
+        && s.blink_on
+        && matches!(
+            (pane.screen.cursor, pane.screen.caret),
+            (Some((cx, cy)), Caret::Block) if cx == x && cy == y
+        );
+    cell_colors(
+        style_at(line, col),
+        c,
+        selected,
+        search_hit,
+        block_cursor,
+        color(pane.screen.cursor_color),
+    )
+}
 
-    let mut style: Option<RowStyle> = None;
+#[derive(Clone, Copy, PartialEq)]
+struct SpanKey {
+    fg: Color,
+    bold: bool,
+    italic: bool,
+    underline: bool,
+}
+
+/// One span per run of equal foreground style. Cell backgrounds paint in the canvas below.
+fn line_spans(line: &Line, y: u16, index: usize, s: &State, c: Colors) -> Vec<Span> {
+    let mut key: Option<SpanKey> = None;
+    let mut style = RowStyle::default();
+    let mut span_fg = c.fg;
     let mut start = 0u32;
     let mut out = Vec::new();
     let cols = line.offsets.len().saturating_sub(1);
-    let mut run = 0;
     for col in 0..cols {
         let cell_start = line.offsets[col];
-        while run + 1 < line.runs.len() && line.runs[run].end <= cell_start {
-            run += 1;
-        }
-        let mut st = line.runs.get(run).map(|r| r.style).unwrap_or_default();
-        if sel_range.is_some_and(|(a, b)| (col as u16) >= a && (col as u16) < b) {
-            st.bg = Some(sel_rgb);
-        }
-        if let Some(is_current) = find(col as u16) {
-            st.bg = Some(if is_current { current_rgb } else { hit_rgb });
-        }
-        if cursor == Some(col as u16) {
-            st.fg = Some(bg_rgb);
-            st.bg = Some(cursor_rgb);
-        }
-        match style {
-            Some(last) if last == st => {}
-            Some(last) => {
-                out.push(span(last, start, cell_start, c.fg));
-                style = Some(st);
+        let st = style_at(line, col);
+        let (fg, _) = cell_paint(line, y, index, col, s, c);
+        let next = SpanKey {
+            fg,
+            bold: st.bold,
+            italic: st.italic,
+            underline: st.underline,
+        };
+        match key {
+            Some(last) if last == next => {}
+            Some(_) => {
+                out.push(span(style, span_fg, start, cell_start));
+                key = Some(next);
+                style = st;
+                span_fg = fg;
                 start = cell_start;
             }
             None => {
-                style = Some(st);
+                key = Some(next);
+                style = st;
+                span_fg = fg;
                 start = cell_start;
             }
         }
     }
-    if let Some(last) = style {
-        out.push(span(last, start, line.text.len() as u32, c.fg));
+    if key.is_some() {
+        out.push(span(style, span_fg, start, line.text.len() as u32));
     }
     out
 }
 
-fn span(st: RowStyle, start: u32, end: u32, default_fg: Color) -> Span {
-    let fg = st.fg.map(color).unwrap_or(default_fg);
+fn span(st: RowStyle, fg: Color, start: u32, end: u32) -> Span {
     let mut sp = Span::new(start as usize, end as usize).mono().color(fg);
-    if let Some(bg) = st.bg {
-        sp = sp.bg(color(bg), 0.0);
-    }
     if st.bold {
         sp = sp.bold();
     }
@@ -878,6 +985,68 @@ fn span(st: RowStyle, start: u32, end: u32, default_fg: Color) -> Span {
         sp = sp.underline(fg);
     }
     sp
+}
+
+/// Square cell backgrounds, merged into horizontal runs and painted behind every text row.
+fn background_shape(s: &State, index: usize, c: Colors, line_h: f32) -> Shape {
+    let pane = &s.panes[index];
+    let cw = s.cell[0].max(1.0);
+    let mut shape = Shape::new();
+    for (y, line) in pane.screen.lines.iter().enumerate() {
+        let mut open: Option<(Color, u16, u16)> = None;
+        let cols = line.offsets.len().saturating_sub(1);
+        for col in 0..cols {
+            let (_, bg) = cell_paint(line, y as u16, index, col, s, c);
+            let x0 = visual_col(line, col);
+            let x1 = line
+                .col_starts
+                .get(col + 1)
+                .copied()
+                .unwrap_or(x0.saturating_add(1));
+            if let Some(bg) = bg {
+                match open {
+                    Some((open_bg, start, end)) if open_bg == bg && end == x0 => {
+                        open = Some((open_bg, start, x1));
+                    }
+                    Some((open_bg, start, end)) => {
+                        shape = shape.rect(
+                            [
+                                start as f32 * cw,
+                                y as f32 * line_h,
+                                (end - start) as f32 * cw,
+                                line_h,
+                            ],
+                            open_bg,
+                        );
+                        open = Some((bg, x0, x1));
+                    }
+                    None => open = Some((bg, x0, x1)),
+                }
+            } else if let Some((open_bg, start, end)) = open.take() {
+                shape = shape.rect(
+                    [
+                        start as f32 * cw,
+                        y as f32 * line_h,
+                        (end - start) as f32 * cw,
+                        line_h,
+                    ],
+                    open_bg,
+                );
+            }
+        }
+        if let Some((open_bg, start, end)) = open.take() {
+            shape = shape.rect(
+                [
+                    start as f32 * cw,
+                    y as f32 * line_h,
+                    (end - start) as f32 * cw,
+                    line_h,
+                ],
+                open_bg,
+            );
+        }
+    }
+    shape
 }
 
 fn tab_bar(s: &State, k: &Kit, inset: f32) -> El {
@@ -979,13 +1148,26 @@ fn pane_grid(s: &State, index: usize, k: &Kit, colors: Colors) -> El {
         .on_pointer_move_local(move |s: &mut State, ev, tx| s.on_pointer_move(index, ev, tx))
         .on_wheel(move |s: &mut State, ev, tx| s.on_wheel(index, ev, tx));
 
+    let bg_shape = background_shape(s, index, colors, line_h);
+    if !bg_shape.is_empty() {
+        cell = cell.child(
+            canvas(bg_shape)
+                .key(format!("cell-bg-{index}"))
+                .absolute(0.0, 0.0)
+                .size(grid[2], grid[3]),
+        );
+    }
+
     for (y, line) in pane.screen.lines.iter().enumerate() {
         cell = cell.child(
-            rich(line.text.clone(), line_spans(line, y as u16, s, colors))
-                .key(format!("row-{index}-{y}"))
-                .font(font)
-                .radius(0.0)
-                .h(line_h),
+            rich(
+                line.text.clone(),
+                line_spans(line, y as u16, index, s, colors),
+            )
+            .key(format!("row-{index}-{y}"))
+            .font(font)
+            .radius(0.0)
+            .h(line_h),
         );
     }
 
@@ -1218,15 +1400,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
 }
 
 fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    s.mods = ev.mods;
-    if let Key::Modifier { modifier, pressed } = &ev.key {
-        match modifier {
-            rune::Modifier::SuperLeft | rune::Modifier::SuperRight => s.mods.cmd = *pressed,
-            rune::Modifier::AltLeft | rune::Modifier::AltRight => s.mods.alt = *pressed,
-            rune::Modifier::ControlLeft | rune::Modifier::ControlRight => s.mods.ctrl = *pressed,
-            rune::Modifier::ShiftLeft | rune::Modifier::ShiftRight => s.mods.shift = *pressed,
-            _ => {}
-        }
+    if matches!(&ev.key, Key::Modifier { .. }) {
         return false;
     }
     if s.search.is_some() && !ev.mods.cmd {
@@ -1270,6 +1444,8 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             let text = s.selected_text();
             if !text.is_empty() {
                 tx.copy(text);
+                s.pane_mut().selection = None;
+                s.sel_anchor = None;
             } else {
                 s.pane_mut().session.write(&[0x03]);
             }
@@ -1430,4 +1606,93 @@ fn spec() -> AppSpec<State> {
 fn main() {
     rune::prewarm_gpu();
     rune::App::new(spec()).run();
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn runtime_with_selection() -> rune::Runtime<State> {
+        let mut state = State::new();
+        state.pane_mut().session.feed(b"hello");
+        state.refresh();
+        state.pane_mut().selection = Some(Selection {
+            anchor: (0, 0),
+            head: (4, 0),
+        });
+        let mut rt = rune::Runtime::new(state, view, (900.0, 560.0), rune::Env::new(true, 1.0));
+        rt.on_key = Some(on_key);
+        rt.frame(0.0);
+        rt
+    }
+
+    fn command_c() -> KeyEvent {
+        KeyEvent {
+            key: Key::Command('c'),
+            mods: Mods {
+                cmd: true,
+                logo: true,
+                ..Mods::default()
+            },
+        }
+    }
+
+    #[test]
+    fn command_c_clears_selection_and_later_plain_click_is_not_stale_cmd_click() {
+        let mut rt = runtime_with_selection();
+        assert!(rt.state.pane().selection.is_some());
+
+        rt.key(command_c());
+        rt.frame(0.0);
+        assert!(rt.state.pane().selection.is_none());
+        assert!(rt.state.sel_anchor.is_none());
+
+        rt.state.pane_mut().selection = Some(Selection {
+            anchor: (0, 0),
+            head: (4, 0),
+        });
+        rt.frame(0.0);
+        let (x, y) = rt.find("grid-0").expect("terminal grid");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.0);
+        assert!(rt.state.pane().selection.is_none());
+    }
+
+    #[test]
+    fn inverse_resolves_default_and_explicit_colors() {
+        let colors = Colors {
+            fg: Color {
+                r: 0.8,
+                g: 0.8,
+                b: 0.8,
+                a: 1.0,
+            },
+            bg: Color {
+                r: 0.1,
+                g: 0.1,
+                b: 0.1,
+                a: 1.0,
+            },
+            sel: Color::WHITE,
+            hit: Color::WHITE,
+            hit_current: Color::WHITE,
+        };
+        let inverse = RowStyle {
+            inverse: true,
+            ..RowStyle::default()
+        };
+        let (fg, bg) = cell_colors(inverse, colors, false, None, false, Color::WHITE);
+        assert_eq!(fg, colors.bg);
+        assert_eq!(bg, Some(colors.fg));
+
+        let red = [200, 10, 20];
+        let inverse_red = RowStyle {
+            fg: Some(red),
+            inverse: true,
+            ..RowStyle::default()
+        };
+        let (fg, bg) = cell_colors(inverse_red, colors, false, None, false, Color::WHITE);
+        assert_eq!(fg, colors.bg);
+        assert_eq!(bg, Some(color(red)));
+    }
 }

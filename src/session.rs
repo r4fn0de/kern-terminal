@@ -36,6 +36,7 @@ pub struct Session {
     pub rows: u16,
     cell_w: u32,
     cell_h: u32,
+    last_mouse_cell: Option<(u16, u16)>,
     pub title: String,
     /// Set by a bell (BEL) until the app takes it.
     bell: bool,
@@ -66,6 +67,7 @@ impl Session {
             rows,
             cell_w: 8,
             cell_h: 17,
+            last_mouse_cell: None,
             title: String::from("kern"),
             bell: false,
             clipboard: None,
@@ -283,6 +285,15 @@ impl Session {
         (self.cell_w, self.cell_h)
     }
 
+    fn mouse_cell(&self, pos: (f32, f32)) -> (u16, u16) {
+        let col = (pos.0.max(0.0) / self.cell_w.max(1) as f32).floor() as u16;
+        let row = (pos.1.max(0.0) / self.cell_h.max(1) as f32).floor() as u16;
+        (
+            col.min(self.cols.saturating_sub(1)),
+            row.min(self.rows.saturating_sub(1)),
+        )
+    }
+
     fn mouse_encoder_size(&self) -> mouse::EncoderSize {
         mouse::EncoderSize {
             screen_width: u32::from(self.cols).saturating_mul(self.cell_w).max(1),
@@ -315,6 +326,10 @@ impl Session {
         event.set_button(button);
         event.set_position(mouse::Position { x: pos.0, y: pos.1 });
         event.set_mods(mods);
+        let cell = self.mouse_cell(pos);
+        if action == mouse::Action::Motion && self.last_mouse_cell == Some(cell) {
+            return Vec::new();
+        }
         let size = self.mouse_encoder_size();
         self.mouse
             .set_options_from_terminal(&self.term)
@@ -323,6 +338,7 @@ impl Session {
             .set_track_last_cell(true);
         let mut out = Vec::new();
         let _ = self.mouse.encode_to_vec(&event, &mut out);
+        self.last_mouse_cell = Some(cell);
         out
     }
 
@@ -400,6 +416,8 @@ impl Session {
         while let Some(row) = row_iter.next() {
             let mut line = Line::default();
             line.offsets.push(0);
+            line.col_starts.push(0);
+            let mut visual_col = 0u16;
             let mut cell_iter = match cells.update(row) {
                 Ok(it) => it,
                 Err(_) => break,
@@ -422,6 +440,8 @@ impl Session {
                 line.text.push_str(&text);
                 let end = line.text.len() as u32;
                 line.offsets.push(end);
+                visual_col = visual_col.saturating_add(if wide == CellWide::Wide { 2 } else { 1 });
+                line.col_starts.push(visual_col);
 
                 match line.runs.last_mut() {
                     Some(run) if run.style == style => run.end = end,
@@ -436,14 +456,8 @@ impl Session {
 
     fn style_of(cell: &ghostty_vt::render::CellIteration<'_>) -> RowStyle {
         let style = cell.style().unwrap_or_default();
-        let mut fg = cell.fg_color().ok().flatten().map(|c| [c.r, c.g, c.b]);
-        let mut bg = cell.bg_color().ok().flatten().map(|c| [c.r, c.g, c.b]);
-        if style.inverse {
-            std::mem::swap(&mut fg, &mut bg);
-        }
-        if style.invisible {
-            fg = bg;
-        }
+        let fg = cell.fg_color().ok().flatten().map(|c| [c.r, c.g, c.b]);
+        let bg = cell.bg_color().ok().flatten().map(|c| [c.r, c.g, c.b]);
         RowStyle {
             fg,
             bg,
@@ -452,6 +466,8 @@ impl Session {
             faint: style.faint,
             underline: !matches!(style.underline, ghostty_vt::style::Underline::None),
             strike: style.strikethrough,
+            inverse: style.inverse,
+            invisible: style.invisible,
         }
     }
 }
@@ -613,6 +629,86 @@ mod tests {
         assert_eq!(
             s.encode_mouse(mouse::Action::Motion, None, (28.0, 60.0), false, mods,),
             b"\x1b[<35;4;4M"
+        );
+    }
+
+    #[test]
+    fn inverse_and_background_runs() {
+        let first = |bytes: &[u8]| {
+            let mut s = Session::new(80, 24).unwrap();
+            s.feed(bytes);
+            s.snapshot().lines.remove(0)
+        };
+
+        let line = first(b"\x1b[7mhello\x1b[0m");
+        let style = line.runs[0].style;
+        assert!(style.inverse);
+        assert_eq!(style.fg, None);
+        assert_eq!(style.bg, None);
+
+        let line = first(b"\x1b[31;7merr\x1b[0m");
+        let style = line.runs[0].style;
+        assert!(style.inverse);
+        assert!(style.fg.is_some());
+        assert_eq!(style.bg, None);
+
+        let line = first(b"\x1b[48;2;30;40;50m   \x1b[0m");
+        assert!(line.text.starts_with("   "));
+        assert_eq!(line.runs[0].style.bg, Some([30, 40, 50]));
+    }
+
+    #[test]
+    fn wide_glyph_col_starts() {
+        let mut s = Session::new(80, 24).unwrap();
+        s.feed("a\u{4e2d}b".as_bytes());
+        let line = &s.snapshot().lines[0];
+        assert_eq!(&line.col_starts[..4], &[0, 1, 3, 4]);
+    }
+
+    #[test]
+    fn pi_mouse_mode_suppresses_same_cell_click_jitter() {
+        let mods = ghostty_vt::key::Mods::empty();
+        let mut s = Session::new(80, 24).unwrap();
+        s.feed(b"\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1004h\x1b[?1006h");
+        assert_eq!(
+            s.encode_mouse(
+                mouse::Action::Press,
+                Some(mouse::Button::Left),
+                (12.0, 20.0),
+                true,
+                mods,
+            ),
+            b"\x1b[<0;2;2M"
+        );
+        assert_eq!(
+            s.encode_mouse(
+                mouse::Action::Motion,
+                Some(mouse::Button::Left),
+                (15.0, 30.0),
+                true,
+                mods,
+            ),
+            b""
+        );
+        assert_eq!(
+            s.encode_mouse(
+                mouse::Action::Motion,
+                Some(mouse::Button::Left),
+                (20.0, 20.0),
+                true,
+                mods,
+            ),
+            b"\x1b[<32;3;2M"
+        );
+        assert_eq!(
+            s.encode_mouse(
+                mouse::Action::Release,
+                Some(mouse::Button::Left),
+                (20.0, 20.0),
+                false,
+                mods,
+            ),
+            b"\x1b[<0;3;2m"
         );
     }
 }

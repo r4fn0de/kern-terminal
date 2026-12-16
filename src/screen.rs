@@ -15,6 +15,8 @@ pub struct RowStyle {
     pub faint: bool,
     pub underline: bool,
     pub strike: bool,
+    pub inverse: bool,
+    pub invisible: bool,
 }
 
 /// One styled run over a line's UTF-8 bytes.
@@ -30,6 +32,8 @@ pub struct Run {
 pub struct Line {
     pub text: String,
     pub offsets: Vec<u32>,
+    /// The visual column at every entry in `offsets`; wide glyphs advance it by two.
+    pub col_starts: Vec<u16>,
     pub runs: Vec<Run>,
 }
 
