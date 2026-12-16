@@ -9,17 +9,16 @@ mod config;
 mod keymap;
 mod screen;
 mod session;
+mod settings;
 
 use rune::tok::{Family, TextStyle};
 use rune::{
     AppSpec, Color, Cx, Drag, El, Key, KeyEvent, Mods, Phase, PointerButton, PointerEvent, Shape,
-    Span, SystemMaterial, Tx, Waker, WheelEvent, canvas, col, el, rich, row, text,
+    Span, SystemMaterial, TextEdit, Tx, Waker, WheelEvent, canvas, col, el, rich, row, text,
 };
-use rune_kit::{
-    AnsiPalette, Button, ButtonVariant, Dialog, Kit, SegmentedControl, Switch, Toast, ToastRegion,
-};
+use rune_kit::{AnsiPalette, Kit, Toast, ToastRegion};
 
-use crate::config::{Config, CursorShape, ThemeMode};
+use crate::config::{Config, ThemeMode};
 use crate::keymap::Keys;
 use crate::screen::{Caret, Line, RowStyle, Screen};
 use crate::session::Session;
@@ -83,10 +82,10 @@ pub struct State {
     zoom: f32,
     /// Settings read at startup, and the font family resolved from them once (the `Family`
     /// type wants a `'static` name).
-    config: Config,
+    pub(crate) config: Config,
     family: Option<&'static str>,
-    /// Half-period phase of the cursor blink.
-    blink_on: bool,
+    /// Cursor visibility, updated without rebuilding the view on blink phases.
+    caret_opacity: rune::Live<f32>,
     /// Where and when the last press landed, and how many clicks it made in a row:
     /// 1 arms a drag selection, 2 picks the word, 3 picks the line.
     last_press: (u16, u16),
@@ -111,8 +110,14 @@ pub struct State {
     notice_seq: u64,
     /// The input method's marked text while a dead key or composition is open.
     ime_preedit: Option<String>,
-    /// Whether the Settings dialog is open.
-    settings_open: bool,
+    /// The open native Settings window.
+    pub(crate) settings_window: Option<rune::WindowHandle>,
+    /// The visible Settings section.
+    pub(crate) settings_section: settings::SettingsSection,
+    /// The Settings search query mirrored from its input for filtering.
+    pub(crate) settings_query: String,
+    /// The Settings sidebar search field.
+    pub(crate) settings_edit: TextEdit,
     /// The system appearance seen by the latest view build, before the theme override.
     system_dark: std::cell::Cell<Option<bool>>,
     /// The effective appearance seen by the latest view build.
@@ -125,6 +130,27 @@ pub struct State {
 struct Search {
     query: String,
     current: usize,
+}
+
+/// Whether a settings change can alter ghostty's snapshot or the terminal grid contents.
+fn terminal_snapshot_config_changed(before: &Config, after: &Config) -> bool {
+    before.theme != after.theme
+        || before.font != after.font
+        || before.font_size.to_bits() != after.font_size.to_bits()
+        || before.zoom.to_bits() != after.zoom.to_bits()
+        || before.cursor_style != after.cursor_style
+        || before.cursor_blink != after.cursor_blink
+}
+
+fn save_config_async(config: &Config) {
+    let for_worker = config.clone();
+    if rune::task::spawn("kern-save-config", move || {
+        let _ = for_worker.save();
+    })
+    .is_err()
+    {
+        let _ = config.save();
+    }
 }
 
 impl State {
@@ -153,7 +179,7 @@ impl State {
             next_group: 1,
             scale: 2.0,
             zoom: config.zoom,
-            blink_on: true,
+            caret_opacity: rune::Live::new(1.0),
             last_press: (0, 0),
             last_click: std::time::Instant::now(),
             clicks: 0,
@@ -169,7 +195,10 @@ impl State {
             notice: None,
             notice_seq: 0,
             ime_preedit: None,
-            settings_open: false,
+            settings_window: None,
+            settings_section: settings::SettingsSection::General,
+            settings_query: String::new(),
+            settings_edit: TextEdit::default(),
             system_dark: std::cell::Cell::new(None),
             observed_dark: std::cell::Cell::new(None),
             applied_dark: None,
@@ -177,13 +206,28 @@ impl State {
     }
 
     /// Shows a short-lived confirmation for an action the terminal itself performed.
-    fn notify_action(&mut self, msg: impl Into<String>, tx: &mut Tx) {
+    pub(crate) fn notify_action(&mut self, msg: impl Into<String>, tx: &mut Tx) {
         if !self.config.action_notices {
             return;
         }
         self.notice_seq = self.notice_seq.wrapping_add(1);
         self.notice = Some((self.notice_seq, msg.into(), std::time::Instant::now()));
         tx.wake_after(std::time::Duration::from_millis(1600));
+    }
+
+    /// Opens Settings, or brings its existing native window forward.
+    pub(crate) fn open_settings(&mut self, tx: &mut Tx) {
+        self.search = None;
+        self.matches.clear();
+        if let Some(handle) = &self.settings_window {
+            if !handle.is_closed() {
+                handle.focus();
+                return;
+            }
+            self.settings_window = None;
+        }
+        let handle = tx.open_shared_window(settings::window_spec());
+        self.settings_window = Some(handle);
     }
 
     fn effective_dark(&self, system_dark: bool) -> bool {
@@ -210,48 +254,60 @@ impl State {
     }
 
     /// Mutates settings, applies them to every live terminal, and persists them.
-    fn update_config(&mut self, f: impl FnOnce(&mut Config)) {
-        let old_theme = self.config.theme;
+    pub(crate) fn update_config(&mut self, f: impl FnOnce(&mut Config)) {
+        let before = self.config.clone();
+        let old_smooth_scrolling = self.config.smooth_scrolling;
         f(&mut self.config);
         self.config.font_size = self.config.font_size.clamp(10.0, 24.0);
         self.config.opacity = self.config.opacity.clamp(0.60, 1.00);
         self.config.zoom = self.zoom;
-        let theme_changed = self.config.theme != old_theme;
+        let theme_changed = self.config.theme != before.theme;
+        let snapshots_needed = terminal_snapshot_config_changed(&before, &self.config);
+        if self.config.smooth_scrolling != old_smooth_scrolling {
+            self.scroll_accum = 0.0;
+        }
         apply_config(self, self.config.clone());
+        let mut theme_resnapshotted = false;
         if theme_changed {
             self.applied_dark = None;
             if let Some(system_dark) = self.system_dark.get() {
                 let dark = self.effective_dark(system_dark);
                 self.observed_dark.set(Some(dark));
                 self.sync_theme(dark);
+                theme_resnapshotted = true;
             }
         }
-        for index in 0..self.panes.len() {
-            self.panes[index].screen = self.panes[index].session.snapshot();
+        if snapshots_needed && !theme_resnapshotted {
+            self.resnapshot_panes();
         }
-        self.find_matches();
-        let _ = self.config.save();
+        save_config_async(&self.config);
     }
 
     /// Restores every setting, including the initial zoom, and persists the defaults.
-    fn reset_config(&mut self) {
-        let old_theme = self.config.theme;
+    pub(crate) fn reset_config(&mut self) {
+        let before = self.config.clone();
+        let old_smooth_scrolling = self.config.smooth_scrolling;
         let config = Config::default();
-        let theme_changed = config.theme != old_theme;
+        let theme_changed = config.theme != before.theme;
+        let snapshots_needed = terminal_snapshot_config_changed(&before, &config);
+        if config.smooth_scrolling != old_smooth_scrolling {
+            self.scroll_accum = 0.0;
+        }
         apply_config(self, config);
+        let mut theme_resnapshotted = false;
         if theme_changed {
             self.applied_dark = None;
             if let Some(system_dark) = self.system_dark.get() {
                 let dark = self.effective_dark(system_dark);
                 self.observed_dark.set(Some(dark));
                 self.sync_theme(dark);
+                theme_resnapshotted = true;
             }
         }
-        for index in 0..self.panes.len() {
-            self.panes[index].screen = self.panes[index].session.snapshot();
+        if snapshots_needed && !theme_resnapshotted {
+            self.resnapshot_panes();
         }
-        self.find_matches();
-        let _ = self.config.save();
+        save_config_async(&self.config);
     }
 
     fn pane(&self) -> &Pane {
@@ -268,6 +324,13 @@ impl State {
 
     fn rows(&self) -> u16 {
         self.pane().session.rows
+    }
+
+    fn resnapshot_panes(&mut self) {
+        for index in 0..self.panes.len() {
+            self.panes[index].screen = self.panes[index].session.snapshot();
+        }
+        self.find_matches();
     }
 
     fn refresh(&mut self) {
@@ -452,6 +515,22 @@ impl State {
         }
     }
 
+    /// Focuses the next or previous tab group, wrapping at either end.
+    fn select_relative_group(&mut self, direction: isize) {
+        let groups = self.groups();
+        if groups.is_empty() {
+            return;
+        }
+        let current = self.active_group();
+        let position = groups
+            .iter()
+            .position(|group| *group == current)
+            .unwrap_or(0);
+        let len = groups.len() as isize;
+        let next = (position as isize + direction).rem_euclid(len) as usize;
+        self.select_group(groups[next]);
+    }
+
     fn active_group(&self) -> usize {
         self.panes[self.active].group
     }
@@ -477,21 +556,28 @@ impl State {
 
     /// A pane's grid settled: remember its rect and refit it.
     fn on_grid_layout(&mut self, index: usize, rect: [f32; 4], tx: &mut Tx) {
+        let grid_changed = self.panes.get(index).is_some_and(|pane| pane.grid != rect);
         if let Some(pane) = self.panes.get_mut(index) {
             pane.grid = rect;
         }
-        self.scale = tx.scale();
-        self.fit(index);
+        let next_scale = tx.scale();
+        let scale_changed = self.scale != next_scale;
+        self.scale = next_scale;
+        let terminal_changed = self.fit(index);
+        if !grid_changed && !scale_changed && !terminal_changed {
+            tx.live_only();
+        }
     }
 
     /// Sizes one pane's terminal and pty from its grid rect and the measured cell.
-    fn fit(&mut self, index: usize) {
+    /// Returns whether the terminal's dimensions or cell pixels changed.
+    fn fit(&mut self, index: usize) -> bool {
         let Some(pane) = self.panes.get(index) else {
-            return;
+            return false;
         };
         let [_, _, w, h] = pane.grid;
         if w <= 0.0 || h <= 0.0 || self.cell[0] <= 0.0 {
-            return;
+            return false;
         }
         let cols = (w / self.cell[0]).floor().max(1.0) as u16;
         let rows = (h / self.cell[1]).floor().max(1.0) as u16;
@@ -501,7 +587,7 @@ impl State {
             && rows == pane.session.rows
             && pane.session.cell_px() == (cell_w, cell_h)
         {
-            return;
+            return false;
         }
         self.panes[index].session.resize(cols, rows, cell_w, cell_h);
         // Every pane redraws, not just the focused one: a resize reflows them all.
@@ -510,6 +596,7 @@ impl State {
         if index == self.active {
             self.find_matches();
         }
+        true
     }
 
     fn fit_all(&mut self) {
@@ -626,6 +713,7 @@ impl State {
     fn on_press_up(&mut self, _index: usize, tx: &mut Tx) {
         self.sel_anchor = None;
         if self.mouse_down.is_none() {
+            tx.live_only();
             return;
         }
         if let Some((down_index, button, pos)) = self.mouse_down.take()
@@ -815,27 +903,8 @@ impl State {
         self.refresh();
     }
 
-    /// The wheel over a pane: it scrolls the history, or goes to a program that asked for
-    /// mouse input, or does nothing on the alternate screen, which has no scrollback.
-    fn on_wheel(&mut self, index: usize, ev: WheelEvent, tx: &mut Tx) -> bool {
-        if index != self.active {
-            self.focus(index);
-        }
-        if ev.dy == 0.0 {
-            tx.live_only();
-            return true;
-        }
-        if self.scroll_accum * ev.dy < 0.0 {
-            self.scroll_accum = 0.0;
-        }
-        self.scroll_accum += ev.dy;
-        let cell_h = self.cell[1].max(1.0);
-        let rows = (self.scroll_accum / cell_h).trunc() as isize;
-        if rows == 0 {
-            tx.live_only();
-            return true;
-        }
-        self.scroll_accum -= rows as f32 * cell_h;
+    /// Applies whole terminal rows of wheel movement to the program or to scrollback.
+    fn apply_wheel_rows(&mut self, index: usize, rows: isize, ev: WheelEvent, tx: &mut Tx) {
         if self.pane().session.mouse_tracking() {
             let up = rows > 0;
             let pos = self.mouse_pos_local(index, ev.x, ev.y);
@@ -861,6 +930,60 @@ impl State {
         } else {
             self.scroll(-rows);
         }
+    }
+
+    /// The wheel over a pane: it scrolls the history, or goes to a program that asked for
+    /// mouse input, or does nothing on the alternate screen, which has no scrollback.
+    fn on_wheel(&mut self, index: usize, ev: WheelEvent, tx: &mut Tx) -> bool {
+        if index != self.active {
+            self.focus(index);
+        }
+        if ev.dy == 0.0 {
+            tx.live_only();
+            return true;
+        }
+        let cell_h = self.cell[1].max(1.0);
+        if !self.config.smooth_scrolling {
+            if ev.momentum {
+                self.scroll_accum = 0.0;
+                tx.live_only();
+                return true;
+            }
+            let rows = if ev.precise {
+                if self.scroll_accum * ev.dy < 0.0 {
+                    self.scroll_accum = 0.0;
+                }
+                self.scroll_accum += ev.dy;
+                let steps = (self.scroll_accum / (cell_h * 3.0)).trunc() as isize;
+                if steps == 0 {
+                    tx.live_only();
+                    return true;
+                }
+                self.scroll_accum -= steps as f32 * cell_h * 3.0;
+                steps * 3
+            } else {
+                self.scroll_accum = 0.0;
+                let step = (ev.dy / cell_h).round() as isize;
+                if step == 0 {
+                    ev.dy.signum() as isize * 3
+                } else {
+                    step
+                }
+            };
+            self.apply_wheel_rows(index, rows, ev, tx);
+            return true;
+        }
+        if self.scroll_accum * ev.dy < 0.0 {
+            self.scroll_accum = 0.0;
+        }
+        self.scroll_accum += ev.dy;
+        let rows = (self.scroll_accum / cell_h).trunc() as isize;
+        if rows == 0 {
+            tx.live_only();
+            return true;
+        }
+        self.scroll_accum -= rows as f32 * cell_h;
+        self.apply_wheel_rows(index, rows, ev, tx);
         true
     }
 }
@@ -1052,29 +1175,7 @@ fn cell_paint(
             .map(|i| i == current)
     });
     let search_hit = search_hit.flatten();
-    let block_cursor = active
-        && s.blink_on
-        && matches!(
-            (pane.screen.cursor, pane.screen.caret),
-            (Some((cx, cy)), Caret::Block) if cx == x && cy == y
-        );
-    let theme_synced = matches!(
-        (s.observed_dark.get(), s.applied_dark),
-        (Some(observed), Some(applied)) if observed == applied
-    );
-    let cursor_color = if theme_synced {
-        color(pane.screen.cursor_color)
-    } else {
-        c.fg
-    };
-    cell_colors(
-        style_at(line, col),
-        c,
-        selected,
-        search_hit,
-        block_cursor,
-        cursor_color,
-    )
+    cell_colors(style_at(line, col), c, selected, search_hit, false, c.fg)
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -1202,6 +1303,48 @@ fn background_shape(s: &State, index: usize, c: Colors, line_h: f32) -> Shape {
     shape
 }
 
+/// The compact label shown on a tab, reducing shell paths to their final component.
+fn compact_tab_title(raw: &str) -> &str {
+    let title = raw.trim();
+    if title.is_empty() {
+        return "shell";
+    }
+
+    let is_path = |value: &str| {
+        value == "~" || value == "/" || value.starts_with("~/") || value.starts_with('/')
+    };
+    let extracted = match title.split_once(':') {
+        Some((prefix, suffix))
+            if prefix.contains('@')
+                && !prefix.chars().any(char::is_whitespace)
+                && (suffix.starts_with('~') || suffix.starts_with('/')) =>
+        {
+            Some(suffix)
+        }
+        _ if is_path(title) => Some(title),
+        _ => None,
+    };
+    let Some(path) = extracted else {
+        return title;
+    };
+    if !is_path(path) {
+        return title;
+    }
+
+    let without_trailing = path.trim_end_matches('/');
+    let path = if without_trailing.is_empty() {
+        "/"
+    } else {
+        without_trailing
+    };
+    if path == "~" || path == "/" {
+        return path;
+    }
+    path.rsplit('/')
+        .find(|segment| !segment.is_empty())
+        .unwrap_or(path)
+}
+
 fn tab_bar(s: &State, k: &Kit, inset: f32) -> El {
     let mut bar = row()
         .key("tabs")
@@ -1218,15 +1361,26 @@ fn tab_bar(s: &State, k: &Kit, inset: f32) -> El {
     for group in s.groups() {
         let active = group == s.active_group();
         let pane = s.panes.iter().find(|pane| pane.group == group);
-        let title = pane.map(|pane| pane.title.clone()).unwrap_or_default();
+        let full_title = pane.map(|pane| pane.title.clone()).unwrap_or_default();
         let bell = s.panes.iter().any(|pane| pane.group == group && pane.bell);
         let panes = s.panes.iter().filter(|pane| pane.group == group).count();
+        let label = compact_tab_title(&full_title);
+        let help = if !full_title.is_empty() && full_title != label {
+            full_title.clone()
+        } else {
+            String::from("Switch tab")
+        };
+        let label = label.to_string();
         bar = bar.child(
             row()
                 .key(format!("tab-{group}"))
+                .w(150.0)
+                .min_w(72.0)
+                .shrink()
                 .h(28.0)
                 .px(10.0)
                 .center_y()
+                .clip_x()
                 .radius(7.0)
                 .fill(if active {
                     k.c.bg_base
@@ -1242,16 +1396,17 @@ fn tab_bar(s: &State, k: &Kit, inset: f32) -> El {
                     },
                 )
                 .on_press(move |s: &mut State, _tx: &mut Tx| s.select_group(group))
-                .help("Switch tab")
+                .help(help)
                 .child(
                     text(if bell {
-                        format!("{title} •")
+                        format!("{label} •")
                     } else if panes > 1 {
-                        format!("{title} ({panes})")
+                        format!("{label} ({panes})")
                     } else {
-                        title
+                        label
                     })
                     .font(TextStyle::new(12.0, 500.0))
+                    .truncate()
                     .color(if active {
                         k.c.text_base
                     } else {
@@ -1278,258 +1433,26 @@ fn tab_bar(s: &State, k: &Kit, inset: f32) -> El {
                     .color(k.c.text_muted),
             ),
     );
-    bar = bar.child(col().key("tab-trailing").grow(1.0)).child(
-        row()
-            .key("tab-settings")
-            .h(28.0)
-            .w(28.0)
-            .center()
-            .radius(7.0)
-            .on_press(|s: &mut State, _tx: &mut Tx| {
-                s.search = None;
-                s.settings_open = !s.settings_open;
-            })
-            .help("Settings (⌘,)")
-            .child(
-                text("⚙")
-                    .font(TextStyle::new(13.0, 400.0))
-                    .color(k.c.text_muted),
-            ),
-    );
-    bar
-}
-
-fn settings_row(label: &str, control: El, k: &Kit) -> El {
-    row()
-        .w_full()
-        .min_h(30.0)
-        .gap(12.0)
-        .center_y()
-        .child(text(label.to_string()).font(k.ty.ui).color(k.c.text_base))
-        .child(el().grow(1.0))
-        .child(control)
-}
-
-fn settings_section(title: &str, rows: Vec<El>, k: &Kit) -> El {
-    col()
-        .w_full()
-        .gap(8.0)
-        .child(
-            text(title.to_string())
-                .font(k.ty.small_medium)
-                .color(k.c.text_muted),
-        )
-        .child(col().w_full().gap(4.0).children(rows))
-}
-
-fn stepper_value(value: String, minus: El, plus: El, k: &Kit) -> El {
-    row()
-        .gap(6.0)
-        .center_y()
-        .child(minus)
+    bar = bar
+        .child(col().key("tab-trailing").grow(1.0).min_w(0.0).window_drag())
         .child(
             row()
-                .w(52.0)
+                .key("tab-settings")
+                .h(28.0)
+                .w(28.0)
                 .center()
-                .child(text(value).font(k.ty.ui_compact).color(k.c.text_base)),
-        )
-        .child(plus)
-}
-
-fn settings_dialog(s: &State, k: &Kit, overlays: &mut Vec<El>) {
-    let theme_index = match s.config.theme {
-        ThemeMode::System => 0,
-        ThemeMode::Light => 1,
-        ThemeMode::Dark => 2,
-    };
-    let theme_control = SegmentedControl::new(&["System", "Light", "Dark"], Some(theme_index))
-        .label("Theme")
-        .on_pick(|s: &mut State, index, _tx| {
-            let theme = match index {
-                1 => ThemeMode::Light,
-                2 => ThemeMode::Dark,
-                _ => ThemeMode::System,
-            };
-            s.update_config(|config| config.theme = theme);
-        })
-        .build(k);
-
-    let opacity = (s.config.opacity * 100.0).round() as i32;
-    let opacity_control = stepper_value(
-        format!("{opacity}%"),
-        Button::new("−")
-            .on_press(|s: &mut State| {
-                s.update_config(|config| {
-                    config.opacity = ((config.opacity * 100.0).round() - 5.0) / 100.0;
-                });
-            })
-            .build(k),
-        Button::new("+")
-            .on_press(|s: &mut State| {
-                s.update_config(|config| {
-                    config.opacity = ((config.opacity * 100.0).round() + 5.0) / 100.0;
-                });
-            })
-            .build(k),
-        k,
-    );
-
-    let font_size = s.config.font_size.round() as i32;
-    let font_size_control = stepper_value(
-        format!("{font_size} pt"),
-        Button::new("−")
-            .on_press(|s: &mut State| {
-                s.update_config(|config| config.font_size = config.font_size.round() - 1.0);
-            })
-            .build(k),
-        Button::new("+")
-            .on_press(|s: &mut State| {
-                s.update_config(|config| config.font_size = config.font_size.round() + 1.0);
-            })
-            .build(k),
-        k,
-    );
-
-    let font_index = match s.config.font.as_deref() {
-        Some("SF Mono") => 1,
-        Some("Menlo") => 2,
-        Some("JetBrains Mono") => 3,
-        _ => 0,
-    };
-    let font_control = SegmentedControl::new(
-        &["System", "SF Mono", "Menlo", "JetBrains"],
-        Some(font_index),
-    )
-    .label("Font family")
-    .fit()
-    .on_pick(|s: &mut State, index, _tx| {
-        let font = match index {
-            1 => Some(String::from("SF Mono")),
-            2 => Some(String::from("Menlo")),
-            3 => Some(String::from("JetBrains Mono")),
-            _ => None,
-        };
-        s.update_config(|config| config.font = font);
-    })
-    .build(k);
-
-    let cursor_index = match s.config.cursor_style {
-        CursorShape::Block => 0,
-        CursorShape::Bar => 1,
-        CursorShape::Underline => 2,
-    };
-    let cursor_control = SegmentedControl::new(&["Block", "Bar", "Underline"], Some(cursor_index))
-        .label("Cursor style")
-        .fit()
-        .on_pick(|s: &mut State, index, _tx| {
-            let style = match index {
-                1 => CursorShape::Bar,
-                2 => CursorShape::Underline,
-                _ => CursorShape::Block,
-            };
-            s.update_config(|config| config.cursor_style = style);
-        })
-        .build(k);
-
-    let body = col()
-        .w_full()
-        .gap(16.0)
-        .child(settings_section(
-            "Appearance",
-            vec![
-                settings_row("Theme", theme_control, k),
-                settings_row("Background opacity", opacity_control, k),
-            ],
-            k,
-        ))
-        .child(settings_section(
-            "Typography",
-            vec![
-                settings_row("Font size", font_size_control, k),
-                settings_row("Font family", font_control, k),
-            ],
-            k,
-        ))
-        .child(settings_section(
-            "Cursor & Behavior",
-            vec![
-                settings_row("Cursor style", cursor_control, k),
-                settings_row(
-                    "Blink cursor",
-                    Switch::new(s.config.cursor_blink)
-                        .label("Blink cursor")
-                        .hide_label()
-                        .on_toggle(|s: &mut State| {
-                            s.update_config(|config| config.cursor_blink = !config.cursor_blink);
-                        })
-                        .build(k),
-                    k,
-                ),
-                settings_row(
-                    "Copy on select",
-                    Switch::new(s.config.copy_on_select)
-                        .label("Copy on select")
-                        .hide_label()
-                        .on_toggle(|s: &mut State| {
-                            s.update_config(|config| {
-                                config.copy_on_select = !config.copy_on_select
-                            });
-                        })
-                        .build(k),
-                    k,
-                ),
-                settings_row(
-                    "Action notifications",
-                    Switch::new(s.config.action_notices)
-                        .label("Action notifications")
-                        .hide_label()
-                        .on_toggle(|s: &mut State| {
-                            s.update_config(|config| {
-                                config.action_notices = !config.action_notices
-                            });
-                        })
-                        .build(k),
-                    k,
-                ),
-            ],
-            k,
-        ));
-
-    let footer = row()
-        .w_full()
-        .center_y()
-        .gap(8.0)
-        .child(
-            text("~/.config/kern/config.conf")
-                .font(k.ty.small)
-                .color(k.c.text_faint),
-        )
-        .child(el().grow(1.0))
-        .child(
-            Button::new("Reset defaults")
+                .radius(7.0)
                 .on_press(|s: &mut State, tx: &mut Tx| {
-                    s.reset_config();
-                    s.notify_action("Defaults restored", tx);
+                    s.open_settings(tx);
                 })
-                .build(k),
-        )
-        .child(
-            Button::new("Done")
-                .variant(ButtonVariant::Submit)
-                .on_press(|s: &mut State| s.settings_open = false)
-                .build(k),
+                .help("Settings (⌘,)")
+                .child(
+                    text("⚙")
+                        .font(TextStyle::new(13.0, 400.0))
+                        .color(k.c.text_muted),
+                ),
         );
-
-    Dialog::new("settings", "Settings")
-        .open(s.settings_open)
-        .width(540.0)
-        .height(500.0)
-        .body_padded(true)
-        .body_scrollable(true)
-        .child(body)
-        .footer(footer)
-        .on_close(|s: &mut State| s.settings_open = false)
-        .build(k, overlays);
+    bar
 }
 
 fn terminal_line_height(font_size: f32, zoom: f32) -> f32 {
@@ -1537,7 +1460,7 @@ fn terminal_line_height(font_size: f32, zoom: f32) -> f32 {
 }
 
 /// The monospace font at the current size and zoom.
-fn font(s: &State) -> TextStyle {
+pub(crate) fn font(s: &State) -> TextStyle {
     let family = match s.family {
         Some(name) => Family::Named(name),
         None => Family::SystemMono,
@@ -1545,6 +1468,37 @@ fn font(s: &State) -> TextStyle {
     TextStyle::new(s.config.font_size * s.zoom, 400.0)
         .family(family)
         .lh(terminal_line_height(s.config.font_size, s.zoom))
+}
+
+fn color_bits(c: Color) -> [u32; 4] {
+    [c.r.to_bits(), c.g.to_bits(), c.b.to_bits(), c.a.to_bits()]
+}
+
+fn colors_bits(c: Colors) -> [[u32; 4]; 5] {
+    [
+        color_bits(c.fg),
+        color_bits(c.bg),
+        color_bits(c.sel),
+        color_bits(c.hit),
+        color_bits(c.hit_current),
+    ]
+}
+
+/// The zero-based cell index and visual width of the cell at visual column `x`.
+fn visual_cell(line: &Line, x: u16) -> Option<(usize, u16)> {
+    let cols = line.offsets.len().saturating_sub(1);
+    for col in 0..cols {
+        let x0 = visual_col(line, col);
+        if x0 == x {
+            let x1 = line
+                .col_starts
+                .get(col + 1)
+                .copied()
+                .unwrap_or(x0.saturating_add(1));
+            return Some((col, x1.saturating_sub(x0).max(1)));
+        }
+    }
+    None
 }
 
 /// One pane: its rows in the terminal's colors, its probe, cursor and scrollbar.
@@ -1586,16 +1540,36 @@ fn pane_grid(s: &State, index: usize, k: &Kit, colors: Colors) -> El {
     }
 
     for (y, line) in pane.screen.lines.iter().enumerate() {
-        cell = cell.child(
-            rich(
-                line.text.clone(),
-                line_spans(line, y as u16, index, s, colors),
-            )
-            .key(format!("row-{index}-{y}"))
-            .font(font)
-            .radius(0.0)
-            .h(line_h),
+        let y16 = y as u16;
+        let selection = selection_cols(pane.selection, pane.session.cols, y16);
+        let current = s.search.as_ref().map(|search| search.current).unwrap_or(0);
+        let row_matches = if index == s.active {
+            s.matches
+                .iter()
+                .enumerate()
+                .filter(|(_, item)| item.0 == y16)
+                .map(|(match_index, item)| (item.1, item.2, match_index == current))
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+        let version = (
+            line,
+            pane.session.cols,
+            selection,
+            row_matches,
+            s.config.font_size.to_bits(),
+            s.zoom.to_bits(),
+            s.family,
+            colors_bits(colors),
         );
+        cell = cell.child(rune::memo(format!("row-{index}-{y}"), version, || {
+            rich(line.text.clone(), line_spans(line, y16, index, s, colors))
+                .key(format!("row-{index}-{y}"))
+                .font(font)
+                .radius(0.0)
+                .h(line_h)
+        }));
     }
 
     // An invisible row of one repeated glyph: its laid-out width is the font's advance, which
@@ -1606,20 +1580,23 @@ fn pane_grid(s: &State, index: usize, k: &Kit, colors: Colors) -> El {
             .absolute(0.0, 0.0)
             .opacity(0.0)
             .font(font)
-            .on_layout_tx(|s: &mut State, rect, _tx| {
-                if rect[2] > 0.0 {
-                    s.cell[0] = rect[2] / PROBE as f32;
-                    s.fit_all();
+            .on_layout_tx(|s: &mut State, rect, tx| {
+                if rect[2] <= 0.0 {
+                    tx.live_only();
+                    return;
                 }
+                let next = rect[2] / PROBE as f32;
+                if (next - s.cell[0]).abs() < 1e-4 {
+                    tx.live_only();
+                    return;
+                }
+                s.cell[0] = next;
+                s.fit_all();
             }),
     );
 
-    // A bar or underline cursor is a shape; the block cursor inverts its cell in the text.
-    if let Some((x, y)) = pane
-        .screen
-        .cursor
-        .filter(|_| s.blink_on && index == s.active)
-    {
+    // Every caret shape is an overlay whose opacity is live, so blinking never rebuilds rows.
+    if let Some((x, y)) = pane.screen.cursor.filter(|_| index == s.active) {
         let [cw, _] = s.cell;
         let theme_synced = matches!(
             (s.observed_dark.get(), s.applied_dark),
@@ -1630,18 +1607,54 @@ fn pane_grid(s: &State, index: usize, k: &Kit, colors: Colors) -> El {
         } else {
             colors.fg
         };
-        let shape = match pane.screen.caret {
-            Caret::Bar => Some(Shape::new().rect([0.0, 0.0, 2.0, line_h], ink)),
-            Caret::Underline => Some(Shape::new().rect([0.0, line_h - 2.0, cw, 2.0], ink)),
-            Caret::Block => None,
-        };
-        if let Some(shape) = shape {
-            cell = cell.child(
-                canvas(shape)
-                    .key(format!("caret-{index}"))
-                    .absolute(x as f32 * cw, y as f32 * line_h)
-                    .size(cw, line_h),
-            );
+        match pane.screen.caret {
+            Caret::Bar => {
+                let shape = Shape::new().rect([0.0, 0.0, 2.0, line_h], ink);
+                cell = cell.child(
+                    canvas(shape)
+                        .key(format!("caret-{index}"))
+                        .absolute(x as f32 * cw, y as f32 * line_h)
+                        .size(cw, line_h)
+                        .live_opacity(&s.caret_opacity),
+                );
+            }
+            Caret::Underline => {
+                let shape = Shape::new().rect([0.0, line_h - 2.0, cw, 2.0], ink);
+                cell = cell.child(
+                    canvas(shape)
+                        .key(format!("caret-{index}"))
+                        .absolute(x as f32 * cw, y as f32 * line_h)
+                        .size(cw, line_h)
+                        .live_opacity(&s.caret_opacity),
+                );
+            }
+            Caret::Block => {
+                if let Some(line) = pane.screen.lines.get(y as usize)
+                    && let Some((col, width_cells)) = visual_cell(line, x)
+                {
+                    let start = line.offsets[col] as usize;
+                    let end = line.offsets[col + 1] as usize;
+                    let cell_text = line.text[start..end].to_string();
+                    let st = style_at(line, col);
+                    let width = cw * width_cells as f32;
+                    cell = cell.child(
+                        el().key(format!("caret-{index}"))
+                            .absolute(x as f32 * cw, y as f32 * line_h)
+                            .size(width, line_h)
+                            .fill(ink)
+                            .clip_x()
+                            .live_opacity(&s.caret_opacity)
+                            .child(
+                                rich(
+                                    cell_text,
+                                    vec![span(st, colors.bg, 0, (end - start) as u32)],
+                                )
+                                .font(font)
+                                .h(line_h),
+                            ),
+                    );
+                }
+            }
         }
     }
 
@@ -1729,7 +1742,6 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     {
         waker();
     }
-    cx.set_titlebar(rune::Titlebar::new(TAB_H).traffic_lights(14.0, 15.0));
     let k = Kit::neutral(dark);
     let colors = terminal_colors(&k);
     // The window itself is a system material (a blurred backdrop); the tabs sit on it and the
@@ -1811,7 +1823,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             );
         root = root.child(k.elevate(search_bar, &k.elevation.floating));
     }
-    let mut overlays = if let Some((seq, msg, _)) = &s.notice {
+    let overlays = if let Some((seq, msg, _)) = &s.notice {
         vec![
             ToastRegion::new()
                 .pin(None, None, Some(20.0), Some(20.0))
@@ -1825,7 +1837,6 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     } else {
         Vec::new()
     };
-    settings_dialog(s, &k, &mut overlays);
     rune_kit::root(root, overlays)
 }
 
@@ -1868,6 +1879,10 @@ fn setup(s: &mut State, waker: Waker) {
 
 fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
+    if s.settings_query != s.settings_edit.text {
+        s.settings_query = s.settings_edit.text.clone();
+        changed = true;
+    }
     if !s.transparent {
         // A transparent window is what lets the system material behind it blur.
         tx.set_window_transparent(true);
@@ -1907,15 +1922,12 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         }
     }
     if s.config.cursor_blink && s.pane().screen.cursor.is_some() {
-        let on = (t % 1.06) < 0.53;
-        if on != s.blink_on {
-            s.blink_on = on;
-            changed = true;
-        }
-        tx.wake_after(std::time::Duration::from_millis(270));
-    } else if !s.blink_on {
-        s.blink_on = true;
-        changed = true;
+        s.caret_opacity
+            .set(if (t % 1.06) < 0.53 { 1.0 } else { 0.0 });
+        let until_next_phase = (0.53 - (t % 0.53)).max(0.001);
+        tx.wake_after(std::time::Duration::from_secs_f64(until_next_phase));
+    } else {
+        s.caret_opacity.set(1.0);
     }
     let title = s.pane().title.clone();
     if title != s.title {
@@ -1935,22 +1947,24 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     changed
 }
 
+/// Capture keys before focus navigation: the terminal owns typing keys in its window.
+fn on_key_capture(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if matches!(&ev.key, Key::Modifier { .. }) {
+        return false;
+    }
+    if ev.is_command(',') {
+        s.open_settings(tx);
+        return true;
+    }
+    on_key(s, ev, tx)
+}
+
 fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if matches!(&ev.key, Key::Modifier { .. }) {
         return false;
     }
     if ev.is_command(',') {
-        s.settings_open = !s.settings_open;
-        if s.settings_open {
-            s.search = None;
-            s.matches.clear();
-        }
-        return true;
-    }
-    if s.settings_open {
-        if matches!(ev.key, Key::Escape) {
-            s.settings_open = false;
-        }
+        s.open_settings(tx);
         return true;
     }
     if s.search.is_some() && !ev.mods.cmd {
@@ -1981,6 +1995,50 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
     }
     if ev.mods.cmd {
+        if ev.mods.shift
+            && !ev.mods.alt
+            && !ev.mods.ctrl
+            && let Key::Text(text) = &ev.key
+        {
+            match text.as_str() {
+                "[" | "{" => {
+                    s.select_relative_group(-1);
+                    return true;
+                }
+                "]" | "}" => {
+                    s.select_relative_group(1);
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        if !ev.mods.shift && !ev.mods.alt && !ev.mods.ctrl {
+            match ev.key {
+                Key::Left => {
+                    s.pane_mut().session.write(b"\x01");
+                    return true;
+                }
+                Key::Right => {
+                    s.pane_mut().session.write(b"\x05");
+                    return true;
+                }
+                Key::Backspace => {
+                    s.pane_mut().session.write(b"\x15");
+                    return true;
+                }
+                Key::Up | Key::Home => {
+                    s.pane_mut().session.scroll_to(0);
+                    s.refresh();
+                    return true;
+                }
+                Key::Down | Key::End => {
+                    s.pane_mut().session.scroll_to(usize::MAX);
+                    s.refresh();
+                    return true;
+                }
+                _ => {}
+            }
+        }
         if ev.is_command('f') {
             s.search = if s.search.is_some() {
                 None
@@ -2061,7 +2119,7 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             return true;
         }
     }
-    if ev.mods.shift {
+    if ev.mods.shift && !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.alt {
         match ev.key {
             Key::PageUp => {
                 s.scroll(-(s.rows() as isize));
@@ -2102,10 +2160,6 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
 /// Input-method events for text the terminal draws itself: dead keys and IME composition are
 /// marked while open, then committed either to search or to the shell.
 fn on_ime(s: &mut State, ime: &rune::Ime, _tx: &mut Tx) -> bool {
-    if s.settings_open {
-        s.ime_preedit = None;
-        return true;
-    }
     match ime {
         rune::Ime::Preedit(text, _, _) => {
             s.ime_preedit = (!text.is_empty()).then(|| text.clone());
@@ -2189,7 +2243,7 @@ fn spec() -> AppSpec<State> {
                 s.refresh();
             }),
             ("settings", |s: &mut State| {
-                s.settings_open = true;
+                rune::scene_window(settings::window_spec());
                 s.pane_mut().session.feed(
                     b"\x1b[32mkern-terminal\x1b[0m \x1b[34mgit:(\x1b[31mmain\x1b[34m)\x1b[0m\r\n",
                 );
@@ -2212,12 +2266,15 @@ fn main() {
     rune::prewarm_gpu();
     rune::App::new(spec())
         .titlebar(rune::Titlebar::new(TAB_H).traffic_lights(14.0, 15.0))
+        .on_key_capture(on_key_capture)
         .on_ime(on_ime)
         .run();
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::CursorShape;
+    use crate::settings::SettingsSection;
 
     fn runtime_with_selection() -> rune::Runtime<State> {
         let mut state = State::new();
@@ -2272,6 +2329,7 @@ mod tests {
             ..spec()
         };
         rune::App::new(spec)
+            .on_key_capture(on_key_capture)
             .on_ime(on_ime)
             .headless_runtime((900.0, 560.0), rune::Env::new(true, 1.0))
     }
@@ -2289,7 +2347,7 @@ mod tests {
         state.config.cursor_style = style;
         state.pane_mut().session.apply_cursor_prefs(style, true);
         // CSI 0 q is the terminal's reset-to-default cursor-style sequence.
-        state.pane_mut().session.feed(b"[0 qhi");
+        state.pane_mut().session.feed(b"\x1b[0 qhi");
         state.refresh();
         assert_eq!(state.pane().screen.caret, caret);
 
@@ -2322,39 +2380,418 @@ mod tests {
         assert_caret_alignment(CursorShape::Underline, Caret::Underline);
     }
 
-    #[test]
-    fn settings_opens_closes_and_blocks_terminal_keys() {
-        let mut rt = configured_runtime();
-        rt.key(KeyEvent {
-            key: Key::Command(','),
+    fn focused_element(rt: &rune::Runtime<State>) -> Option<(Option<String>, String)> {
+        rt.elements()
+            .into_iter()
+            .find(|element| element.focused)
+            .map(|element| (element.key.clone(), element.path.clone()))
+    }
+
+    fn command_key(key: Key) -> KeyEvent {
+        KeyEvent {
+            key,
             mods: Mods {
                 cmd: true,
                 logo: true,
                 ..Mods::default()
             },
-        });
-        rt.frame(1.0 / 60.0);
-        assert!(rt.state.settings_open);
-        assert!(
-            rt.find("settings-dialog").is_some(),
-            "settings dialog key is in the view tree"
+        }
+    }
+
+    #[test]
+    fn compact_tab_title_shortens_paths_and_preserves_process_titles() {
+        assert_eq!(
+            compact_tab_title(
+                "rafaelporto@Mac-Pro-de-Rafael:~/Documents/Developer/Desktop/kern-terminal"
+            ),
+            "kern-terminal"
         );
+        assert_eq!(compact_tab_title("user@host:~"), "~");
+        assert_eq!(compact_tab_title("user@host:/"), "/");
+        assert_eq!(compact_tab_title("~/a/b/"), "b");
+        assert_eq!(compact_tab_title("/usr/local/bin"), "bin");
+        assert_eq!(compact_tab_title("pi"), "pi");
+        assert_eq!(compact_tab_title("nvim src/main.rs"), "nvim src/main.rs");
+        assert_eq!(compact_tab_title("cargo test"), "cargo test");
+        assert_eq!(compact_tab_title(""), "shell");
+        assert_eq!(compact_tab_title("   "), "shell");
+    }
+
+    #[test]
+    fn tabs_have_standard_uniform_width_and_fixed_controls_stay_visible() {
+        let mut rt = configured_runtime();
+        rt.update(|s, _| {
+            s.new_tab();
+            s.new_tab();
+        });
+        rt.frame(0.0);
+
+        for key in ["tab-0", "tab-1", "tab-2"] {
+            let rect = element_rect(&rt, key);
+            assert!(
+                (rect[2] - 150.0).abs() < 0.01,
+                "{key} width {} should be the standard 150 pt",
+                rect[2]
+            );
+        }
+        let new_tab = element_rect(&rt, "tab-new");
+        let settings = element_rect(&rt, "tab-settings");
+        assert!(new_tab[0] > element_rect(&rt, "tab-2")[0]);
+        assert!(settings[0] + settings[2] <= 900.0);
+    }
+
+    #[test]
+    fn compact_tabs_keep_full_shortened_title_in_tooltip() {
+        let mut rt = configured_runtime();
+        rt.update(|s, _| {
+            s.pane_mut().title = String::from("user@host:~/a/b/kern-terminal");
+            s.pane_mut().session.title = String::from("user@host:~/a/b/kern-terminal");
+            s.new_tab();
+            s.pane_mut().title = String::from("pi");
+            s.pane_mut().session.title = String::from("pi");
+        });
+        rt.frame(0.0);
+
+        let elements = rt.elements();
+        let shell_tab = elements
+            .iter()
+            .find(|element| element.key.as_deref() == Some("tab-0"))
+            .expect("missing tab-0");
+        let process_tab = elements
+            .iter()
+            .find(|element| element.key.as_deref() == Some("tab-1"))
+            .expect("missing tab-1");
+        assert_eq!(
+            shell_tab.help.as_deref(),
+            Some("user@host:~/a/b/kern-terminal")
+        );
+        assert_eq!(process_tab.help.as_deref(), Some("Switch tab"));
+    }
+
+    #[test]
+    fn long_program_titles_truncate_inside_the_standard_tab() {
+        let long_title =
+            "nvim src/main.rs --with-an-extremely-long-command-line-title-that-cannot-fit";
+        let mut rt = configured_runtime();
+        rt.update(|s, _| {
+            s.pane_mut().title = String::from(long_title);
+            s.pane_mut().session.title = String::from(long_title);
+        });
+        rt.frame(0.0);
+
+        let elements = rt.elements();
+        let (tab_index, tab) = elements
+            .iter()
+            .enumerate()
+            .find(|(_, element)| element.key.as_deref() == Some("tab-0"))
+            .expect("missing tab-0");
+        let label = elements
+            .iter()
+            .find(|element| element.parent == Some(tab_index) && element.text.is_some())
+            .expect("missing tab label");
+        assert!(
+            label.truncate,
+            "tab label should use intentional truncation"
+        );
+        assert!(
+            label.text_cut,
+            "long tab title should be cut with an ellipsis"
+        );
+        assert!(
+            label.rect[0] + label.rect[2] <= tab.rect[0] + tab.rect[2] - 9.5,
+            "truncated label should stay inside the tab padding: label {:?}, tab {:?}",
+            label.rect,
+            tab.rect
+        );
+    }
+
+    #[test]
+    fn many_tabs_shrink_evenly_without_hiding_fixed_controls() {
+        let mut rt = configured_runtime();
+        rt.update(|s, _| {
+            for _ in 0..7 {
+                s.new_tab();
+            }
+        });
+        rt.frame(0.0);
+
+        let widths = (0..8)
+            .map(|tab| element_rect(&rt, &format!("tab-{tab}"))[2])
+            .collect::<Vec<_>>();
+        for (tab, width) in widths.iter().enumerate() {
+            assert!(
+                (72.0..=150.01).contains(width),
+                "tab-{tab} width {width} should shrink within 72..=150 pt"
+            );
+            assert!(
+                (width - widths[0]).abs() < 1.0,
+                "tab-{tab} width {width} should match the other tab widths ({widths:?})"
+            );
+        }
+        let new_tab = element_rect(&rt, "tab-new");
+        let settings = element_rect(&rt, "tab-settings");
+        assert!(new_tab[0] >= element_rect(&rt, "tab-7")[0] + element_rect(&rt, "tab-7")[2]);
+        assert!(new_tab[0] + new_tab[2] <= settings[0]);
+        assert!(settings[0] + settings[2] <= 900.0);
+    }
+
+    #[test]
+    fn relative_tab_group_selection_wraps() {
+        let mut state = State::new();
+        let first = state.active_group();
+        state.new_tab();
+        let second = state.active_group();
+        assert_ne!(first, second);
+
+        state.select_relative_group(1);
+        assert_eq!(state.active_group(), first);
+        state.select_relative_group(-1);
+        assert_eq!(state.active_group(), second);
+    }
+
+    #[test]
+    fn capture_sends_tab_to_terminal_but_lets_settings_focus_navigation_work() {
+        let mut rt = configured_runtime();
+        rt.frame(0.0);
 
         rt.state.pane_mut().session.written.clear();
         rt.key(KeyEvent {
-            key: Key::Text(String::from("x")),
+            key: Key::Tab,
             mods: Mods::default(),
+        });
+        rt.frame(1.0 / 60.0);
+        assert!(
+            rt.state
+                .pane()
+                .session
+                .written
+                .iter()
+                .any(|bytes| bytes == b"\t")
+        );
+        assert!(
+            focused_element(&rt).is_none(),
+            "terminal Tab must not move focus into the tab bar"
+        );
+        rt.key(KeyEvent {
+            key: Key::Tab,
+            mods: Mods {
+                shift: true,
+                ..Mods::default()
+            },
         });
         rt.frame(2.0 / 60.0);
-        assert!(rt.state.pane().session.written.is_empty());
+        assert!(
+            rt.state
+                .pane()
+                .session
+                .written
+                .iter()
+                .any(|bytes| bytes == b"\x1b[Z")
+        );
+        assert!(
+            focused_element(&rt).is_none(),
+            "terminal Shift+Tab must not move focus into the tab bar"
+        );
 
-        rt.key(KeyEvent {
-            key: Key::Escape,
-            mods: Mods::default(),
-        });
+        rt.key(command_key(Key::Command(',')));
         rt.frame(3.0 / 60.0);
-        assert!(!rt.state.settings_open);
+        assert!(rt.state.settings_window.is_some());
+        assert!(rt.shared_window_keys().contains(&"settings"));
 
+        rt.with_window("settings", |settings| {
+            settings.frame(3.5 / 60.0);
+            settings.key(KeyEvent {
+                key: Key::Tab,
+                mods: Mods::default(),
+            });
+            settings.frame(4.0 / 60.0);
+            let (_, path) = focused_element(settings).expect("Settings should own focus traversal");
+            assert!(
+                path.contains("settings"),
+                "Settings focus landed outside the window: {path}"
+            );
+        })
+        .expect("settings shared window");
+
+        rt.state.pane_mut().session.written.clear();
+        for (frame, (key, expected)) in [
+            (Key::Left, b"\x01".as_slice()),
+            (Key::Right, b"\x05".as_slice()),
+            (Key::Backspace, b"\x15".as_slice()),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            rt.key(command_key(key));
+            rt.frame((6.0 + frame as f64) / 60.0);
+            assert!(
+                rt.state
+                    .pane()
+                    .session
+                    .written
+                    .iter()
+                    .any(|bytes| bytes.as_slice() == expected),
+                "Cmd key did not write {expected:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn smooth_scrolling_toggle_controls_momentum_scrollback() {
+        for smooth in [true, false] {
+            let mut rt = configured_runtime();
+            let mut bytes = Vec::new();
+            for line in 0..120 {
+                bytes.extend_from_slice(format!("line {line:03}\r\n").as_bytes());
+            }
+            rt.state.pane_mut().session.feed(&bytes);
+            rt.state.refresh();
+            rt.state.config.smooth_scrolling = smooth;
+            rt.state.scroll_accum = 0.0;
+            for frame in 0..4 {
+                rt.frame(frame as f64 / 60.0);
+            }
+            let (x, y) = rt.find("grid-0").expect("terminal grid");
+            let before = rt.state.pane().session.scrolled_back();
+
+            rt.wheel_event(
+                rune::WheelEvent::new(0.0, 51.0)
+                    .at(x, y)
+                    .precise(true)
+                    .momentum(true),
+            );
+            rt.frame(5.0 / 60.0);
+            let after = rt.state.pane().session.scrolled_back();
+            if smooth {
+                assert!(
+                    after > before,
+                    "smooth scrolling should keep momentum scrolling"
+                );
+            } else {
+                assert_eq!(
+                    after, before,
+                    "crisp scrolling should ignore momentum coasting"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn settings_sidebar_switches_sections() {
+        let mut rt = configured_runtime();
+        rt.key(command_key(Key::Command(',')));
+        rt.frame(1.0 / 60.0);
+        assert!(rt.shared_window_keys().contains(&"settings"));
+
+        rt.with_window("settings", |settings| {
+            settings.frame(1.5 / 60.0);
+            for key in [
+                "settings-nav-general",
+                "settings-nav-appearance",
+                "settings-nav-terminal",
+                "settings-nav-shortcuts",
+            ] {
+                assert!(settings.find(key).is_some(), "missing sidebar row {key}");
+            }
+
+            let (x, y) = settings
+                .find("settings-nav-terminal")
+                .expect("terminal nav row");
+            settings.pointer_down(x, y);
+            settings.pointer_up(x, y);
+            settings.frame(2.0 / 60.0);
+            assert_eq!(settings.state.settings_section, SettingsSection::Terminal);
+            assert!(settings.find("settings-row-smooth-scrolling").is_some());
+            assert!(settings.find("settings-row-cursor-blink").is_some());
+        })
+        .expect("settings shared window");
+    }
+
+    #[test]
+    fn settings_query_filters_rows_across_sections() {
+        let mut rt = configured_runtime();
+        rt.key(command_key(Key::Command(',')));
+        rt.frame(0.5 / 60.0);
+
+        rt.with_window("settings", |settings| {
+            settings.frame(1.0 / 60.0);
+            assert!(settings.find("settings-row-config-path").is_some());
+
+            settings.state.settings_edit.replace_text("smooth");
+            settings.frame(1.5 / 60.0);
+            assert!(settings.find("settings-row-smooth-scrolling").is_some());
+            assert!(settings.find("settings-row-config-path").is_none());
+            assert!(settings.find("settings-row-cursor-blink").is_none());
+
+            settings
+                .state
+                .settings_edit
+                .replace_text("definitely no such setting");
+            settings.frame(2.0 / 60.0);
+            assert!(settings.find("settings-no-results").is_some());
+        })
+        .expect("settings shared window");
+    }
+
+    #[test]
+    fn settings_native_window_opens_focuses_and_closes() {
+        let mut rt = configured_runtime();
+        rt.key(command_key(Key::Command(',')));
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.settings_window.is_some());
+        assert!(rt.shared_window_keys().contains(&"settings"));
+
+        rt.key(command_key(Key::Command(',')));
+        rt.frame(1.5 / 60.0);
+        assert_eq!(
+            rt.shared_window_keys()
+                .iter()
+                .filter(|key| **key == "settings")
+                .count(),
+            1,
+            "⌘, focuses the existing Settings window instead of opening a duplicate"
+        );
+
+        rt.with_window("settings", |settings| {
+            settings.frame(1.7 / 60.0);
+            let (x, y) = settings.find("input").expect("Settings search input");
+            settings.pointer_down(x, y);
+            settings.pointer_up(x, y);
+            settings.frame(1.8 / 60.0);
+            assert!(
+                focused_element(settings).is_some(),
+                "clicking the search input focuses it"
+            );
+            settings.state.settings_edit.replace_text("smooth");
+            settings.state.settings_query = String::from("smooth");
+            settings.frame(2.0 / 60.0);
+            settings.key(KeyEvent {
+                key: Key::Escape,
+                mods: Mods::default(),
+            });
+            settings.frame(2.5 / 60.0);
+            assert!(settings.state.settings_query.is_empty());
+        })
+        .expect("first Escape should clear search without closing");
+        assert!(
+            rt.shared_window_keys().contains(&"settings"),
+            "first Escape closed the Settings window"
+        );
+
+        rt.with_window("settings", |settings| {
+            settings.key(KeyEvent {
+                key: Key::Escape,
+                mods: Mods::default(),
+            });
+            settings.frame(3.0 / 60.0);
+        });
+        assert!(
+            !rt.shared_window_keys().contains(&"settings"),
+            "second Escape should close the Settings window"
+        );
+        assert!(rt.state.settings_window.is_none());
+
+        rt.state.pane_mut().session.written.clear();
         rt.key(KeyEvent {
             key: Key::Text(String::from("x")),
             mods: Mods::default(),
@@ -2366,8 +2803,33 @@ mod tests {
                 .session
                 .written
                 .iter()
-                .any(|bytes| bytes == b"x")
+                .any(|bytes| bytes == b"x"),
+            "terminal input still works after Settings closes"
         );
+
+        rt.key(command_key(Key::Command(',')));
+        rt.frame(5.0 / 60.0);
+        assert!(rt.shared_window_keys().contains(&"settings"));
+        rt.with_window("settings", |settings| {
+            settings.frame(5.5 / 60.0);
+            settings.key(command_key(Key::Command('w')));
+            settings.frame(6.0 / 60.0);
+        });
+        assert!(
+            !rt.shared_window_keys().contains(&"settings"),
+            "⌘W should close the Settings window"
+        );
+        assert!(rt.state.settings_window.is_none());
+
+        rt.key(command_key(Key::Command(',')));
+        rt.frame(7.0 / 60.0);
+        assert!(rt.shared_window_keys().contains(&"settings"));
+        assert!(
+            rt.request_close_window("settings"),
+            "native close request should close the Settings window"
+        );
+        assert!(!rt.shared_window_keys().contains(&"settings"));
+        assert!(rt.state.settings_window.is_none());
     }
 
     #[test]

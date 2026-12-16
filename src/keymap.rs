@@ -29,6 +29,27 @@ impl Keys {
             .kitty_keyboard_flags()
             .ok()
             .is_some_and(|flags| !flags.is_empty());
+        if !kitty && ev.mods.alt && !ev.mods.ctrl && !ev.mods.shift && !ev.mods.cmd {
+            match ev.key {
+                Key::Left => {
+                    out.extend_from_slice(b"\x1bb");
+                    return;
+                }
+                Key::Right => {
+                    out.extend_from_slice(b"\x1bf");
+                    return;
+                }
+                Key::Backspace => {
+                    out.extend_from_slice(b"\x1b\x7f");
+                    return;
+                }
+                Key::Delete => {
+                    out.extend_from_slice(b"\x1bd");
+                    return;
+                }
+                _ => {}
+            }
+        }
         if let Key::Text(text) = &ev.key {
             if kitty
                 && (ev.mods.ctrl || ev.mods.alt)
@@ -322,6 +343,62 @@ mod tests {
             ),
             b"\x1bb"
         );
+    }
+
+    #[test]
+    fn legacy_tab_and_shift_tab_are_shell_keys() {
+        let term = term_with(b"");
+        assert_eq!(encode(Key::Tab, Mods::default(), &term), b"\t");
+        assert_eq!(
+            encode(
+                Key::Tab,
+                Mods {
+                    shift: true,
+                    ..Mods::default()
+                },
+                &term,
+            ),
+            b"\x1b[Z"
+        );
+    }
+
+    #[test]
+    fn legacy_alt_word_editing_uses_emacs_bindings() {
+        let term = term_with(b"");
+        let alt = Mods {
+            alt: true,
+            ..Mods::default()
+        };
+        assert_eq!(encode(Key::Left, alt, &term), b"\x1bb");
+        assert_eq!(encode(Key::Right, alt, &term), b"\x1bf");
+        assert_eq!(encode(Key::Backspace, alt, &term), b"\x1b\x7f");
+        assert_eq!(encode(Key::Delete, alt, &term), b"\x1bd");
+    }
+
+    #[test]
+    fn legacy_ctrl_arrows_use_csi_modifier_encoding() {
+        let term = term_with(b"");
+        let ctrl = Mods {
+            ctrl: true,
+            ..Mods::default()
+        };
+        assert_eq!(encode(Key::Left, ctrl, &term), b"\x1b[1;5D");
+        assert_eq!(encode(Key::Right, ctrl, &term), b"\x1b[1;5C");
+    }
+
+    #[test]
+    fn kitty_alt_arrows_stay_on_the_kitty_encoder() {
+        let term = term_with(b"\x1b[>1u");
+        let alt = Mods {
+            alt: true,
+            ..Mods::default()
+        };
+        let left = encode(Key::Left, alt, &term);
+        let right = encode(Key::Right, alt, &term);
+        assert_ne!(left, b"\x1bb");
+        assert_ne!(right, b"\x1bf");
+        assert_eq!(left, b"\x1b[1;3D");
+        assert_eq!(right, b"\x1b[1;3C");
     }
 
     #[test]

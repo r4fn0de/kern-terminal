@@ -88,6 +88,8 @@ pub struct Config {
     pub cursor_blink: bool,
     /// Whether copy, paste, tab and zoom actions show a compact confirmation.
     pub action_notices: bool,
+    /// Whether trackpad and wheel scrolling glides line by line with momentum.
+    pub smooth_scrolling: bool,
 }
 
 impl Default for Config {
@@ -103,6 +105,7 @@ impl Default for Config {
             cursor_style: CursorShape::Block,
             cursor_blink: true,
             action_notices: true,
+            smooth_scrolling: true,
         }
     }
 }
@@ -182,6 +185,9 @@ impl Config {
                 "action_notices" => {
                     self.action_notices = bool_value(value).unwrap_or(self.action_notices);
                 }
+                "smooth_scrolling" => {
+                    self.smooth_scrolling = bool_value(value).unwrap_or(self.smooth_scrolling);
+                }
                 _ => {}
             }
         }
@@ -197,6 +203,7 @@ impl Config {
         out.push_str(&format!("cursor_style = {}\n", self.cursor_style.as_str()));
         out.push_str(&format!("cursor_blink = {}\n", self.cursor_blink));
         out.push_str(&format!("action_notices = {}\n", self.action_notices));
+        out.push_str(&format!("smooth_scrolling = {}\n", self.smooth_scrolling));
         match &self.font {
             Some(font) => out.push_str(&format!("font = {}\n", quoted(font))),
             None => out.push_str("font = system\n"),
@@ -258,6 +265,7 @@ mod tests {
             cursor_style: CursorShape::Bar,
             cursor_blink: false,
             action_notices: false,
+            smooth_scrolling: false,
         };
         let formatted = config.format();
         let mut round_trip = Config::default();
@@ -272,6 +280,7 @@ mod tests {
         assert_eq!(round_trip.cursor_style, config.cursor_style);
         assert_eq!(round_trip.cursor_blink, config.cursor_blink);
         assert_eq!(round_trip.action_notices, config.action_notices);
+        assert_eq!(round_trip.smooth_scrolling, config.smooth_scrolling);
 
         config.font = None;
         config.font_size = 30.0;

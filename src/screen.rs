@@ -4,7 +4,7 @@
 //! view only ever walks cheap, owned data and never holds the render state borrow.
 
 /// The visual attributes of a cell run, already resolved to colors.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct RowStyle {
     /// `None` paints the terminal's default foreground.
     pub fg: Option<[u8; 3]>,
@@ -20,7 +20,7 @@ pub struct RowStyle {
 }
 
 /// One styled run over a line's UTF-8 bytes.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Hash)]
 pub struct Run {
     pub style: RowStyle,
     pub end: u32,
@@ -28,7 +28,7 @@ pub struct Run {
 
 /// One terminal row: its text, the byte offset of every cell in it (`offsets[col]`), and the
 /// style runs. `offsets` has `cols + 1` entries, so cell `col` is `text[offsets[col]..offsets[col + 1]]`.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Hash)]
 pub struct Line {
     pub text: String,
     pub offsets: Vec<u32>,
