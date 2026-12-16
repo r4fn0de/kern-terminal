@@ -34,6 +34,8 @@ pub struct Session {
 
     pub cols: u16,
     pub rows: u16,
+    cell_w: u32,
+    cell_h: u32,
     pub title: String,
     /// Set by a bell (BEL) until the app takes it.
     bell: bool,
@@ -62,6 +64,8 @@ impl Session {
             rx: None,
             cols,
             rows,
+            cell_w: 8,
+            cell_h: 17,
             title: String::from("kern"),
             bell: false,
             clipboard: None,
@@ -190,7 +194,12 @@ impl Session {
     }
 
     pub fn resize(&mut self, cols: u16, rows: u16, cell_w: u32, cell_h: u32) {
-        if cols == 0 || rows == 0 || (cols == self.cols && rows == self.rows) {
+        if cols == 0 || rows == 0 {
+            return;
+        }
+        self.cell_w = cell_w.max(1);
+        self.cell_h = cell_h.max(1);
+        if cols == self.cols && rows == self.rows {
             return;
         }
         self.cols = cols;
@@ -217,7 +226,7 @@ impl Session {
     pub fn scrolled_back(&self) -> usize {
         self.term
             .scrollbar()
-            .map(|s| s.offset as usize)
+            .map(|s| (s.total.saturating_sub(s.len)).saturating_sub(s.offset) as usize)
             .unwrap_or(0)
     }
 
@@ -257,36 +266,89 @@ impl Session {
         }
     }
 
+    /// Whether the program is on the alternate screen (vim, less, htop): it has no scrollback.
+    pub fn alt_screen(&self) -> bool {
+        matches!(
+            self.term.active_screen(),
+            Ok(ghostty_vt::screen::Screen::Alternate)
+        )
+    }
+
     /// Whether the running program asked for mouse events.
     pub fn mouse_tracking(&self) -> bool {
         self.term.is_mouse_tracking().unwrap_or(false)
     }
 
-    /// Encodes a mouse event for the running program, if it wants one.
+    pub fn cell_px(&self) -> (u32, u32) {
+        (self.cell_w, self.cell_h)
+    }
+
+    fn mouse_encoder_size(&self) -> mouse::EncoderSize {
+        mouse::EncoderSize {
+            screen_width: u32::from(self.cols).saturating_mul(self.cell_w).max(1),
+            screen_height: u32::from(self.rows).saturating_mul(self.cell_h).max(1),
+            cell_width: self.cell_w.max(1),
+            cell_height: self.cell_h.max(1),
+            padding_top: 0,
+            padding_bottom: 0,
+            padding_right: 0,
+            padding_left: 0,
+        }
+    }
+
+    /// Encodes a mouse event in the terminal's surface-pixel space, if it wants one.
+    pub fn encode_mouse(
+        &mut self,
+        action: mouse::Action,
+        button: Option<mouse::Button>,
+        pos: (f32, f32),
+        any_button_pressed: bool,
+        mods: ghostty_vt::key::Mods,
+    ) -> Vec<u8> {
+        if !self.mouse_tracking() {
+            return Vec::new();
+        }
+        let Ok(mut event) = mouse::Event::new() else {
+            return Vec::new();
+        };
+        event.set_action(action);
+        event.set_button(button);
+        event.set_position(mouse::Position { x: pos.0, y: pos.1 });
+        event.set_mods(mods);
+        let size = self.mouse_encoder_size();
+        self.mouse
+            .set_options_from_terminal(&self.term)
+            .set_size(size)
+            .set_any_button_pressed(any_button_pressed)
+            .set_track_last_cell(true);
+        let mut out = Vec::new();
+        let _ = self.mouse.encode_to_vec(&event, &mut out);
+        out
+    }
+
+    /// Encodes a mouse event for the running program and writes it to the pty.
     pub fn send_mouse(
         &mut self,
         action: mouse::Action,
         button: Option<mouse::Button>,
-        cell: (u16, u16),
+        pos: (f32, f32),
+        any_button_pressed: bool,
         mods: ghostty_vt::key::Mods,
     ) {
-        if !self.mouse_tracking() {
-            return;
-        }
-        let Ok(mut event) = mouse::Event::new() else {
-            return;
-        };
-        event.set_action(action);
-        event.set_button(button);
-        event.set_position(mouse::Position {
-            x: cell.0 as f32,
-            y: cell.1 as f32,
-        });
-        event.set_mods(mods);
-        self.mouse.set_options_from_terminal(&self.term);
-        let mut out = Vec::new();
-        if self.mouse.encode_to_vec(&event, &mut out).is_ok() && !out.is_empty() {
+        let out = self.encode_mouse(action, button, pos, any_button_pressed, mods);
+        if !out.is_empty() {
             self.write(&out);
+        }
+    }
+
+    /// Reports window focus to programs that asked for it with DEC mode 1004.
+    pub fn send_focus(&mut self, focused: bool) {
+        if self
+            .term
+            .mode(ghostty_vt::terminal::Mode::FOCUS_EVENT)
+            .unwrap_or(false)
+        {
+            self.write(if focused { b"\x1b[I" } else { b"\x1b[O" });
         }
     }
 
@@ -449,6 +511,108 @@ mod tests {
             wait(&mut s, 10, &|t| t.lines().any(|l| l.trim() == "42")),
             "the shell's answer never arrived:\n{}",
             text(&mut s)
+        );
+    }
+
+    #[test]
+    fn scroll_directions_and_scrollbar() {
+        let mut s = Session::new(80, 10).unwrap();
+        let mut bytes = Vec::new();
+        for n in 0..50 {
+            bytes.extend_from_slice(format!("line {n:03}\r\n").as_bytes());
+        }
+        s.feed(&bytes);
+
+        let text = |s: &mut Session| -> Vec<String> {
+            s.snapshot()
+                .lines
+                .iter()
+                .map(|line| line.text.trim_end().to_string())
+                .collect()
+        };
+
+        assert!(s.history_rows() > 0);
+        assert_eq!(s.scrolled_back(), 0);
+        let bottom = text(&mut s);
+
+        s.scroll(-5);
+        assert_eq!(s.scrolled_back(), 5);
+        let up = text(&mut s);
+        assert_ne!(up[0], bottom[0]);
+        assert!(up[0] < bottom[0]);
+
+        s.scroll(5);
+        assert_eq!(s.scrolled_back(), 0);
+        assert_eq!(text(&mut s), bottom);
+
+        s.scroll_to(0);
+        assert_eq!(s.scrolled_back(), s.history_rows());
+    }
+
+    #[test]
+    fn mouse_sgr_click_drag_hover_and_wheel() {
+        let mods = ghostty_vt::key::Mods::empty();
+        let mut s = Session::new(80, 24).unwrap();
+        s.feed(b"\x1b[?1000h\x1b[?1006h");
+        assert_eq!(
+            s.encode_mouse(
+                mouse::Action::Press,
+                Some(mouse::Button::Left),
+                (12.0, 20.0),
+                true,
+                mods,
+            ),
+            b"\x1b[<0;2;2M"
+        );
+        assert_eq!(
+            s.encode_mouse(
+                mouse::Action::Release,
+                Some(mouse::Button::Left),
+                (12.0, 20.0),
+                false,
+                mods,
+            ),
+            b"\x1b[<0;2;2m"
+        );
+        assert_eq!(
+            s.encode_mouse(
+                mouse::Action::Press,
+                Some(mouse::Button::Four),
+                (12.0, 20.0),
+                false,
+                mods,
+            ),
+            b"\x1b[<64;2;2M"
+        );
+        assert_eq!(
+            s.encode_mouse(
+                mouse::Action::Press,
+                Some(mouse::Button::Five),
+                (12.0, 20.0),
+                false,
+                mods,
+            ),
+            b"\x1b[<65;2;2M"
+        );
+
+        let mut s = Session::new(80, 24).unwrap();
+        s.feed(b"\x1b[?1002h\x1b[?1006h");
+        assert_eq!(
+            s.encode_mouse(
+                mouse::Action::Motion,
+                Some(mouse::Button::Left),
+                (20.0, 40.0),
+                true,
+                mods,
+            ),
+            b"\x1b[<32;3;3M"
+        );
+
+        let mut s = Session::new(80, 24).unwrap();
+        s.feed(b"\x1b[?1003h\x1b[?1006h");
+        assert_eq!(
+            s.encode_mouse(mouse::Action::Motion, None, (28.0, 60.0), false, mods,),
+            b"\x1b[<35;4;4M"
         );
     }
 }

@@ -37,10 +37,32 @@ fail() {
 "$bin" --scene demo --tree "$tmp/demo.json" --settle >/dev/null 2>&1
 rows "$tmp/demo.json" | grep -q '^0 0 kern terminal' || fail "demo scene: no banner"
 
-# The wheel scrolls the viewport back into the history.
+# The wheel scrolls the history without moving the rows off their grid.
+rect() {
+  python3 - "$1" "$2" <<'PY'
+import json, sys
+tree = json.load(open(sys.argv[1]))
+out = []
+def walk(e):
+    if e.get("key") == sys.argv[2]:
+        out.append(e.get("rect"))
+    for child in e.get("children", []):
+        walk(child)
+els = tree["elements"]
+for e in (els if isinstance(els, list) else [els]):
+    walk(e)
+print(out[0] if out else None)
+PY
+}
 "$bin" --scene history --tree "$tmp/h0.json" --settle >/dev/null 2>&1
 "$bin" --scene history --script scripts/wheel.json --tree "$tmp/h1.json" --settle --at 0.6 >/dev/null 2>&1
 [ "$(rows "$tmp/h0.json" | head -1)" != "$(rows "$tmp/h1.json" | head -1)" ] || fail "wheel: viewport did not move"
+[ "$(rect "$tmp/h0.json" row-0-0)" = "$(rect "$tmp/h1.json" row-0-0)" ] || fail "wheel: rows moved inside the grid"
+
+# On the alternate screen the wheel has no scrollback to move.
+"$bin" --scene alt --tree "$tmp/alt0.json" --settle >/dev/null 2>&1
+"$bin" --scene alt --script scripts/wheel.json --tree "$tmp/alt1.json" --settle --at 0.6 >/dev/null 2>&1
+[ "$(rows "$tmp/alt0.json")" = "$(rows "$tmp/alt1.json")" ] || fail "wheel: moved the alternate screen"
 
 # Three panes side by side, each with its own terminal.
 "$bin" --scene split --tree "$tmp/split.json" --settle >/dev/null 2>&1

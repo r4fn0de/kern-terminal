@@ -25,7 +25,30 @@ impl Keys {
         if ev.mods.cmd || ev.mods.logo {
             return;
         }
+        let kitty = term
+            .kitty_keyboard_flags()
+            .ok()
+            .is_some_and(|flags| !flags.is_empty());
         if let Key::Text(text) = &ev.key {
+            if kitty
+                && (ev.mods.ctrl || ev.mods.alt)
+                && let Some((key, unshifted)) = printable_ascii_key(text)
+            {
+                let mut event = match Event::new() {
+                    Ok(event) => event,
+                    Err(_) => return,
+                };
+                event.set_action(Action::Press);
+                event.set_key(key);
+                event.set_mods(vt_mods(ev));
+                event.set_unshifted_codepoint(unshifted);
+                event.set_utf8(Some(text));
+                self.encoder
+                    .set_options_from_terminal(term)
+                    .set_macos_option_as_alt(OptionAsAlt::True);
+                let _ = self.encoder.encode_to_vec(&event, out);
+                return;
+            }
             if ev.mods.ctrl
                 && let Some(byte) = control_byte(text)
             {
@@ -58,6 +81,104 @@ impl Keys {
             .set_macos_option_as_alt(OptionAsAlt::True);
         let _ = self.encoder.encode_to_vec(&event, out);
     }
+}
+
+/// A printable ASCII character as a physical key and its unshifted keycap, as closely as
+/// text-only input can approximate the standard US layout.
+fn printable_ascii_key(text: &str) -> Option<(VtKey, char)> {
+    let mut chars = text.chars();
+    let c = chars.next()?;
+    if chars.next().is_some() || !c.is_ascii() {
+        return None;
+    }
+    let (key, unshifted) = match c {
+        'a'..='z' => (letter_key(c)?, c),
+        'A'..='Z' => (letter_key(c.to_ascii_lowercase())?, c.to_ascii_lowercase()),
+        '0'..='9' => (digit_key(c)?, c),
+        ')' => (VtKey::Digit0, '0'),
+        '!' => (VtKey::Digit1, '1'),
+        '@' => (VtKey::Digit2, '2'),
+        '#' => (VtKey::Digit3, '3'),
+        '$' => (VtKey::Digit4, '4'),
+        '%' => (VtKey::Digit5, '5'),
+        '^' => (VtKey::Digit6, '6'),
+        '&' => (VtKey::Digit7, '7'),
+        '*' => (VtKey::Digit8, '8'),
+        '(' => (VtKey::Digit9, '9'),
+        ' ' => (VtKey::Space, ' '),
+        '`' => (VtKey::Backquote, '`'),
+        '~' => (VtKey::Backquote, '`'),
+        '\\' => (VtKey::Backslash, '\\'),
+        '|' => (VtKey::Backslash, '\\'),
+        '[' => (VtKey::BracketLeft, '['),
+        '{' => (VtKey::BracketLeft, '['),
+        ']' => (VtKey::BracketRight, ']'),
+        '}' => (VtKey::BracketRight, ']'),
+        ',' => (VtKey::Comma, ','),
+        '<' => (VtKey::Comma, ','),
+        '=' => (VtKey::Equal, '='),
+        '+' => (VtKey::Equal, '='),
+        '-' => (VtKey::Minus, '-'),
+        '_' => (VtKey::Minus, '-'),
+        '.' => (VtKey::Period, '.'),
+        '>' => (VtKey::Period, '.'),
+        '\'' => (VtKey::Quote, '\''),
+        '"' => (VtKey::Quote, '\''),
+        ';' => (VtKey::Semicolon, ';'),
+        ':' => (VtKey::Semicolon, ';'),
+        '/' => (VtKey::Slash, '/'),
+        '?' => (VtKey::Slash, '/'),
+        _ => return None,
+    };
+    Some((key, unshifted))
+}
+
+fn letter_key(c: char) -> Option<VtKey> {
+    Some(match c {
+        'a' => VtKey::A,
+        'b' => VtKey::B,
+        'c' => VtKey::C,
+        'd' => VtKey::D,
+        'e' => VtKey::E,
+        'f' => VtKey::F,
+        'g' => VtKey::G,
+        'h' => VtKey::H,
+        'i' => VtKey::I,
+        'j' => VtKey::J,
+        'k' => VtKey::K,
+        'l' => VtKey::L,
+        'm' => VtKey::M,
+        'n' => VtKey::N,
+        'o' => VtKey::O,
+        'p' => VtKey::P,
+        'q' => VtKey::Q,
+        'r' => VtKey::R,
+        's' => VtKey::S,
+        't' => VtKey::T,
+        'u' => VtKey::U,
+        'v' => VtKey::V,
+        'w' => VtKey::W,
+        'x' => VtKey::X,
+        'y' => VtKey::Y,
+        'z' => VtKey::Z,
+        _ => return None,
+    })
+}
+
+fn digit_key(c: char) -> Option<VtKey> {
+    Some(match c {
+        '0' => VtKey::Digit0,
+        '1' => VtKey::Digit1,
+        '2' => VtKey::Digit2,
+        '3' => VtKey::Digit3,
+        '4' => VtKey::Digit4,
+        '5' => VtKey::Digit5,
+        '6' => VtKey::Digit6,
+        '7' => VtKey::Digit7,
+        '8' => VtKey::Digit8,
+        '9' => VtKey::Digit9,
+        _ => return None,
+    })
 }
 
 /// Ctrl + a printable ASCII character, the classic `^@`..`^_` range.
@@ -121,4 +242,71 @@ fn vt_key(key: &Key) -> Option<(VtKey, Option<String>)> {
         _ => return None,
     };
     Some(pair)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ghostty_vt::terminal::Options;
+    use rune::Mods;
+
+    fn term_with(bytes: &[u8]) -> Terminal {
+        let mut term = Terminal::new(Options::default()).unwrap();
+        term.vt_write(bytes);
+        term
+    }
+
+    fn encode(key: Key, mods: Mods, term: &Terminal) -> Vec<u8> {
+        let mut keys = Keys::new().unwrap();
+        let mut out = Vec::new();
+        keys.encode(&KeyEvent { key, mods }, term, &mut out);
+        out
+    }
+
+    #[test]
+    fn legacy_text_and_ctrl_are_unchanged() {
+        let term = term_with(b"");
+        assert_eq!(
+            encode(
+                Key::Text(String::from("o")),
+                Mods {
+                    ctrl: true,
+                    ..Mods::default()
+                },
+                &term,
+            ),
+            [0x0f]
+        );
+        assert_eq!(
+            encode(Key::Text(String::from("a")), Mods::default(), &term),
+            b"a"
+        );
+    }
+
+    #[test]
+    fn kitty_keyboard_encodes_special_and_ctrl_text_as_csi_u() {
+        let term = term_with(b"\x1b[>1u");
+        assert_eq!(
+            encode(
+                Key::Enter,
+                Mods {
+                    shift: true,
+                    ..Mods::default()
+                },
+                &term,
+            ),
+            b"\x1b[13;2u"
+        );
+        assert_eq!(
+            encode(
+                Key::Text(String::from("o")),
+                Mods {
+                    ctrl: true,
+                    ..Mods::default()
+                },
+                &term,
+            ),
+            b"\x1b[111;5u"
+        );
+    }
 }

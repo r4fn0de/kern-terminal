@@ -10,13 +10,10 @@ mod keymap;
 mod screen;
 mod session;
 
-use std::cell::Cell;
-use std::rc::Rc;
-
 use rune::tok::{Family, TextStyle};
 use rune::{
-    AppSpec, Color, Cx, Drag, El, Key, KeyEvent, Mods, PointerButton, PointerEvent, ScrollPos,
-    ScrollSpec, Shape, Span, Tx, Waker, canvas, col, rich, row, text,
+    AppSpec, Color, Cx, Drag, El, Key, KeyEvent, Mods, Phase, PointerButton, PointerEvent, Shape,
+    Span, SystemMaterial, Tx, Waker, WheelEvent, canvas, col, rich, row, text,
 };
 use rune_kit::Kit;
 
@@ -29,8 +26,9 @@ use crate::session::Session;
 const CELL_H: f32 = 17.0;
 /// Characters in the invisible probe that measures the font's advance.
 const PROBE: usize = 64;
-/// Height of the tab strip.
-const TAB_H: f32 = 30.0;
+/// Height of the tab strip. Its centre (TAB_H / 2) lines up with the centre of the macOS
+/// traffic lights, which AppKit draws 14 pt tall from y = 6.
+const TAB_H: f32 = 26.0;
 /// Width of the scrollbar.
 const BAR_W: f32 = 6.0;
 /// How many rows a single search into the scrollback may read, to keep Enter responsive.
@@ -95,13 +93,16 @@ pub struct State {
     last_click: std::time::Instant,
     clicks: u8,
     /// The open search: its query and which match the user is on.
-    /// The latest scroll offset of the wheel catcher in the view. It is always reset to 0, so
-    /// any other value is the wheel delta since the last poll.
-    wheel: Rc<Cell<f32>>,
     search: Option<Search>,
     /// Every occurrence of the query in the viewport, as (row, first column, last column + 1).
     matches: Vec<(u16, u16, u16)>,
     title: String,
+    /// Wheel movement accumulated in points until it crosses a whole terminal row.
+    scroll_accum: f32,
+    /// A mouse press a terminal program owns: its pane, button, and latest surface position.
+    mouse_down: Option<(usize, ghostty_vt::mouse::Button, (f32, f32))>,
+    /// Whether the window was already made transparent for the backdrop.
+    transparent: bool,
 }
 
 #[derive(Default)]
@@ -112,11 +113,10 @@ struct Search {
 
 impl State {
     fn new() -> Self {
-        let config = Config::load();
-        let family = config
-            .font
-            .clone()
-            .map(|name| &*Box::leak(name.into_boxed_str()));
+        // No IO here: `setup` reads the config file, and its fonts and zoom land in
+        // `apply_config` before the first view.
+        let config = Config::default();
+        let family = None;
         let mut session = Session::new(80, 24).expect("a terminal");
         let screen = session.snapshot();
         let pane = Pane {
@@ -142,12 +142,14 @@ impl State {
             last_press: (0, 0),
             last_click: std::time::Instant::now(),
             clicks: 0,
-            wheel: Rc::new(Cell::new(0.0)),
             search: None,
             matches: Vec::new(),
             config,
             family,
             title: String::from("kern"),
+            scroll_accum: 0.0,
+            mouse_down: None,
+            transparent: false,
         }
     }
 
@@ -220,7 +222,7 @@ impl State {
                 .iter()
                 .position(|line| line.text.to_lowercase().contains(&query));
             if let Some(y) = hit {
-                let target = top.saturating_sub(rows / 3) + y;
+                let target = top + y;
                 self.pane_mut().session.scroll_to(target.min(history));
                 self.pane_mut().screen = self.pane_mut().session.snapshot();
                 self.find_matches();
@@ -385,11 +387,14 @@ impl State {
         }
         let cols = (w / self.cell[0]).floor().max(1.0) as u16;
         let rows = (h / self.cell[1]).floor().max(1.0) as u16;
-        if cols == pane.session.cols && rows == pane.session.rows {
-            return;
-        }
         let cell_w = (self.cell[0] * self.scale).round() as u32;
         let cell_h = (self.cell[1] * self.scale).round() as u32;
+        if cols == pane.session.cols
+            && rows == pane.session.rows
+            && pane.session.cell_px() == (cell_w, cell_h)
+        {
+            return;
+        }
         self.panes[index].session.resize(cols, rows, cell_w, cell_h);
         // Every pane redraws, not just the focused one: a resize reflows them all.
         let screen = self.panes[index].session.snapshot();
@@ -426,36 +431,64 @@ impl State {
         )
     }
 
-    fn on_press(&mut self, index: usize, button: PointerButton, ev: PointerEvent, _tx: &mut Tx) {
+    /// A pointer position in window points, in the surface-pixel space ghostty encodes.
+    fn mouse_pos(&self, index: usize, window_x: f32, window_y: f32) -> (f32, f32) {
+        let grid = self.panes[index].grid;
+        self.mouse_pos_local(index, window_x - grid[0], window_y - grid[1])
+    }
+
+    /// A pointer position local to a pane's grid, in the surface-pixel space ghostty encodes.
+    fn mouse_pos_local(&self, index: usize, x: f32, y: f32) -> (f32, f32) {
+        let pane = &self.panes[index];
+        let (cw, ch) = pane.session.cell_px();
+        let max_x = (u32::from(pane.session.cols) * cw).saturating_sub(1) as f32;
+        let max_y = (u32::from(pane.session.rows) * ch).saturating_sub(1) as f32;
+        (
+            (x / self.cell[0].max(1.0) * cw as f32).clamp(0.0, max_x),
+            (y / self.cell[1].max(1.0) * ch as f32).clamp(0.0, max_y),
+        )
+    }
+
+    fn on_press(&mut self, index: usize, button: PointerButton, ev: PointerEvent, tx: &mut Tx) {
         // A press focuses the pane it lands in.
+        let was_active = index == self.active;
         self.focus(index);
         let grid = self.panes[index].grid;
         // A press outside the grid (a tab, the scrollbar) is not a terminal click.
         if ev.window_y < grid[1] || ev.window_y > grid[1] + grid[3] {
             return;
         }
-        if ev.window_x > grid[0] + grid[2] - BAR_W * 2.0 {
+        if self.panes[index].session.history_rows() > 0
+            && ev.window_x > grid[0] + grid[2] - BAR_W * 2.0
+        {
             return;
         }
         let cell = self.cell_at(index, ev.window_x, ev.window_y);
+        let Some(button) = mouse_button(button) else {
+            return;
+        };
+        let mods = vt_mods(self.mods);
+        if self.panes[index].session.mouse_tracking() {
+            let pos = self.mouse_pos(index, ev.window_x, ev.window_y);
+            self.mouse_down = Some((index, button, pos));
+            self.panes[index].session.send_mouse(
+                ghostty_vt::mouse::Action::Press,
+                Some(button),
+                pos,
+                true,
+                mods,
+            );
+            if was_active {
+                tx.live_only();
+            }
+            return;
+        }
         let now = std::time::Instant::now();
         let repeat =
             cell == self.last_press && now.duration_since(self.last_click).as_millis() < 400;
         self.clicks = if repeat { self.clicks % 3 + 1 } else { 1 };
         self.last_press = cell;
         self.last_click = now;
-        let Some(button) = mouse_button(button) else {
-            return;
-        };
-        let mods = vt_mods(self.mods);
-        let session = &mut self.pane_mut().session;
-        if session.mouse_tracking() {
-            // Press and release go together: Rune reports press and drag, not release, so a
-            // click is completed here and `on_drag` continues with motion while held.
-            session.send_mouse(ghostty_vt::mouse::Action::Press, Some(button), cell, mods);
-            session.send_mouse(ghostty_vt::mouse::Action::Release, Some(button), cell, mods);
-            return;
-        }
         if self.mods.cmd {
             if let Some(url) = self.pane().screen.url_at(cell) {
                 open_url(&url);
@@ -474,7 +507,26 @@ impl State {
         }
     }
 
-    fn on_drag(&mut self, index: usize, drag: &mut Drag, _tx: &mut Tx) {
+    /// Releases the press a terminal program owns, at the last position the pointer occupied.
+    fn on_press_up(&mut self, _index: usize, tx: &mut Tx) {
+        if let Some((down_index, button, pos)) = self.mouse_down.take()
+            && self
+                .panes
+                .get(down_index)
+                .is_some_and(|pane| pane.session.mouse_tracking())
+        {
+            self.panes[down_index].session.send_mouse(
+                ghostty_vt::mouse::Action::Release,
+                Some(button),
+                pos,
+                false,
+                vt_mods(self.mods),
+            );
+        }
+        tx.live_only();
+    }
+
+    fn on_drag(&mut self, index: usize, drag: &mut Drag, tx: &mut Tx) {
         self.focus(index);
         let grid = self.panes[index].grid;
         let [x, y] = drag.window_point();
@@ -482,21 +534,37 @@ impl State {
         // shortcut: it does not extend into the scrollback, upgrade with scrollback-aware rows.
         if !self.pane().session.mouse_tracking() && self.pane().selection.is_some() {
             if y < grid[1] {
-                self.scroll(1);
-            } else if y > grid[1] + grid[3] {
                 self.scroll(-1);
+            } else if y > grid[1] + grid[3] {
+                self.scroll(1);
             }
         }
         let cell = self.cell_at(index, x, y);
         let tracking = self.pane().session.mouse_tracking();
         if tracking {
+            let pos = self.mouse_pos(index, x, y);
+            let button = self
+                .mouse_down
+                .map(|(_, button, _)| button)
+                .unwrap_or(ghostty_vt::mouse::Button::Left);
+            if let Some((down_index, _, down_pos)) = &mut self.mouse_down
+                && *down_index == index
+            {
+                *down_pos = pos;
+            }
+            if drag.phase == Phase::Up {
+                self.on_press_up(index, tx);
+                return;
+            }
             let mods = vt_mods(self.mods);
             self.pane_mut().session.send_mouse(
                 ghostty_vt::mouse::Action::Motion,
-                Some(ghostty_vt::mouse::Button::Left),
-                cell,
+                Some(button),
+                pos,
+                true,
                 mods,
             );
+            tx.live_only();
             return;
         }
         if let Some(sel) = &mut self.pane_mut().selection {
@@ -513,15 +581,29 @@ impl State {
             }
         }
         if self.pane().session.mouse_tracking() {
-            let cell = self.pane().screen.cursor.unwrap_or((0, 0));
+            self.on_press_up(index, tx);
+        }
+    }
+
+    /// Hover motion for programs using any-event mouse tracking.
+    fn on_pointer_move(&mut self, index: usize, ev: PointerEvent, tx: &mut Tx) {
+        if self.mouse_down.is_none()
+            && self
+                .panes
+                .get(index)
+                .is_some_and(|pane| pane.session.mouse_tracking())
+        {
+            let pos = self.mouse_pos(index, ev.window_x, ev.window_y);
             let mods = vt_mods(self.mods);
-            self.pane_mut().session.send_mouse(
-                ghostty_vt::mouse::Action::Release,
-                Some(ghostty_vt::mouse::Button::Left),
-                cell,
+            self.panes[index].session.send_mouse(
+                ghostty_vt::mouse::Action::Motion,
+                None,
+                pos,
+                false,
                 mods,
             );
         }
+        tx.live_only();
     }
 
     /// Double click: select the word under the pointer.
@@ -589,6 +671,55 @@ impl State {
     fn scroll(&mut self, delta: isize) {
         self.pane_mut().session.scroll(delta);
         self.refresh();
+    }
+
+    /// The wheel over a pane: it scrolls the history, or goes to a program that asked for
+    /// mouse input, or does nothing on the alternate screen, which has no scrollback.
+    fn on_wheel(&mut self, index: usize, ev: WheelEvent, tx: &mut Tx) -> bool {
+        if index != self.active {
+            self.focus(index);
+        }
+        if ev.dy == 0.0 {
+            tx.live_only();
+            return true;
+        }
+        if self.scroll_accum * ev.dy < 0.0 {
+            self.scroll_accum = 0.0;
+        }
+        self.scroll_accum += ev.dy;
+        let cell_h = self.cell[1].max(1.0);
+        let rows = (self.scroll_accum / cell_h).trunc() as isize;
+        if rows == 0 {
+            tx.live_only();
+            return true;
+        }
+        self.scroll_accum -= rows as f32 * cell_h;
+        if self.pane().session.mouse_tracking() {
+            let up = rows > 0;
+            let pos = self.mouse_pos_local(index, ev.x, ev.y);
+            let mods = vt_mods(ev.mods);
+            let button = if up {
+                ghostty_vt::mouse::Button::Four
+            } else {
+                ghostty_vt::mouse::Button::Five
+            };
+            let any_button_pressed = self.mouse_down.is_some();
+            for _ in 0..rows.unsigned_abs() {
+                self.pane_mut().session.send_mouse(
+                    ghostty_vt::mouse::Action::Press,
+                    Some(button),
+                    pos,
+                    any_button_pressed,
+                    mods,
+                );
+            }
+            tx.live_only();
+        } else if self.pane().session.alt_screen() {
+            tx.live_only();
+        } else {
+            self.scroll(-rows);
+        }
+        true
     }
 }
 
@@ -749,14 +880,15 @@ fn span(st: RowStyle, start: u32, end: u32, default_fg: Color) -> Span {
     sp
 }
 
-fn tab_bar(s: &State, k: &Kit) -> El {
+fn tab_bar(s: &State, k: &Kit, inset: f32) -> El {
     let mut bar = row()
         .key("tabs")
         .w_full()
         .h(TAB_H)
-        .padding(4.0)
+        .padding(1.0)
         .gap(4.0)
-        .fill(k.c.page);
+        // Room for the traffic lights, so the first tab starts after them.
+        .child(col().key("traffic-space").w(inset + 6.0));
     for group in s.groups() {
         let active = group == s.active_group();
         let pane = s.panes.iter().find(|pane| pane.group == group);
@@ -769,7 +901,11 @@ fn tab_bar(s: &State, k: &Kit) -> El {
                 .h_full()
                 .padding(4.0)
                 .radius(6.0)
-                .fill(if active { k.c.layer_02 } else { k.c.page })
+                .fill(if active {
+                    k.c.layer_02
+                } else {
+                    Color::TRANSPARENT
+                })
                 .on_press(move |s: &mut State, _tx: &mut Tx| s.select_group(group))
                 .child(
                     text(if bell {
@@ -815,8 +951,7 @@ fn font(s: &State) -> TextStyle {
         .lh(CELL_H * s.zoom)
 }
 
-/// One pane: its rows in the terminal's colors, its probe, cursor, scrollbar and the
-/// wheel catcher that turns wheel events into scrolling.
+/// One pane: its rows in the terminal's colors, its probe, cursor and scrollbar.
 fn pane_grid(s: &State, index: usize, k: &Kit, colors: Colors) -> El {
     let pane = &s.panes[index];
     let font = font(s);
@@ -829,23 +964,23 @@ fn pane_grid(s: &State, index: usize, k: &Kit, colors: Colors) -> El {
         .h_full()
         .grow(1.0)
         .shrink()
-        .fill(colors.bg)
         .on_layout_tx(move |s: &mut State, rect, tx| s.on_grid_layout(index, rect, tx))
+        .pointer_buttons([PointerButton::Secondary, PointerButton::Middle])
         .on_any_press(move |s: &mut State, button, ev, tx| s.on_press(index, button, ev, tx))
+        .on_pressing_change(move |s: &mut State, pressing, tx| {
+            if !pressing {
+                s.on_press_up(index, tx);
+            }
+        })
         .on_drag(move |s: &mut State, drag, tx| s.on_drag(index, drag, tx))
-        .on_drag_end(move |s: &mut State, outcome, tx| s.on_drag_end(index, outcome, tx));
+        .on_drag_end(move |s: &mut State, outcome, tx| s.on_drag_end(index, outcome, tx))
+        .on_secondary_press_local(move |s: &mut State, _ev, tx| s.on_press_up(index, tx))
+        .on_middle_press(move |s: &mut State, tx: &mut Tx| s.on_press_up(index, tx))
+        .on_pointer_move_local(move |s: &mut State, ev, tx| s.on_pointer_move(index, ev, tx))
+        .on_wheel(move |s: &mut State, ev, tx| s.on_wheel(index, ev, tx));
 
-    let wheel = s.wheel.clone();
-    // Absolute, so its tall content scrolls inside the grid instead of stretching it.
-    let mut vt = col()
-        .key(format!("vt-{index}"))
-        .absolute(0.0, 0.0)
-        .w_full()
-        .h_full()
-        .scroll(ScrollSpec::default())
-        .on_scroll_offset(move |pos: ScrollPos| wheel.set(pos.offset[1]));
     for (y, line) in pane.screen.lines.iter().enumerate() {
-        vt = vt.child(
+        cell = cell.child(
             rich(line.text.clone(), line_spans(line, y as u16, s, colors))
                 .key(format!("row-{index}-{y}"))
                 .font(font)
@@ -853,9 +988,6 @@ fn pane_grid(s: &State, index: usize, k: &Kit, colors: Colors) -> El {
                 .h(line_h),
         );
     }
-    // Room to scroll: the wheel catcher never moves the terminal itself.
-    vt = vt.child(col().key(format!("vt-room-{index}")).w_full().h(2000.0));
-    cell = cell.child(vt);
 
     // An invisible row of one repeated glyph: its laid-out width is the font's advance, which
     // is the terminal's cell width.
@@ -945,18 +1077,43 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         hit: mix(k.c.page, k.c.warning.bg, 0.30),
         hit_current: mix(k.c.page, k.c.warning.bg, 0.70),
     };
+    // The window itself is a system material (a blurred backdrop); the tabs sit on it and the
+    // terminal sits in a card above it.
     let mut root = col()
         .key("root")
         .w_full()
         .h_full()
-        .fill(colors.bg)
-        .child(tab_bar(s, &k));
+        .system_material(SystemMaterial::Sidebar)
+        .fill(k.c.page.alpha(0.35))
+        .on_window_focus(|s: &mut State, focused, tx| {
+            s.pane_mut().session.send_focus(focused);
+            tx.live_only();
+        })
+        .child(tab_bar(s, &k, cx.titlebar_inset()));
 
     let mut strip = row().key("panes").w_full().grow(1.0).shrink();
     for index in s.group_panes() {
         strip = strip.child(pane_grid(s, index, &k, colors));
     }
-    root = root.child(strip);
+    root = root.child(
+        col()
+            .key("body")
+            .w_full()
+            .grow(1.0)
+            .shrink()
+            .padding(10.0)
+            .child(
+                col()
+                    .key("card")
+                    .w_full()
+                    .grow(1.0)
+                    .shrink()
+                    .padding(8.0)
+                    .radius(12.0)
+                    .fill(k.c.page.alpha(0.55))
+                    .child(strip),
+            ),
+    );
 
     if let Some(search) = &s.search {
         let count = s.matches.len();
@@ -977,7 +1134,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .h(26.0)
                 .padding(6.0)
                 .radius(6.0)
-                .fill(k.c.layer_01)
+                .fill(k.c.layer_01.alpha(0.9))
                 .child(
                     text(label)
                         .font(TextStyle::new(12.0, 400.0))
@@ -988,7 +1145,22 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     root
 }
 
+/// Applies settings that can change the font, the zoom and the pty geometry.
+fn apply_config(s: &mut State, config: Config) {
+    // `Family::Named` wants a `'static` name, and this runs once.
+    s.family = config
+        .font
+        .clone()
+        .map(|name| &*Box::leak(name.into_boxed_str()));
+    s.zoom = config.zoom;
+    s.cell[1] = CELL_H * config.zoom;
+    s.config = config;
+    s.fit_all();
+}
+
 fn setup(s: &mut State, waker: Waker) {
+    // Startup IO belongs here rather than in `init`, which must stay instant.
+    apply_config(s, Config::load());
     s.waker = Some(waker.clone());
     let shell = s.config.shell();
     if let Err(err) = s.pane_mut().session.start_shell(waker, &shell) {
@@ -996,46 +1168,13 @@ fn setup(s: &mut State, waker: Waker) {
     }
 }
 
-/// Turns a wheel offset into terminal scrolling, or into wheel mouse events for a program
-/// that asked for mouse input, then puts the invisible scroll view back at 0.
-fn wheel(s: &mut State, tx: &mut Tx) -> bool {
-    let offset = s.wheel.replace(0.0);
-    if offset == 0.0 {
-        return false;
-    }
-    let notches = (offset.abs() / s.cell[1]).round().max(1.0) as isize;
-    let up = offset < 0.0;
-    if s.pane().session.mouse_tracking() {
-        let cell = (0, 0);
-        let mods = vt_mods(s.mods);
-        let button = if up {
-            ghostty_vt::mouse::Button::Four
-        } else {
-            ghostty_vt::mouse::Button::Five
-        };
-        for _ in 0..notches {
-            s.pane_mut().session.send_mouse(
-                ghostty_vt::mouse::Action::Press,
-                Some(button),
-                cell,
-                mods,
-            );
-            s.pane_mut().session.send_mouse(
-                ghostty_vt::mouse::Action::Release,
-                Some(button),
-                cell,
-                mods,
-            );
-        }
-    } else {
-        s.scroll(if up { notches } else { -notches });
-    }
-    tx.scroll_to_y("vt", 0.0);
-    true
-}
-
 fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
-    let mut changed = wheel(s, tx);
+    let mut changed = false;
+    if !s.transparent {
+        // A transparent window is what lets the system material behind it blur.
+        tx.set_window_transparent(true);
+        s.transparent = true;
+    }
     for i in 0..s.panes.len() {
         if s.panes[i].session.drain() {
             changed = true;
@@ -1190,11 +1329,11 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.mods.shift {
         match ev.key {
             Key::PageUp => {
-                s.scroll(s.rows() as isize);
+                s.scroll(-(s.rows() as isize));
                 return true;
             }
             Key::PageDown => {
-                s.scroll(-(s.rows() as isize));
+                s.scroll(s.rows() as isize);
                 return true;
             }
             Key::Home => {
@@ -1249,6 +1388,18 @@ fn spec() -> AppSpec<State> {
                 s.refresh();
                 s.split();
                 s.split();
+            }),
+            ("alt", |s: &mut State| {
+                let mut bytes = Vec::new();
+                for n in 0..120 {
+                    bytes.extend_from_slice(format!("linha {n:03}\r\n").as_bytes());
+                }
+                bytes.extend_from_slice(b"\x1b[?1049h");
+                for n in 0..10 {
+                    bytes.extend_from_slice(format!("ALT {n}\r\n").as_bytes());
+                }
+                s.pane_mut().session.feed(&bytes);
+                s.refresh();
             }),
             ("hsearch", |s: &mut State| {
                 let mut bytes = Vec::new();
