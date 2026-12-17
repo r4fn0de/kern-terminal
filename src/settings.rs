@@ -81,6 +81,7 @@ enum ControlKind {
     SmoothScrolling,
     CopyOnSelect,
     ActionNotifications,
+    DesktopNotifications,
 }
 
 struct RowSpec {
@@ -130,7 +131,7 @@ const ROWS: &[RowSpec] = &[
         card: "Layout",
         key: "sidebar",
         title: "Sidebar",
-        description: "Show session sidebar instead of the top tab bar",
+        description: "Show the session sidebar",
         control: ControlKind::Sidebar,
     },
     RowSpec {
@@ -204,6 +205,14 @@ const ROWS: &[RowSpec] = &[
         title: "Action notifications",
         description: "Show brief toasts for copy, paste, zoom, tabs, and splits",
         control: ControlKind::ActionNotifications,
+    },
+    RowSpec {
+        section: SettingsSection::Notifications,
+        card: "Programs",
+        key: "desktop-notifications",
+        title: "Desktop notifications",
+        description: "Notify when background programs finish, fail, or need input",
+        control: ControlKind::DesktopNotifications,
     },
 ];
 
@@ -570,6 +579,12 @@ fn control_for(spec: &RowSpec, s: &State, k: &Kit) -> El {
             "Action notifications",
             s.config.action_notices,
             |s| s.update_config(|config| config.action_notices = !config.action_notices),
+            k,
+        ),
+        ControlKind::DesktopNotifications => switch_control(
+            "Desktop notifications",
+            s.config.notifications,
+            |s| s.update_config(|config| config.notifications = !config.notifications),
             k,
         ),
     }

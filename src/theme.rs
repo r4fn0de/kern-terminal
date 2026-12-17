@@ -1,4 +1,4 @@
-use rune::Color;
+use rune::{Color, El, Shadow};
 use rune_kit::{AnsiPalette, Kit};
 
 use crate::screen::RowStyle;
@@ -17,16 +17,169 @@ pub(crate) fn color_to_srgb_u8(c: Color) -> [u8; 3] {
     [channel(c.r), channel(c.g), channel(c.b)]
 }
 
-/// The terminal palette for a kit, with muted bright black held to terminal-text contrast.
-pub(crate) fn terminal_palette(k: &Kit) -> AnsiPalette {
-    let mut palette = AnsiPalette::from_kit(k);
-    palette.colors[8] = rune_kit::legible_on_all(palette.colors[8], &[palette.default_bg], 4.5);
-    palette
+#[derive(Clone, Copy)]
+pub(crate) struct ChromePalette {
+    pub(crate) sidebar_bg: Color,
+    pub(crate) card_bg: Color,
+    pub(crate) card_border: Color,
+    pub(crate) row_selected: Color,
+    pub(crate) row_selected_hover: Color,
+    pub(crate) row_selected_border: Color,
+    pub(crate) row_hover: Color,
+    pub(crate) row_press: Color,
+    pub(crate) divider: Color,
+    pub(crate) text: Color,
+    pub(crate) text_muted: Color,
+    pub(crate) text_faint: Color,
+    pub(crate) attention: Color,
+    pub(crate) danger: Color,
+}
+
+pub(crate) fn chrome_palette(dark: bool) -> ChromePalette {
+    if dark {
+        ChromePalette {
+            sidebar_bg: color([20, 20, 24]).alpha(0.86),
+            card_bg: color([35, 35, 40]),
+            card_border: Color::WHITE.alpha(0.06),
+            row_selected: Color::WHITE.alpha(0.10),
+            row_selected_hover: Color::WHITE.alpha(0.14),
+            row_selected_border: Color::TRANSPARENT,
+            row_hover: Color::WHITE.alpha(0.05),
+            row_press: Color::WHITE.alpha(0.08),
+            divider: Color::WHITE.alpha(0.07),
+            text: color([236, 236, 240]),
+            text_muted: color([169, 169, 180]),
+            text_faint: color([131, 131, 143]),
+            attention: color([240, 163, 58]),
+            danger: color([255, 105, 97]),
+        }
+    } else {
+        ChromePalette {
+            sidebar_bg: color([236, 238, 244]).alpha(0.88),
+            card_bg: color([255, 255, 255]),
+            card_border: Color::BLACK.alpha(0.06),
+            row_selected: color([255, 255, 255]),
+            row_selected_hover: color([255, 255, 255]),
+            row_selected_border: Color::TRANSPARENT,
+            row_hover: Color::BLACK.alpha(0.04),
+            row_press: Color::BLACK.alpha(0.07),
+            divider: Color::BLACK.alpha(0.06),
+            text: color([29, 29, 31]),
+            text_muted: color([110, 110, 120]),
+            text_faint: color([163, 163, 173]),
+            attention: color([194, 123, 15]),
+            danger: color([217, 58, 53]),
+        }
+    }
+}
+
+fn shadow(x: f32, y: f32, blur: f32, spread: f32, color: Color, inset: bool) -> Shadow {
+    Shadow {
+        x,
+        y,
+        blur,
+        spread,
+        color,
+        inset,
+    }
+}
+
+pub(crate) fn elevate_card(el: El, k: &Kit, dark: bool) -> El {
+    if dark {
+        k.elevate(
+            el,
+            &[shadow(0.0, 2.0, 10.0, 0.0, Color::BLACK.alpha(0.22), false)],
+        )
+    } else {
+        k.elevate(
+            el,
+            &[
+                shadow(0.0, 1.0, 3.0, 0.0, Color::BLACK.alpha(0.06), false),
+                shadow(0.0, 2.0, 8.0, 0.0, Color::BLACK.alpha(0.03), false),
+            ],
+        )
+    }
+}
+
+pub(crate) fn elevate_selected(el: El, k: &Kit, dark: bool) -> El {
+    if dark {
+        k.elevate(
+            el,
+            &[shadow(0.0, 1.0, 4.0, 0.0, Color::BLACK.alpha(0.14), false)],
+        )
+    } else {
+        k.elevate(
+            el,
+            &[shadow(0.0, 1.0, 3.0, 0.0, Color::BLACK.alpha(0.06), false)],
+        )
+    }
+}
+
+/// The terminal palette on the card surface, tuned from Kero and held to terminal-text contrast.
+pub(crate) fn terminal_palette(dark: bool) -> AnsiPalette {
+    let default_fg = if dark {
+        color([230, 230, 234])
+    } else {
+        color([29, 29, 31])
+    };
+    let default_bg = if dark {
+        color([35, 35, 40])
+    } else {
+        color([255, 255, 255])
+    };
+    let mut colors = if dark {
+        [
+            [58, 58, 64],
+            [255, 107, 100],
+            [79, 209, 122],
+            [242, 193, 78],
+            [107, 155, 255],
+            [208, 124, 240],
+            [76, 201, 224],
+            [201, 201, 207],
+            [108, 108, 120],
+            [255, 138, 132],
+            [116, 227, 151],
+            [255, 212, 121],
+            [143, 179, 255],
+            [224, 156, 247],
+            [127, 220, 236],
+            [245, 245, 247],
+        ]
+    } else {
+        [
+            [29, 29, 31],
+            [211, 48, 47],
+            [34, 134, 58],
+            [176, 136, 0],
+            [47, 91, 216],
+            [160, 51, 196],
+            [15, 129, 153],
+            [142, 142, 147],
+            [95, 95, 102],
+            [239, 68, 68],
+            [47, 168, 79],
+            [212, 160, 23],
+            [59, 130, 246],
+            [192, 78, 224],
+            [20, 163, 191],
+            [180, 180, 187],
+        ]
+    }
+    .map(color);
+    for index in (1..=6).chain(8..=14) {
+        colors[index] = rune_kit::legible_on_all(colors[index], &[default_bg], 4.5);
+    }
+    AnsiPalette {
+        colors,
+        default_fg,
+        default_bg,
+        dim_alpha: 0.62,
+    }
 }
 
 pub(crate) fn terminal_theme_bytes(dark: bool) -> ([u8; 3], [u8; 3], [u8; 3], [[u8; 3]; 16]) {
-    let k = Kit::neutral(dark);
-    let palette = terminal_palette(&k);
+    let palette = terminal_palette(dark);
     let ansi = palette.colors.map(color_to_srgb_u8);
     (
         color_to_srgb_u8(palette.default_fg),
@@ -56,16 +209,21 @@ pub(crate) struct Colors {
     pub(crate) hit_current: Color,
 }
 
-pub(crate) fn terminal_colors(k: &Kit) -> Colors {
-    let palette = terminal_palette(k);
-    let dark = k.dark;
+pub(crate) fn terminal_colors(k: &Kit, dark: bool) -> Colors {
+    debug_assert_eq!(k.dark, dark);
+    let palette = terminal_palette(dark);
+    let chrome = chrome_palette(dark);
     let bg = palette.default_bg;
     Colors {
         fg: palette.default_fg,
         bg,
-        sel: mix(bg, k.c.bg_accent, if dark { 0.34 } else { 0.22 }),
-        hit: mix(bg, k.c.warning.fg, if dark { 0.28 } else { 0.20 }),
-        hit_current: mix(bg, k.c.warning.fg, if dark { 0.50 } else { 0.40 }),
+        sel: if dark {
+            color([47, 65, 112])
+        } else {
+            color([207, 220, 251])
+        },
+        hit: mix(bg, chrome.attention, if dark { 0.16 } else { 0.20 }),
+        hit_current: mix(bg, chrome.attention, if dark { 0.24 } else { 0.40 }),
     }
 }
 
@@ -132,7 +290,7 @@ mod tests {
     fn terminal_theme_meets_wcag_contrast_in_light_and_dark() {
         for dark in [false, true] {
             let k = Kit::neutral(dark);
-            let colors = terminal_colors(&k);
+            let colors = terminal_colors(&k, dark);
             let bg = colors.bg;
             let fg = colors.fg;
             let (_, _, cursor_bytes, ansi) = terminal_theme_bytes(dark);

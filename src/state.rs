@@ -3,7 +3,9 @@ use std::time::Instant;
 
 use rune::{Drag, Phase, PointerButton, PointerEvent, TextEdit, Tx, Waker, WheelEvent};
 
-use crate::config::{Config, ThemeMode, WindowFrame};
+use crate::config::{
+    Config, SIDEBAR_DEFAULT_W, SIDEBAR_MAX_W, SIDEBAR_MIN_W, ThemeMode, WindowFrame,
+};
 use crate::input::{mouse_button, vt_mods};
 use crate::keymap::Keys;
 use crate::platform::open_url;
@@ -106,6 +108,8 @@ pub struct State {
     pub(crate) search: Option<Search>,
     /// A pane an action asked to close while its shell still had a command running.
     pub(crate) confirm_close: Option<usize>,
+    /// The tab the pointer rests on, so its close button can show.
+    pub(crate) hovered_tab: Option<usize>,
     /// Every occurrence of the query in the viewport, as (row, first column, last column + 1).
     pub(crate) matches: Vec<(u16, u16, u16)>,
     pub(crate) title: String,
@@ -209,6 +213,7 @@ impl State {
             clicks: 0,
             search: None,
             confirm_close: None,
+            hovered_tab: None,
             matches: Vec::new(),
             config,
             family,
@@ -287,6 +292,10 @@ impl State {
         self.config.font_weight = self.config.font_weight.clamp(100.0, 900.0);
         self.config.line_height = self.config.line_height.clamp(0.8, 2.0);
         self.config.opacity = self.config.opacity.clamp(0.60, 1.00);
+        self.config.sidebar_width = self
+            .config
+            .sidebar_width
+            .clamp(SIDEBAR_MIN_W, SIDEBAR_MAX_W);
         self.config.zoom = self.zoom;
         let theme_changed = self.config.theme != before.theme;
         let snapshots_needed = terminal_snapshot_config_changed(&before, &self.config);
@@ -334,6 +343,30 @@ impl State {
         if snapshots_needed && !theme_resnapshotted {
             self.resnapshot_panes();
         }
+        save_config_async(&self.config);
+    }
+
+    /// Updates the sidebar width during a drag without writing the config file.
+    pub(crate) fn set_sidebar_width(&mut self, width: f32) -> bool {
+        if !width.is_finite() {
+            return false;
+        }
+        let next = width.clamp(SIDEBAR_MIN_W, SIDEBAR_MAX_W).round();
+        if (next - self.config.sidebar_width).abs() < 0.5 {
+            return false;
+        }
+        self.config.sidebar_width = next;
+        true
+    }
+
+    /// Persists the current config after a transient interaction such as a drag.
+    pub(crate) fn persist_config(&self) {
+        save_config_async(&self.config);
+    }
+
+    /// Restores the default sidebar width and persists it.
+    pub(crate) fn reset_sidebar_width(&mut self) {
+        self.config.sidebar_width = SIDEBAR_DEFAULT_W;
         save_config_async(&self.config);
     }
 
@@ -617,6 +650,7 @@ impl State {
             return;
         }
         self.panes.remove(self.active);
+        self.hovered_tab = None;
         let live: std::collections::HashSet<usize> =
             self.panes.iter().map(|pane| pane.group).collect();
         self.tabs.retain(|group, _| live.contains(group));
@@ -645,10 +679,21 @@ impl State {
         }
     }
 
+    /// Closes the tab `group` (its focused pane), asking first when a command is still running.
+    pub(crate) fn close_group_or_confirm(&mut self, group: usize) {
+        if self.panes.len() == 1 {
+            return;
+        }
+        self.select_group(group);
+        self.close_pane_or_confirm();
+    }
+
     /// Closes the pane the confirmation was about.
     pub(crate) fn confirm_close_pane(&mut self) {
-        self.confirm_close = None;
-        self.close_pane();
+        if let Some(index) = self.confirm_close.take() {
+            self.focus(index);
+            self.close_pane();
+        }
     }
 
     /// Makes a pane the focused one, reading its screen again if it changed.
@@ -670,6 +715,7 @@ impl State {
             if let Some(meta) = self.tabs.get_mut(&group) {
                 meta.unread = false;
             }
+            self.panes[index].session.acknowledge_program_status();
             if index != self.active {
                 self.active = index;
                 self.refresh();

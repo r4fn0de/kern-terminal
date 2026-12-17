@@ -1,11 +1,15 @@
 use std::time::Duration;
 
-use rune::{Color, El, LineCap, Path, ScrollSpec, Shape, TextStyle, canvas, col, row, text};
+use rune::{
+    Color, Cursor, El, LineCap, Path, Phase, ScrollSpec, Shape, TextStyle, canvas, col, el, row,
+    text,
+};
 use rune_kit::{Kit, TextInput};
 
+use crate::config::{SIDEBAR_MAX_W, SIDEBAR_MIN_W};
+use crate::program_status::{ProgramState, ProgramSummary};
 use crate::state::{State, TAB_H};
-
-pub(crate) const SIDEBAR_W: f32 = 224.0;
+use crate::theme::{ChromePalette, chrome_palette, elevate_selected};
 
 pub(crate) fn format_age(elapsed: Duration) -> String {
     let secs = elapsed.as_secs();
@@ -36,9 +40,9 @@ fn circle_path(x: f32, y: f32, radius: f32) -> Path {
     Path::arc([x, y], radius, 0.0, std::f32::consts::TAU)
 }
 
-fn status_icon(bell: bool, working: bool, unread: bool, k: &Kit) -> El {
+fn status_icon(bell: bool, working: bool, unread: bool, pal: &ChromePalette) -> El {
     let shape = if bell {
-        let amber = k.c.warning.fg;
+        let amber = pal.attention;
         Shape::new()
             .stroke_path(&circle_path(7.0, 7.0, 4.8), 1.5, LineCap::Round, amber)
             .rounded_rect([5.3, 5.3, 3.4, 3.4], 1.7, amber)
@@ -47,23 +51,23 @@ fn status_icon(bell: bool, working: bool, unread: bool, k: &Kit) -> El {
             &Path::arc([7.0, 7.0], 4.8, -1.3, 4.35),
             1.7,
             LineCap::Round,
-            k.c.text_base,
+            pal.text,
         )
     } else if unread {
         Shape::new()
-            .rounded_rect([2.0, 2.0, 10.0, 10.0], 5.0, k.c.text_base)
+            .rounded_rect([2.0, 2.0, 10.0, 10.0], 5.0, pal.text)
             .stroke_svg(
                 "M4.7 7.1 L6.4 8.8 L9.5 5.3",
                 1.35,
                 LineCap::Round,
-                k.c.bg_base,
+                pal.card_bg,
             )
     } else {
         Shape::new().stroke_svg(
             "M3.8 7.2 L6.1 9.4 L10.4 4.7",
             1.35,
             LineCap::Round,
-            k.c.text_faint,
+            pal.text_faint,
         )
     };
     canvas(shape.view_box(14.0, 14.0))
@@ -72,7 +76,84 @@ fn status_icon(bell: bool, working: bool, unread: bool, k: &Kit) -> El {
         .a11y_hidden()
 }
 
-fn section_header(title: &'static str, count: usize, needs: usize, k: &Kit) -> El {
+fn program_status_icon(status: &ProgramSummary, pal: &ChromePalette) -> El {
+    let shape = match status.state {
+        ProgramState::Blocked => {
+            let amber = pal.attention;
+            Shape::new()
+                .stroke_path(&circle_path(7.0, 7.0, 4.8), 1.5, LineCap::Round, amber)
+                .rounded_rect([5.3, 5.3, 3.4, 3.4], 1.7, amber)
+        }
+        ProgramState::Error => Shape::new()
+            .rounded_rect([2.0, 2.0, 10.0, 10.0], 5.0, pal.danger)
+            .stroke_svg(
+                "M4.8 4.8 L9.2 9.2 M9.2 4.8 L4.8 9.2",
+                1.35,
+                LineCap::Round,
+                pal.card_bg,
+            ),
+        ProgramState::Working => Shape::new().stroke_path(
+            &Path::arc([7.0, 7.0], 4.8, -1.3, 4.35),
+            1.7,
+            LineCap::Round,
+            pal.text,
+        ),
+        ProgramState::Done => Shape::new()
+            .rounded_rect([2.0, 2.0, 10.0, 10.0], 5.0, pal.text)
+            .stroke_svg(
+                "M4.7 7.1 L6.4 8.8 L9.5 5.3",
+                1.35,
+                LineCap::Round,
+                pal.card_bg,
+            ),
+        ProgramState::Idle => Shape::new().stroke_svg(
+            "M3.8 7.2 L6.1 9.4 L10.4 4.7",
+            1.35,
+            LineCap::Round,
+            pal.text_faint,
+        ),
+    };
+    canvas(shape.view_box(14.0, 14.0))
+        .w(14.0)
+        .h(14.0)
+        .a11y_hidden()
+}
+
+fn status_priority(state: ProgramState) -> u8 {
+    match state {
+        ProgramState::Blocked => 0,
+        ProgramState::Error => 1,
+        ProgramState::Working => 2,
+        ProgramState::Done => 3,
+        ProgramState::Idle => 4,
+    }
+}
+
+fn group_program_status(s: &State, group: usize) -> Option<ProgramSummary> {
+    s.panes
+        .iter()
+        .filter(|pane| pane.group == group)
+        .filter_map(|pane| pane.session.program_status())
+        .min_by_key(|status| status_priority(status.state))
+}
+
+fn group_needs_you(s: &State, group: usize) -> bool {
+    s.panes.iter().any(|pane| pane.group == group && pane.bell)
+        || group_program_status(s, group)
+            .is_some_and(|status| status.state == ProgramState::Blocked)
+}
+
+fn compact_message(message: &str) -> String {
+    const LIMIT: usize = 56;
+    let mut chars = message.chars();
+    let mut out: String = chars.by_ref().take(LIMIT).collect();
+    if chars.next().is_some() {
+        out.push('…');
+    }
+    out
+}
+
+fn section_header(title: &'static str, count: usize, needs: usize, pal: &ChromePalette) -> El {
     let mut header = row()
         .w_full()
         .h(22.0)
@@ -82,28 +163,29 @@ fn section_header(title: &'static str, count: usize, needs: usize, k: &Kit) -> E
         .child(
             text(title)
                 .font(TextStyle::new(11.5, 650.0))
-                .color(k.c.text_faint),
+                .color(pal.text_muted),
         )
         .child(
             text(count.to_string())
                 .font(TextStyle::new(11.5, 500.0))
-                .color(k.c.text_faint),
+                .color(pal.text_faint),
         )
         .child(col().grow(1.0).min_w(0.0));
     if needs > 0 {
         header = header.child(
             text(format!("{needs} needs you"))
                 .font(TextStyle::new(11.0, 560.0))
-                .color(k.c.warning.fg),
+                .color(pal.attention),
         );
     }
     header
 }
 
-fn session_row(s: &State, group: usize, k: &Kit) -> El {
+fn session_row(s: &State, group: usize, k: &Kit, pal: &ChromePalette) -> El {
     let active = group == s.active_group();
     let panes = s.panes.iter().filter(|pane| pane.group == group).count();
     let bell = s.panes.iter().any(|pane| pane.group == group && pane.bell);
+    let program = group_program_status(s, group);
     let meta = s.tabs.get(&group);
     let unread = meta.is_some_and(|meta| meta.unread);
     let working = meta
@@ -117,7 +199,12 @@ fn session_row(s: &State, group: usize, k: &Kit) -> El {
     } else {
         s.tab_display_title(group)
     };
-    let emphasized = active || unread || bell;
+    let emphasized = active
+        || unread
+        || bell
+        || program.as_ref().is_some_and(|status| {
+            matches!(status.state, ProgramState::Blocked | ProgramState::Error)
+        });
 
     let content: El = if s.renaming_group == Some(group) {
         TextInput::new(&s.rename_edit)
@@ -139,11 +226,7 @@ fn session_row(s: &State, group: usize, k: &Kit) -> El {
             .child(
                 text(title)
                     .font(TextStyle::new(13.0, if emphasized { 600.0 } else { 440.0 }))
-                    .color(if emphasized {
-                        k.c.text_base
-                    } else {
-                        k.c.text_muted
-                    })
+                    .color(if emphasized { pal.text } else { pal.text_muted })
                     .truncate()
                     .grow(1.0)
                     .min_w(0.0),
@@ -151,9 +234,30 @@ fn session_row(s: &State, group: usize, k: &Kit) -> El {
             .child(
                 text(age)
                     .font(TextStyle::new(11.0, 430.0))
-                    .color(k.c.text_faint),
+                    .color(pal.text_faint),
             )
-            .child(status_icon(bell, working, unread, k))
+            .child(if s.hovered_tab == Some(group) && s.panes.len() > 1 {
+                row()
+                    .key(format!("sidebar-tab-close-{group}"))
+                    .w(16.0)
+                    .h(16.0)
+                    .center()
+                    .radius(4.0)
+                    .hover(pal.row_press)
+                    .on_press(move |s: &mut State, _tx: &mut rune::Tx| {
+                        s.close_group_or_confirm(group)
+                    })
+                    .help("Close tab (⌘W)")
+                    .child(
+                        text("×")
+                            .font(TextStyle::new(13.0, 500.0))
+                            .color(pal.text_muted),
+                    )
+            } else if let Some(status) = &program {
+                program_status_icon(status, pal)
+            } else {
+                status_icon(bell, working, unread, pal)
+            })
     };
 
     let row_el = row()
@@ -165,16 +269,24 @@ fn session_row(s: &State, group: usize, k: &Kit) -> El {
         .gap(8.0)
         .center_y()
         .fill(if active {
-            if k.dark {
-                k.c.surface_base
-            } else {
-                k.c.bg_base
-            }
+            pal.row_selected
         } else {
             Color::TRANSPARENT
         })
-        .hover(k.c.hover)
+        .hover(if active {
+            pal.row_selected_hover
+        } else {
+            pal.row_hover
+        })
+        .press(pal.row_press)
         .on_press(move |s: &mut State, _tx: &mut rune::Tx| s.select_group(group))
+        .on_hover_change(move |s: &mut State, inside, _tx: &mut rune::Tx| {
+            if inside {
+                s.hovered_tab = Some(group);
+            } else if s.hovered_tab == Some(group) {
+                s.hovered_tab = None;
+            }
+        })
         .on_double_press(move |s: &mut State, tx: &mut rune::Tx| {
             s.begin_rename_group(group);
             tx.focus_when_shown("sidebar-rename-input", false);
@@ -183,8 +295,16 @@ fn session_row(s: &State, group: usize, k: &Kit) -> El {
             s.toggle_pin_group(group)
         })
         .child(content);
+    let row_el = row_el.border(
+        1.0,
+        if active {
+            pal.row_selected_border
+        } else {
+            Color::TRANSPARENT
+        },
+    );
     if active {
-        row_el.border(1.0, k.c.border_muted)
+        elevate_selected(row_el, k, k.dark)
     } else {
         row_el
     }
@@ -197,16 +317,51 @@ fn section(
     needs: usize,
     s: &State,
     k: &Kit,
+    pal: &ChromePalette,
 ) -> El {
     col()
         .key(key)
         .w_full()
         .gap(3.0)
-        .child(section_header(title, groups.len(), needs, k))
-        .children(groups.iter().map(|group| session_row(s, *group, k)))
+        .child(section_header(title, groups.len(), needs, pal))
+        .children(groups.iter().map(|group| session_row(s, *group, k, pal)))
 }
 
-pub(crate) fn sidebar(s: &State, k: &Kit, inset: f32) -> El {
+pub(crate) fn sidebar_resize_handle(pal: ChromePalette) -> El {
+    el().key("sidebar-resize-handle")
+        .w(6.0)
+        .h_full()
+        .center()
+        .hit()
+        .cursor(Cursor::ResizeColumn)
+        .fill(Color::TRANSPARENT)
+        .hover(pal.row_hover)
+        .press(pal.row_press)
+        .help("Drag to resize sidebar (double-click to reset)")
+        .on_drag(|s: &mut State, drag, tx| match drag.phase {
+            Phase::Down => tx.live_only(),
+            Phase::Move => {
+                let [x, _] = drag.window_point();
+                if !s.set_sidebar_width(x) {
+                    tx.live_only();
+                }
+            }
+            Phase::Up => {
+                s.persist_config();
+                tx.live_only();
+            }
+        })
+        .on_drag_end(|s: &mut State, _outcome, tx| {
+            s.persist_config();
+            tx.live_only();
+        })
+        .on_double_press(|s: &mut State, _tx: &mut rune::Tx| {
+            s.reset_sidebar_width();
+        })
+}
+
+pub(crate) fn sidebar(s: &State, k: &Kit, dark: bool, inset: f32) -> El {
+    let pal = chrome_palette(dark);
     let groups = s.groups();
     let pinned: Vec<usize> = groups
         .iter()
@@ -220,11 +375,7 @@ pub(crate) fn sidebar(s: &State, k: &Kit, inset: f32) -> El {
         .collect();
     let needs = unpinned
         .iter()
-        .filter(|group| {
-            s.panes
-                .iter()
-                .any(|pane| pane.group == **group && pane.bell)
-        })
+        .filter(|group| group_needs_you(s, **group))
         .count();
 
     let mut list = col()
@@ -241,11 +392,7 @@ pub(crate) fn sidebar(s: &State, k: &Kit, inset: f32) -> El {
     if !pinned.is_empty() {
         let pinned_needs = pinned
             .iter()
-            .filter(|group| {
-                s.panes
-                    .iter()
-                    .any(|pane| pane.group == **group && pane.bell)
-            })
+            .filter(|group| group_needs_you(s, **group))
             .count();
         list = list.child(section(
             "sidebar-section-pinned",
@@ -254,6 +401,7 @@ pub(crate) fn sidebar(s: &State, k: &Kit, inset: f32) -> El {
             pinned_needs,
             s,
             k,
+            &pal,
         ));
     }
     list = list.child(section(
@@ -263,18 +411,20 @@ pub(crate) fn sidebar(s: &State, k: &Kit, inset: f32) -> El {
         needs,
         s,
         k,
+        &pal,
     ));
 
     let session_count = groups.len();
     col()
         .key("sidebar")
-        .w(SIDEBAR_W)
+        .w(s.config.sidebar_width.clamp(SIDEBAR_MIN_W, SIDEBAR_MAX_W))
         .h_full()
         .child(
             row()
                 .key("sidebar-top")
                 .w_full()
-                .h(TAB_H)
+                .pt(6.0)
+                .h(46.0)
                 .pr(8.0)
                 .center_y()
                 .window_drag()
@@ -291,10 +441,11 @@ pub(crate) fn sidebar(s: &State, k: &Kit, inset: f32) -> El {
                                 .h(28.0)
                                 .center()
                                 .radius(7.0)
-                                .hover(k.c.hover)
+                                .hover(pal.row_hover)
+                                .press(pal.row_press)
                                 .on_press(|s: &mut State, tx: &mut rune::Tx| s.toggle_sidebar(tx))
                                 .help("Hide sidebar (⌘B)")
-                                .child(sidebar_glyph(k.c.text_muted)),
+                                .child(sidebar_glyph(pal.text_muted)),
                         )
                         .child(
                             row()
@@ -303,7 +454,8 @@ pub(crate) fn sidebar(s: &State, k: &Kit, inset: f32) -> El {
                                 .h(28.0)
                                 .center()
                                 .radius(7.0)
-                                .hover(k.c.hover)
+                                .hover(pal.row_hover)
+                                .press(pal.row_press)
                                 .on_press(|s: &mut State, tx: &mut rune::Tx| {
                                     s.new_tab();
                                     s.notify_action("New tab", tx);
@@ -312,7 +464,7 @@ pub(crate) fn sidebar(s: &State, k: &Kit, inset: f32) -> El {
                                 .child(
                                     text("+")
                                         .font(TextStyle::new(13.0, 500.0))
-                                        .color(k.c.text_muted),
+                                        .color(pal.text_muted),
                                 ),
                         ),
                 ),
@@ -325,7 +477,7 @@ pub(crate) fn sidebar(s: &State, k: &Kit, inset: f32) -> El {
                 .h(36.0)
                 .px(10.0)
                 .center_y()
-                .border_sides([1.0, 0.0, 0.0, 0.0], k.c.border_muted)
+                .border_sides([1.0, 0.0, 0.0, 0.0], pal.divider)
                 .child(
                     text(if session_count == 1 {
                         String::from("1 session")
@@ -333,7 +485,7 @@ pub(crate) fn sidebar(s: &State, k: &Kit, inset: f32) -> El {
                         format!("{session_count} sessions")
                     })
                     .font(TextStyle::new(11.0, 430.0))
-                    .color(k.c.text_faint),
+                    .color(pal.text_faint),
                 )
                 .child(col().grow(1.0).min_w(0.0))
                 .child(
@@ -343,22 +495,24 @@ pub(crate) fn sidebar(s: &State, k: &Kit, inset: f32) -> El {
                         .h(28.0)
                         .center()
                         .radius(7.0)
-                        .hover(k.c.hover)
+                        .hover(pal.row_hover)
+                        .press(pal.row_press)
                         .on_press(|s: &mut State, tx: &mut rune::Tx| s.open_settings(tx))
                         .help("Settings (⌘,)")
                         .child(
                             text("⚙")
                                 .font(TextStyle::new(13.0, 400.0))
-                                .color(k.c.text_muted),
+                                .color(pal.text_muted),
                         ),
                 ),
         )
 }
 
-pub(crate) fn session_header(s: &State, k: &Kit) -> El {
+pub(crate) fn session_header(s: &State, pal: &ChromePalette, traffic_inset: Option<f32>) -> El {
     let group = s.active_group();
     let panes = s.panes.iter().filter(|pane| pane.group == group).count();
     let bell = s.panes.iter().any(|pane| pane.group == group && pane.bell);
+    let program = group_program_status(s, group);
     let meta = s.tabs.get(&group);
     let age = meta
         .map(|meta| format_age(meta.last_activity.elapsed()))
@@ -366,12 +520,35 @@ pub(crate) fn session_header(s: &State, k: &Kit) -> El {
     let working = meta
         .and_then(|meta| meta.last_output)
         .is_some_and(|at| at.elapsed() < Duration::from_secs(4));
-    let status = if bell {
-        (String::from("Needs you"), k.c.warning.fg)
+    let status = if let Some(program) = program {
+        let label = match program.state {
+            ProgramState::Working => program
+                .progress
+                .map(|progress| format!("Working · {progress}%"))
+                .unwrap_or_else(|| format!("Working · {age}")),
+            ProgramState::Done => format!("Done · {age}"),
+            ProgramState::Idle => format!("Idle · {age}"),
+            ProgramState::Blocked | ProgramState::Error => {
+                let label = program.label();
+                program
+                    .msg
+                    .as_deref()
+                    .map(|msg| format!("{label} · {}", compact_message(msg)))
+                    .unwrap_or(label)
+            }
+        };
+        let color = match program.state {
+            ProgramState::Blocked => pal.attention,
+            ProgramState::Error => pal.danger,
+            _ => pal.text_muted,
+        };
+        (label, color)
+    } else if bell {
+        (String::from("Needs you"), pal.attention)
     } else if working {
-        (format!("Working · {age}"), k.c.text_muted)
+        (format!("Working · {age}"), pal.text_muted)
     } else {
-        (format!("Active · {age}"), k.c.text_muted)
+        (format!("Active · {age}"), pal.text_muted)
     };
 
     let mut left = row()
@@ -383,13 +560,16 @@ pub(crate) fn session_header(s: &State, k: &Kit) -> El {
         .child(
             text(s.tab_display_title(group))
                 .font(TextStyle::new(13.0, 600.0))
-                .color(k.c.text_base),
+                .color(pal.text)
+                .truncate()
+                .shrink()
+                .min_w(0.0),
         );
     if let Some(subtitle) = s.tab_subtitle(group) {
         left = left.child(
             text(subtitle)
                 .font(TextStyle::new(12.0, 420.0))
-                .color(k.c.text_muted)
+                .color(pal.text_muted)
                 .truncate()
                 .shrink()
                 .min_w(0.0),
@@ -402,30 +582,99 @@ pub(crate) fn session_header(s: &State, k: &Kit) -> El {
                 .px(7.0)
                 .center()
                 .radius(10.0)
-                .fill(k.c.layer_02)
+                .fill(pal.row_hover)
                 .child(
                     text(format!("{panes} panes"))
                         .font(TextStyle::new(10.5, 540.0))
-                        .color(k.c.text_muted),
+                        .color(pal.text_muted),
                 ),
         );
     }
 
-    row()
+    let mut header = row()
         .key("session-header")
         .w_full()
-        .h(38.0)
-        .px(14.0)
+        .h(TAB_H)
         .center_y()
         .gap(8.0)
-        .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_muted)
-        .window_drag()
-        .child(left)
-        .child(
-            text(status.0)
-                .font(TextStyle::new(11.5, 480.0))
-                .color(status.1),
-        )
+        .border_sides([0.0, 0.0, 1.0, 0.0], pal.divider)
+        .window_drag();
+    if traffic_inset.is_some() {
+        header = header.pl(0.0).pr(14.0);
+    } else {
+        header = header.px(14.0);
+    }
+
+    if let Some(inset) = traffic_inset {
+        header = header.child(
+            row()
+                .key("session-header-actions")
+                .center_y()
+                .gap(4.0)
+                // The card starts 6 pt into the window; this puts the first control at x=80,
+                // just beyond the traffic lights' 4 pt clearance zone.
+                .child(col().key("traffic-space").w((inset - 4.0).max(0.0)))
+                .child(
+                    row()
+                        .key("sidebar-toggle")
+                        .w(28.0)
+                        .h(28.0)
+                        .center()
+                        .radius(7.0)
+                        .hover(pal.row_hover)
+                        .press(pal.row_press)
+                        .on_press(|s: &mut State, tx: &mut rune::Tx| s.toggle_sidebar(tx))
+                        .help("Show sidebar (⌘B)")
+                        .child(sidebar_glyph(pal.text_muted)),
+                )
+                .child(
+                    row()
+                        .key("tab-new")
+                        .w(28.0)
+                        .h(28.0)
+                        .center()
+                        .radius(7.0)
+                        .hover(pal.row_hover)
+                        .press(pal.row_press)
+                        .on_press(|s: &mut State, tx: &mut rune::Tx| {
+                            s.new_tab();
+                            s.notify_action("New tab", tx);
+                        })
+                        .help("New tab (⌘T)")
+                        .child(
+                            text("+")
+                                .font(TextStyle::new(13.0, 500.0))
+                                .color(pal.text_muted),
+                        ),
+                ),
+        );
+    }
+
+    header = header.child(left).child(
+        text(status.0)
+            .font(TextStyle::new(11.5, 480.0))
+            .color(status.1),
+    );
+    if traffic_inset.is_some() {
+        header = header.child(
+            row()
+                .key("tab-settings")
+                .w(28.0)
+                .h(28.0)
+                .center()
+                .radius(7.0)
+                .hover(pal.row_hover)
+                .press(pal.row_press)
+                .on_press(|s: &mut State, tx: &mut rune::Tx| s.open_settings(tx))
+                .help("Settings (⌘,)")
+                .child(
+                    text("⚙")
+                        .font(TextStyle::new(13.0, 400.0))
+                        .color(pal.text_muted),
+                ),
+        );
+    }
+    header
 }
 
 #[cfg(test)]

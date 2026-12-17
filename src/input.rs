@@ -20,6 +20,18 @@ pub(crate) fn vt_mods(mods: Mods) -> ghostty_vt::key::Mods {
     out
 }
 
+fn write_active(s: &mut State, bytes: &[u8]) {
+    let session = &mut s.pane_mut().session;
+    session.acknowledge_program_status();
+    session.write(bytes);
+}
+
+fn paste_active(s: &mut State, text: &str) {
+    let session = &mut s.pane_mut().session;
+    session.acknowledge_program_status();
+    session.paste(text);
+}
+
 pub(crate) fn on_key_capture(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if matches!(&ev.key, Key::Modifier { .. }) {
         return false;
@@ -109,15 +121,15 @@ pub(crate) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         if !ev.mods.shift && !ev.mods.alt && !ev.mods.ctrl {
             match ev.key {
                 Key::Left => {
-                    s.pane_mut().session.write(b"\x01");
+                    write_active(s, b"\x01");
                     return true;
                 }
                 Key::Right => {
-                    s.pane_mut().session.write(b"\x05");
+                    write_active(s, b"\x05");
                     return true;
                 }
                 Key::Backspace => {
-                    s.pane_mut().session.write(b"\x15");
+                    write_active(s, b"\x15");
                     return true;
                 }
                 Key::Up | Key::Home => {
@@ -159,7 +171,7 @@ pub(crate) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 s.sel_anchor = None;
                 s.notify_action("Copied", tx);
             } else {
-                s.pane_mut().session.write(&[0x03]);
+                write_active(s, &[0x03]);
             }
             return true;
         }
@@ -167,14 +179,14 @@ pub(crate) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             tx.read_clipboard(|s: &mut State, content, tx| {
                 let text = content.text();
                 if !text.is_empty() {
-                    s.pane_mut().session.paste(text);
+                    paste_active(s, text);
                     s.notify_action("Pasted", tx);
                 }
             });
             return true;
         }
         if ev.is_command('k') {
-            s.pane_mut().session.write(b"\x0c");
+            write_active(s, b"\x0c");
             s.notify_action("Terminal cleared", tx);
             return true;
         }
@@ -256,7 +268,7 @@ pub(crate) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if bytes.is_empty() {
         return false;
     }
-    s.pane_mut().session.write(&bytes);
+    write_active(s, &bytes);
     true
 }
 
@@ -275,7 +287,7 @@ pub(crate) fn on_ime(s: &mut State, ime: &rune::Ime, _tx: &mut Tx) -> bool {
                     search.query.push_str(text);
                     s.refresh();
                 } else {
-                    s.pane_mut().session.write(text.as_bytes());
+                    write_active(s, text.as_bytes());
                 }
             }
             true

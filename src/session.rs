@@ -16,6 +16,7 @@ use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system}
 use rune::Waker;
 
 use crate::config::CursorShape;
+use crate::program_status::{OscAction, OscScanner, ProgramStatusStore, ProgramSummary};
 use crate::screen::{Caret, Line, RowStyle, Run, Screen};
 
 /// Rows of scrollback kept by the terminal, in bytes of line storage.
@@ -47,6 +48,9 @@ pub struct Session {
     clipboard: Option<String>,
     /// A desktop notification the program asked for.
     notify: Option<(String, String)>,
+    osc_scanner: OscScanner,
+    program_status: ProgramStatusStore,
+    pending_status_notify: Option<ProgramSummary>,
     #[cfg(test)]
     pub written: Vec<Vec<u8>>,
 }
@@ -77,6 +81,9 @@ impl Session {
             bell: false,
             clipboard: None,
             notify: None,
+            osc_scanner: OscScanner::default(),
+            program_status: ProgramStatusStore::default(),
+            pending_status_notify: None,
             #[cfg(test)]
             written: Vec::new(),
         })
@@ -139,16 +146,46 @@ impl Session {
     /// Takes every chunk the reader thread has produced and feeds it to the terminal,
     /// answering the terminal's own events. Returns whether anything arrived.
     pub fn drain(&mut self) -> bool {
-        let Some(rx) = &self.rx else { return false };
-        let mut got = false;
-        while let Ok(chunk) = rx.try_recv() {
-            got = true;
+        let mut chunks = Vec::new();
+        {
+            let Some(rx) = &self.rx else { return false };
+            while let Ok(chunk) = rx.try_recv() {
+                chunks.push(chunk);
+            }
+        }
+        let got = !chunks.is_empty();
+        for chunk in chunks {
+            self.scan_osc(&chunk);
             self.term.vt_write(&chunk);
         }
         if got {
             self.handle_events();
         }
         got
+    }
+
+    fn scan_osc(&mut self, bytes: &[u8]) {
+        for action in self.osc_scanner.scan(bytes) {
+            let before = self.program_status.summary().map(|summary| summary.state);
+            match action {
+                OscAction::Query7501 => self.write(ProgramStatusStore::FEATURE_REPLY),
+                OscAction::Report7501(body) => self.program_status.apply(&body),
+                OscAction::PromptStart => self.program_status.on_prompt_start(),
+                OscAction::FullReset => self.program_status.on_full_reset(),
+            }
+            let after = self.program_status.summary();
+            if let Some(summary) = after
+                && before != Some(summary.state)
+                && matches!(
+                    summary.state,
+                    crate::program_status::ProgramState::Blocked
+                        | crate::program_status::ProgramState::Done
+                        | crate::program_status::ProgramState::Error
+                )
+            {
+                self.pending_status_notify = Some(summary);
+            }
+        }
     }
 
     fn handle_events(&mut self) {
@@ -218,6 +255,7 @@ impl Session {
 
     /// Writes bytes as if the shell had printed them, without a shell.
     pub fn feed(&mut self, bytes: &[u8]) {
+        self.scan_osc(bytes);
         self.term.vt_write(bytes);
     }
 
@@ -352,6 +390,21 @@ impl Session {
     /// Takes a desktop notification the program asked for.
     pub fn take_notify(&mut self) -> Option<(String, String)> {
         self.notify.take()
+    }
+
+    /// The highest-priority OSC 7501 program status reported in this session.
+    pub fn program_status(&self) -> Option<ProgramSummary> {
+        self.program_status.summary()
+    }
+
+    /// Clears finished statuses the user has now seen or interacted with.
+    pub fn acknowledge_program_status(&mut self) {
+        self.program_status.acknowledge_finished();
+    }
+
+    /// Takes a status transition waiting to become a desktop notification.
+    pub fn take_status_notify(&mut self) -> Option<ProgramSummary> {
+        self.pending_status_notify.take()
     }
 
     /// Pastes text the way the running program asked: bracketed when it enabled DEC 2004,
@@ -888,6 +941,39 @@ mod tests {
                 mods,
             ),
             b"\x1b[<0;3;2m"
+        );
+    }
+    #[test]
+    fn osc_7501_query_replies_with_supported_features() {
+        let mut session = Session::new(80, 24).unwrap();
+        session.feed(b"\x1b]7501;?\x07");
+        assert_eq!(
+            session.written,
+            vec![ProgramStatusStore::FEATURE_REPLY.to_vec()]
+        );
+    }
+
+    #[test]
+    fn osc_7501_reset_and_notification_transition_are_integrated() {
+        let mut session = Session::new(80, 24).unwrap();
+        session.feed(b"\x1b]7501;state=done\x1b\\");
+        assert_eq!(
+            session.take_status_notify().map(|summary| summary.state),
+            Some(crate::program_status::ProgramState::Done)
+        );
+        session.feed(b"\x1b]7501;state=working\x1b\\");
+        assert!(session.program_status().is_some());
+        session.feed(b"\x1bc");
+        assert!(session.program_status().is_none());
+
+        session.feed(b"\x1b]7501;state=done\x1b\\");
+        let _ = session.take_status_notify();
+        session.feed(b"\x1b]7501;state=working:id=worker\x1b\\");
+        session.feed(b"\x1b]133;A\x1b\\");
+        assert_eq!(
+            session.take_status_notify().map(|summary| summary.state),
+            Some(crate::program_status::ProgramState::Done),
+            "a done record unmasked by the next prompt should become observable"
         );
     }
 }

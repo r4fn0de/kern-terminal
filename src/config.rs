@@ -4,6 +4,10 @@
 use std::path::PathBuf;
 use std::str::FromStr;
 
+pub(crate) const SIDEBAR_DEFAULT_W: f32 = 224.0;
+pub(crate) const SIDEBAR_MIN_W: f32 = 170.0;
+pub(crate) const SIDEBAR_MAX_W: f32 = 380.0;
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ThemeMode {
     #[default]
@@ -105,10 +109,14 @@ pub struct Config {
     pub cursor_blink: bool,
     /// Whether copy, paste, tab and zoom actions show a compact confirmation.
     pub action_notices: bool,
+    /// Whether background programs may send desktop notifications.
+    pub notifications: bool,
     /// Whether trackpad and wheel scrolling glides line by line with momentum.
     pub smooth_scrolling: bool,
-    /// Whether the session sidebar replaces the top tab bar.
+    /// Whether the session sidebar is shown.
     pub sidebar: bool,
+    /// Width of the session sidebar in points.
+    pub sidebar_width: f32,
 }
 
 impl Default for Config {
@@ -127,8 +135,10 @@ impl Default for Config {
             cursor_style: CursorShape::Block,
             cursor_blink: true,
             action_notices: true,
+            notifications: true,
             smooth_scrolling: true,
             sidebar: true,
+            sidebar_width: SIDEBAR_DEFAULT_W,
         }
     }
 }
@@ -244,11 +254,21 @@ impl Config {
                 "action_notices" => {
                     self.action_notices = bool_value(value).unwrap_or(self.action_notices);
                 }
+                "notifications" => {
+                    self.notifications = bool_value(value).unwrap_or(self.notifications);
+                }
                 "smooth_scrolling" => {
                     self.smooth_scrolling = bool_value(value).unwrap_or(self.smooth_scrolling);
                 }
                 "sidebar" => {
                     self.sidebar = bool_value(value).unwrap_or(self.sidebar);
+                }
+                "sidebar_width" => {
+                    if let Ok(width) = value.parse::<f32>()
+                        && width.is_finite()
+                    {
+                        self.sidebar_width = width.clamp(SIDEBAR_MIN_W, SIDEBAR_MAX_W);
+                    }
                 }
                 _ => {}
             }
@@ -265,8 +285,13 @@ impl Config {
         out.push_str(&format!("cursor_style = {}\n", self.cursor_style.as_str()));
         out.push_str(&format!("cursor_blink = {}\n", self.cursor_blink));
         out.push_str(&format!("action_notices = {}\n", self.action_notices));
+        out.push_str(&format!("notifications = {}\n", self.notifications));
         out.push_str(&format!("smooth_scrolling = {}\n", self.smooth_scrolling));
         out.push_str(&format!("sidebar = {}\n", self.sidebar));
+        out.push_str(&format!(
+            "sidebar_width = {:.0}\n",
+            self.sidebar_width.clamp(SIDEBAR_MIN_W, SIDEBAR_MAX_W)
+        ));
         match &self.font {
             Some(font) => out.push_str(&format!("font = {}\n", quoted(font))),
             None => out.push_str("font = system\n"),
@@ -357,8 +382,10 @@ mod tests {
             cursor_style: CursorShape::Bar,
             cursor_blink: false,
             action_notices: false,
+            notifications: false,
             smooth_scrolling: false,
             sidebar: false,
+            sidebar_width: 300.0,
         };
         let formatted = config.format();
         let mut round_trip = Config::default();
@@ -376,8 +403,10 @@ mod tests {
         assert_eq!(round_trip.cursor_style, config.cursor_style);
         assert_eq!(round_trip.cursor_blink, config.cursor_blink);
         assert_eq!(round_trip.action_notices, config.action_notices);
+        assert_eq!(round_trip.notifications, config.notifications);
         assert_eq!(round_trip.smooth_scrolling, config.smooth_scrolling);
         assert_eq!(round_trip.sidebar, config.sidebar);
+        assert_eq!(round_trip.sidebar_width, config.sidebar_width);
 
         config.font = None;
         config.font_size = 30.0;

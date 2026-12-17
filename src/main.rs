@@ -7,6 +7,7 @@ mod config;
 mod input;
 mod keymap;
 mod platform;
+mod program_status;
 mod screen;
 mod session;
 mod settings;
@@ -20,13 +21,13 @@ use rune::tok::TextStyle;
 use rune::{AppSpec, Cx, El, SystemMaterial, Tx, Waker, col, row, text};
 use rune_kit::{Button, ControlSize, Kit, Toast, ToastRegion};
 
-use crate::config::Config;
+use crate::config::{Config, SIDEBAR_MAX_W, SIDEBAR_MIN_W};
 use crate::input::{on_ime, on_key, on_key_capture};
 use crate::platform::notify;
-use crate::state::{Search, TAB_H, apply_config};
-use crate::theme::terminal_colors;
-use crate::ui::sidebar::{session_header, sidebar};
-use crate::ui::tab_bar::tab_bar;
+use crate::program_status::ProgramSummary;
+use crate::state::{Search, apply_config};
+use crate::theme::{chrome_palette, elevate_card, terminal_colors};
+use crate::ui::sidebar::{session_header, sidebar, sidebar_resize_handle};
 use crate::ui::terminal::pane_grid;
 
 pub use state::State;
@@ -43,7 +44,8 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         waker();
     }
     let k = Kit::neutral(dark);
-    let colors = terminal_colors(&k);
+    let colors = terminal_colors(&k, dark);
+    let pal = chrome_palette(dark);
 
     let mut strip = row().key("panes").w_full().grow(1.0).shrink().gap(8.0);
     let pane_indexes = s.group_panes();
@@ -54,7 +56,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                     .key(format!("pane-divider-{index}"))
                     .w(1.0)
                     .h_full()
-                    .fill(k.c.border_muted),
+                    .fill(pal.divider),
             );
         }
         strip = strip.child(pane_grid(s, index, &k, colors));
@@ -64,49 +66,42 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         root.w_full()
             .h_full()
             .system_material(SystemMaterial::Sidebar)
-            .fill(k.c.page.alpha(if dark { 0.72 } else { 0.78 }))
+            .fill(pal.sidebar_bg)
             .on_window_focus(|s: &mut State, focused, tx| {
                 s.pane_mut().session.send_focus(focused);
                 tx.live_only();
             })
     };
 
-    let card_body = |strip: El| {
-        col()
-            .key("card")
-            .w_full()
-            .grow(1.0)
-            .shrink()
-            .radius(10.0)
-            .fill(k.c.bg_base.alpha(s.config.opacity.clamp(0.60, 1.00)))
-            .border(1.0, k.c.border_muted)
-            .child(strip)
-    };
+    let terminal = col()
+        .key("terminal-area")
+        .w_full()
+        .grow(1.0)
+        .shrink()
+        .padding(8.0)
+        .child(strip);
+    let inset = cx.titlebar_inset();
+    let header_inset = (!s.config.sidebar).then_some(inset);
+    let card = col()
+        .key("card")
+        .w_full()
+        .grow(1.0)
+        .shrink()
+        .radius(10.0)
+        .fill(pal.card_bg.alpha(s.config.opacity.clamp(0.60, 1.00)))
+        .border(1.0, pal.card_border)
+        .child(session_header(s, &pal, header_inset))
+        .child(terminal);
+    let card = elevate_card(card, &k, dark);
 
     // The window itself is a system material (a blurred backdrop); navigation and the terminal
     // card sit above it.
     let mut root = if s.config.sidebar {
-        let terminal = col()
-            .key("terminal-area")
-            .w_full()
-            .grow(1.0)
-            .shrink()
-            .padding(8.0)
-            .child(strip);
-        let card = col()
-            .key("card")
-            .w_full()
-            .grow(1.0)
-            .shrink()
-            .radius(10.0)
-            .fill(k.c.bg_base.alpha(s.config.opacity.clamp(0.60, 1.00)))
-            .border(1.0, k.c.border_muted)
-            .child(session_header(s, &k))
-            .child(terminal);
+        let sidebar_w = s.config.sidebar_width.clamp(SIDEBAR_MIN_W, SIDEBAR_MAX_W);
         material(
             row()
                 .key("root")
-                .child(sidebar(s, &k, cx.titlebar_inset()))
+                .child(sidebar(s, &k, dark, inset))
                 .child(
                     col()
                         .key("body")
@@ -117,24 +112,21 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                         .py(6.0)
                         .pr(6.0)
                         .child(card),
-                ),
+                )
+                .child(sidebar_resize_handle(pal).absolute(sidebar_w - 3.0, 0.0)),
         )
     } else {
         material(
-            col()
-                .key("root")
-                .child(tab_bar(s, &k, cx.titlebar_inset()))
-                .child(
-                    col()
-                        .key("body")
-                        .w_full()
-                        .grow(1.0)
-                        .shrink()
-                        .px(4.0)
-                        .pt(2.0)
-                        .pb(4.0)
-                        .child(card_body(strip.padding(8.0))),
-                ),
+            row().key("root").child(
+                col()
+                    .key("body")
+                    .grow(1.0)
+                    .shrink()
+                    .min_w(0.0)
+                    .h_full()
+                    .padding(6.0)
+                    .child(card),
+            ),
         )
     };
 
@@ -246,6 +238,17 @@ fn setup(s: &mut State, waker: Waker) {
     }
 }
 
+fn notify_status(summary: &ProgramSummary) {
+    let label = summary.label();
+    let title = summary
+        .title
+        .clone()
+        .or_else(|| summary.app.clone())
+        .unwrap_or_else(|| label.clone());
+    let body = summary.msg.clone().unwrap_or(label);
+    notify(&title, &body);
+}
+
 fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
     if s.settings_query != s.settings_edit.text {
@@ -262,11 +265,12 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     {
         changed |= s.sync_theme(dark);
     }
+    let active_group = s.active_group();
     for i in 0..s.panes.len() {
+        let group = s.panes[i].group;
         if s.panes[i].session.drain() {
             changed = true;
-            let group = s.panes[i].group;
-            let inactive = group != s.active_group();
+            let inactive = group != active_group;
             let now = std::time::Instant::now();
             let meta = s
                 .tabs
@@ -296,6 +300,12 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         if s.panes[i].session.take_bell() && !s.panes[i].bell {
             s.panes[i].bell = true;
             changed = true;
+        }
+        if let Some(summary) = s.panes[i].session.take_status_notify()
+            && s.config.notifications
+            && group != active_group
+        {
+            notify_status(&summary);
         }
         if i == s.active {
             if let Some(text) = s.panes[i].session.take_clipboard() {
@@ -438,7 +448,7 @@ fn main() {
     rune::prewarm_gpu();
     let saved_window = Config::load().window;
     let mut app = rune::App::new(spec())
-        .titlebar(rune::Titlebar::new(TAB_H).traffic_lights(14.0, 15.0))
+        .titlebar(rune::Titlebar::new(46.0).traffic_lights(14.0, 19.0))
         .on_key_capture(on_key_capture)
         .on_ime(on_ime)
         .on_placement(state::remember_window_placement);

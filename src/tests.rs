@@ -60,10 +60,13 @@ fn configured_runtime() -> rune::Runtime<State> {
         setup: None,
         ..spec()
     };
-    rune::App::new(spec)
+    let mut rt = rune::App::new(spec)
         .on_key_capture(on_key_capture)
         .on_ime(on_ime)
-        .headless_runtime((900.0, 560.0), rune::Env::new(true, 1.0))
+        .headless_runtime((900.0, 560.0), rune::Env::new(true, 1.0));
+    // Match the real window's traffic lights at x=14: 14 + 2*23 + 14.
+    rt.set_titlebar_inset(74.0);
+    rt
 }
 
 fn element_rect(rt: &rune::Runtime<State>, key: &str) -> [f32; 4] {
@@ -135,7 +138,7 @@ fn command_key(key: Key) -> KeyEvent {
 }
 
 #[test]
-fn tabs_have_standard_uniform_width_and_fixed_controls_stay_visible() {
+fn hidden_sidebar_keeps_session_header_controls_visible() {
     let mut rt = configured_runtime();
     rt.state.config.sidebar = false;
     rt.update(|s, _| {
@@ -144,22 +147,32 @@ fn tabs_have_standard_uniform_width_and_fixed_controls_stay_visible() {
     });
     rt.frame(0.0);
 
-    for key in ["tab-0", "tab-1", "tab-2"] {
-        let rect = element_rect(&rt, key);
-        assert!(
-            (rect[2] - 150.0).abs() < 0.01,
-            "{key} width {} should be the standard 150 pt",
-            rect[2]
-        );
+    assert!(rt.find("sidebar").is_none());
+    assert!(rt.find("tabs").is_none());
+    assert!(rt.find("tab-0").is_none());
+    for key in [
+        "session-header",
+        "sidebar-toggle",
+        "tab-new",
+        "tab-settings",
+    ] {
+        assert!(rt.find(key).is_some(), "missing hidden-sidebar key {key}");
     }
+    let toggle = element_rect(&rt, "sidebar-toggle");
     let new_tab = element_rect(&rt, "tab-new");
     let settings = element_rect(&rt, "tab-settings");
-    assert!(new_tab[0] > element_rect(&rt, "tab-2")[0]);
+    assert!(
+        (toggle[0] - 80.0).abs() < 0.01,
+        "sidebar toggle starts at x={}, not immediately right of the traffic lights",
+        toggle[0]
+    );
+    assert!(new_tab[0] > toggle[0]);
     assert!(settings[0] + settings[2] <= 900.0);
+    assert_eq!(element_rect(&rt, "card")[0], 6.0);
 }
 
 #[test]
-fn compact_tabs_keep_full_shortened_title_in_tooltip() {
+fn session_header_compacts_path_titles_and_shows_subtitles() {
     let mut rt = configured_runtime();
     rt.state.config.sidebar = false;
     rt.update(|s, _| {
@@ -168,28 +181,28 @@ fn compact_tabs_keep_full_shortened_title_in_tooltip() {
         s.new_tab();
         s.pane_mut().title = String::from("pi");
         s.pane_mut().session.title = String::from("pi");
+        s.select_group(0);
     });
     rt.frame(0.0);
 
     let elements = rt.elements();
-    let shell_tab = elements
-        .iter()
-        .find(|element| element.key.as_deref() == Some("tab-0"))
-        .expect("missing tab-0");
-    let process_tab = elements
-        .iter()
-        .find(|element| element.key.as_deref() == Some("tab-1"))
-        .expect("missing tab-1");
-    assert_eq!(
-        shell_tab.help.as_deref(),
-        Some("user@host:~/a/b/kern-terminal")
+    assert!(
+        elements
+            .iter()
+            .any(|element| element.text.as_deref() == Some("kern-terminal")),
+        "session header should show the compact session title"
     );
-    assert_eq!(process_tab.help.as_deref(), Some("Switch tab"));
+    assert!(
+        elements
+            .iter()
+            .any(|element| element.text.as_deref() == Some("~/a/b/kern-terminal")),
+        "session header should show the full path as a calm subtitle"
+    );
 }
 
 #[test]
-fn long_program_titles_truncate_inside_the_standard_tab() {
-    let long_title = "nvim src/main.rs --with-an-extremely-long-command-line-title-that-cannot-fit";
+fn long_program_titles_truncate_in_the_session_header() {
+    let long_title = "nvim src/main.rs --with-an-extremely-long-command-line-title-that-cannot-fit-and-continues-with-even-more-command-line-context";
     let mut rt = configured_runtime();
     rt.state.config.sidebar = false;
     rt.update(|s, _| {
@@ -199,33 +212,38 @@ fn long_program_titles_truncate_inside_the_standard_tab() {
     rt.frame(0.0);
 
     let elements = rt.elements();
-    let (tab_index, tab) = elements
+    let header = elements
         .iter()
-        .enumerate()
-        .find(|(_, element)| element.key.as_deref() == Some("tab-0"))
-        .expect("missing tab-0");
+        .find(|element| element.key.as_deref() == Some("session-header"))
+        .expect("missing session header");
     let label = elements
         .iter()
-        .find(|element| element.parent == Some(tab_index) && element.text.is_some())
-        .expect("missing tab label");
+        .find(|element| {
+            element
+                .text
+                .as_deref()
+                .is_some_and(|text| text.starts_with("nvim src/main.rs"))
+        })
+        .expect("missing session title");
     assert!(
         label.truncate,
-        "tab label should use intentional truncation"
+        "session title should use intentional truncation"
     );
     assert!(
         label.text_cut,
-        "long tab title should be cut with an ellipsis"
+        "long session title should be cut with an ellipsis"
     );
     assert!(
-        label.rect[0] + label.rect[2] <= tab.rect[0] + tab.rect[2] - 9.5,
-        "truncated label should stay inside the tab padding: label {:?}, tab {:?}",
+        label.rect[0] >= header.rect[0]
+            && label.rect[0] + label.rect[2] <= header.rect[0] + header.rect[2],
+        "truncated label should stay inside the session header: label {:?}, header {:?}",
         label.rect,
-        tab.rect
+        header.rect
     );
 }
 
 #[test]
-fn many_tabs_shrink_evenly_without_hiding_fixed_controls() {
+fn many_sessions_do_not_hide_hidden_header_controls() {
     let mut rt = configured_runtime();
     rt.state.config.sidebar = false;
     rt.update(|s, _| {
@@ -235,23 +253,25 @@ fn many_tabs_shrink_evenly_without_hiding_fixed_controls() {
     });
     rt.frame(0.0);
 
-    let widths = (0..8)
-        .map(|tab| element_rect(&rt, &format!("tab-{tab}"))[2])
-        .collect::<Vec<_>>();
-    for (tab, width) in widths.iter().enumerate() {
+    assert!(rt.find("sidebar").is_none());
+    assert!(rt.find("tabs").is_none());
+    assert!(rt.find("tab-7").is_none());
+    for key in [
+        "session-header",
+        "sidebar-toggle",
+        "tab-new",
+        "tab-settings",
+    ] {
         assert!(
-            (72.0..=150.01).contains(width),
-            "tab-{tab} width {width} should shrink within 72..=150 pt"
-        );
-        assert!(
-            (width - widths[0]).abs() < 1.0,
-            "tab-{tab} width {width} should match the other tab widths ({widths:?})"
+            rt.find(key).is_some(),
+            "missing hidden-header control {key} with many sessions"
         );
     }
+    let toggle = element_rect(&rt, "sidebar-toggle");
     let new_tab = element_rect(&rt, "tab-new");
     let settings = element_rect(&rt, "tab-settings");
-    assert!(new_tab[0] >= element_rect(&rt, "tab-7")[0] + element_rect(&rt, "tab-7")[2]);
-    assert!(new_tab[0] + new_tab[2] <= settings[0]);
+    assert!(toggle[0] >= 80.0);
+    assert!(new_tab[0] > toggle[0]);
     assert!(settings[0] + settings[2] <= 900.0);
 }
 
@@ -624,26 +644,37 @@ fn sidebar_renders_by_default_with_session_chrome() {
     }
     assert!(
         rt.find("tabs").is_none(),
-        "top tab bar renders while sidebar is on"
+        "horizontal tab bar rendered while sidebar is on"
     );
 }
 
 #[test]
-fn command_b_toggles_sidebar_and_top_tab_bar() {
+fn command_b_toggles_sidebar_without_a_top_tab_bar() {
     let mut rt = configured_runtime();
     rt.frame(0.0);
     assert!(rt.find("sidebar").is_some());
+    assert!(rt.find("session-header").is_some());
     assert!(rt.find("tabs").is_none());
 
     rt.key(command_key(Key::Command('b')));
     rt.frame(1.0 / 60.0);
     assert!(rt.find("sidebar").is_none());
-    assert!(rt.find("tabs").is_some());
+    assert!(rt.find("session-header").is_some());
+    assert!(rt.find("sidebar-toggle").is_some());
+    assert!(rt.find("tab-new").is_some());
+    assert!(rt.find("tab-settings").is_some());
+    assert!(rt.find("tabs").is_none());
+    assert!(rt.find("tab-0").is_none());
     assert!(!rt.state.config.sidebar);
 
-    rt.key(command_key(Key::Command('b')));
+    let (x, y) = rt
+        .find("sidebar-toggle")
+        .expect("hidden-header sidebar toggle");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
     rt.frame(2.0 / 60.0);
     assert!(rt.find("sidebar").is_some());
+    assert!(rt.find("session-header").is_some());
     assert!(rt.find("tabs").is_none());
     assert!(rt.state.config.sidebar);
 }
@@ -737,4 +768,175 @@ fn command_r_renames_session_and_escape_cancels() {
     rt.frame(5.0 / 60.0);
     assert_eq!(rt.state.renaming_group, None);
     assert_eq!(rt.state.tab_display_title(0), "harp-review");
+}
+
+#[test]
+fn hovering_a_sidebar_row_reveals_a_close_button_that_closes_it() {
+    let mut rt = configured_runtime();
+    rt.update(|s, _| {
+        s.new_tab();
+        s.select_group(0);
+    });
+    rt.frame(0.0);
+    assert_eq!(rt.state.panes.len(), 2);
+    assert!(
+        rt.elements()
+            .iter()
+            .all(|element| element.key.as_deref() != Some("sidebar-tab-close-0")),
+        "the close button only shows on hover"
+    );
+
+    let (x, y) = rt.find("sidebar-tab-0").expect("sidebar row");
+    rt.pointer_move(x, y);
+    rt.frame(0.0);
+    let (x, y) = rt
+        .find("sidebar-tab-close-0")
+        .expect("close button on hover");
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.0);
+    assert_eq!(rt.state.panes.len(), 1);
+    assert_eq!(rt.state.panes[0].group, 1);
+}
+
+#[test]
+fn osc_7501_blocked_needs_you_and_titles_the_focused_header() {
+    let mut rt = configured_runtime();
+    rt.update(|s, _| {
+        s.pane_mut()
+            .session
+            .feed(b"\x1b]7501;state=blocked:kind=permission:msg=TmVlZHMgYXBwcm92YWw=\x1b\\");
+        s.new_tab();
+    });
+    rt.frame(0.0);
+
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|element| element.text.as_deref() == Some("1 needs you")),
+        "blocked background session should count toward needs-you"
+    );
+
+    rt.update(|s, _| s.select_group(0));
+    rt.frame(0.0);
+    assert!(
+        rt.elements().iter().any(|element| {
+            element
+                .text
+                .as_deref()
+                .is_some_and(|text| text.starts_with("Permission needed"))
+        }),
+        "focused blocked session should explain its status in the header"
+    );
+    assert!(
+        rt.elements().iter().any(|element| element
+            .text
+            .as_deref()
+            .is_some_and(|text| text.contains("Needs approval"))),
+        "blocked message should be visible beside the status"
+    );
+}
+
+#[test]
+fn osc_7501_working_progress_renders_and_prompt_start_clears_it() {
+    let mut rt = configured_runtime();
+    rt.update(|s, _| {
+        s.pane_mut()
+            .session
+            .feed(b"\x1b]7501;state=working:progress=65\x1b\\");
+    });
+    rt.frame(0.0);
+
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|element| element.text.as_deref() == Some("Working · 65%")),
+        "working progress should render in the session header"
+    );
+
+    rt.update(|s, _| {
+        s.pane_mut().session.feed(b"\x1b]133;A\x1b\\");
+    });
+    rt.frame(0.0);
+    assert!(
+        !rt.elements()
+            .iter()
+            .any(|element| element.text.as_deref() == Some("Working · 65%")),
+        "OSC 133;A should clear working status"
+    );
+    assert!(rt.state.pane().session.program_status().is_none());
+}
+
+#[test]
+fn osc_7501_done_survives_prompt_start_and_clears_on_selection() {
+    let mut rt = configured_runtime();
+    rt.update(|s, _| {
+        s.pane_mut().session.feed(b"\x1b]7501;state=done\x1b\\");
+        s.new_tab();
+        s.panes[0].session.feed(b"\x1b]133;A\x1b\\");
+    });
+    assert_eq!(
+        rt.state.panes[0]
+            .session
+            .program_status()
+            .map(|status| status.state),
+        Some(crate::program_status::ProgramState::Done),
+        "done should survive OSC 133;A"
+    );
+
+    rt.update(|s, _| s.select_group(0));
+    rt.frame(0.0);
+    assert!(
+        rt.state.pane().session.program_status().is_none(),
+        "selecting the tab should acknowledge and clear done"
+    );
+}
+
+#[test]
+fn dragging_sidebar_resize_handle_resizes_clamps_and_double_click_resets() {
+    fn drag_to(rt: &mut rune::Runtime<State>, x: f32) {
+        let handle = element_rect(rt, "sidebar-resize-handle");
+        let start_x = handle[0] + handle[2] * 0.5;
+        let y = handle[1] + 160.0;
+        rt.pointer_down(start_x, y);
+        rt.pointer_move(x, y);
+        rt.frame(0.0);
+        rt.pointer_up(x, y);
+        rt.frame(0.0);
+    }
+
+    let mut rt = configured_runtime();
+    rt.frame(0.0);
+    assert_eq!(element_rect(&rt, "sidebar")[2], 224.0);
+    assert_eq!(element_rect(&rt, "body")[0], 224.0);
+    assert_eq!(element_rect(&rt, "card")[0], 224.0);
+    assert_eq!(element_rect(&rt, "sidebar-resize-handle")[0], 221.0);
+
+    drag_to(&mut rt, 300.0);
+    assert_eq!(rt.state.config.sidebar_width, 300.0);
+    assert_eq!(element_rect(&rt, "sidebar")[2], 300.0);
+
+    drag_to(&mut rt, 80.0);
+    assert_eq!(rt.state.config.sidebar_width, 170.0);
+    assert_eq!(element_rect(&rt, "sidebar")[2], 170.0);
+
+    drag_to(&mut rt, 500.0);
+    assert_eq!(rt.state.config.sidebar_width, 380.0);
+    assert_eq!(element_rect(&rt, "sidebar")[2], 380.0);
+
+    let handle = element_rect(&rt, "sidebar-resize-handle");
+    let x = handle[0] + handle[2] * 0.5;
+    let y = handle[1] + 160.0;
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.1);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.1);
+    assert_eq!(rt.state.config.sidebar_width, 224.0);
+    for _ in 0..10 {
+        rt.frame(0.1);
+    }
+    assert_eq!(element_rect(&rt, "sidebar")[2], 224.0);
 }
