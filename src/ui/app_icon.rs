@@ -1,7 +1,6 @@
 use rune::{Color, El, Icon, LineCap, Shadow, Shape, canvas, col, icon};
 
 use crate::plugins::AppIconReg;
-
 use crate::theme::color;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -22,6 +21,10 @@ pub(crate) enum AppKind {
     Goose,
     Kimi,
     Kiro,
+    Droid,
+    Mistral,
+    OpenHands,
+    Qwen,
     Neovim,
     Git,
     Tmux,
@@ -31,9 +34,31 @@ pub(crate) enum AppKind {
     Python,
     Go,
     Docker,
+    Kubernetes,
+    Terraform,
+    OpenTofu,
+    Cloudflare,
+    Aws,
+    Gcp,
+    Azure,
+    Vercel,
+    Supabase,
+    Fly,
+    Railway,
     Database,
     Ssh,
     Build,
+    Bun,
+    Deno,
+    Swift,
+    Xcode,
+    Zig,
+    Ruby,
+    Rails,
+    Elixir,
+    Java,
+    Gradle,
+    Maven,
     Shell,
 }
 
@@ -56,6 +81,10 @@ impl AppKind {
             Self::Goose => "goose",
             Self::Kimi => "kimi",
             Self::Kiro => "kiro",
+            Self::Droid => "droid",
+            Self::Mistral => "mistral",
+            Self::OpenHands => "openhands",
+            Self::Qwen => "qwen",
             Self::Neovim => "neovim",
             Self::Git => "git",
             Self::Tmux => "tmux",
@@ -65,9 +94,31 @@ impl AppKind {
             Self::Python => "python",
             Self::Go => "go",
             Self::Docker => "docker",
+            Self::Kubernetes => "kubernetes",
+            Self::Terraform => "terraform",
+            Self::OpenTofu => "opentofu",
+            Self::Cloudflare => "cloudflare",
+            Self::Aws => "aws",
+            Self::Gcp => "gcp",
+            Self::Azure => "azure",
+            Self::Vercel => "vercel",
+            Self::Supabase => "supabase",
+            Self::Fly => "fly",
+            Self::Railway => "railway",
             Self::Database => "database",
             Self::Ssh => "ssh",
             Self::Build => "build",
+            Self::Bun => "bun",
+            Self::Deno => "deno",
+            Self::Swift => "swift",
+            Self::Xcode => "xcode",
+            Self::Zig => "zig",
+            Self::Ruby => "ruby",
+            Self::Rails => "rails",
+            Self::Elixir => "elixir",
+            Self::Java => "java",
+            Self::Gradle => "gradle",
+            Self::Maven => "maven",
             Self::Shell => "shell",
         }
     }
@@ -100,6 +151,10 @@ fn token_kind(token: &str) -> Option<AppKind> {
         "goose" => Some(AppKind::Goose),
         "kimi" | "kimi-cli" => Some(AppKind::Kimi),
         "kiro" | "kiro-cli" => Some(AppKind::Kiro),
+        "droid" | "factory" | "factory-droid" => Some(AppKind::Droid),
+        "mistral" | "vibe" | "mistral-vibe" => Some(AppKind::Mistral),
+        "openhands" => Some(AppKind::OpenHands),
+        "qwen" | "qwen-code" => Some(AppKind::Qwen),
         "nvim" | "neovim" | "vim" | "vi" | "hx" | "helix" | "nano" | "emacs" => {
             Some(AppKind::Neovim)
         }
@@ -107,15 +162,41 @@ fn token_kind(token: &str) -> Option<AppKind> {
         "tmux" | "zellij" | "screen" => Some(AppKind::Tmux),
         "htop" | "btop" | "top" | "bottom" | "glances" => Some(AppKind::Monitor),
         "cargo" | "rustc" | "rustup" => Some(AppKind::Cargo),
-        "node" | "nodejs" | "bun" | "deno" | "npm" | "npx" | "pnpm" | "yarn" | "vite" | "next"
-        | "tsx" => Some(AppKind::Node),
+        "node" | "nodejs" | "npm" | "npx" | "pnpm" | "yarn" | "vite" | "next" | "tsx" => {
+            Some(AppKind::Node)
+        }
+        "bun" | "bunx" => Some(AppKind::Bun),
+        "deno" => Some(AppKind::Deno),
         "uv" | "pytest" | "pip" | "ipython" | "ruff" => Some(AppKind::Python),
         "go" | "dlv" | "golangci-lint" => Some(AppKind::Go),
-        "docker" | "docker-compose" | "orbctl" | "podman" | "lazydocker" | "kubectl" | "k9s"
-        | "helm" | "terraform" => Some(AppKind::Docker),
+        "docker" | "docker-compose" | "orbctl" | "podman" | "lazydocker" => Some(AppKind::Docker),
+        "kubectl" | "k9s" | "helm" | "kubectx" | "kubens" | "minikube" | "kind" | "k3s" => {
+            Some(AppKind::Kubernetes)
+        }
+        "terraform" => Some(AppKind::Terraform),
+        "tofu" | "opentofu" => Some(AppKind::OpenTofu),
+        "wrangler" | "cloudflared" => Some(AppKind::Cloudflare),
+        "aws" | "eksctl" | "cdk" => Some(AppKind::Aws),
+        "gcloud" | "gsutil" => Some(AppKind::Gcp),
+        "az" | "azd" => Some(AppKind::Azure),
+        "vercel" => Some(AppKind::Vercel),
+        "supabase" => Some(AppKind::Supabase),
+        "flyctl" | "fly" => Some(AppKind::Fly),
+        "railway" => Some(AppKind::Railway),
         "psql" | "sqlite3" | "mysql" | "mongosh" | "redis-cli" | "pgcli" => Some(AppKind::Database),
         "ssh" | "mosh" | "scp" | "rsync" | "tailscale" => Some(AppKind::Ssh),
         "make" | "cmake" | "just" | "bazel" | "nix" | "brew" => Some(AppKind::Build),
+        "swift" | "swiftc" => Some(AppKind::Swift),
+        "xcode" | "xcodebuild" | "xcrun" | "xcodegen" | "tuist" => Some(AppKind::Xcode),
+        "zig" | "zls" => Some(AppKind::Zig),
+        "ruby" | "irb" | "bundle" | "bundler" | "rake" | "gem" | "rspec" | "rubocop" => {
+            Some(AppKind::Ruby)
+        }
+        "rails" => Some(AppKind::Rails),
+        "elixir" | "iex" | "mix" => Some(AppKind::Elixir),
+        "java" | "javac" | "jshell" | "kotlin" | "kotlinc" => Some(AppKind::Java),
+        "gradle" | "gradlew" => Some(AppKind::Gradle),
+        "mvn" | "mvnw" | "maven" => Some(AppKind::Maven),
         _ if python_token(token) => Some(AppKind::Python),
         _ => None,
     }
@@ -138,7 +219,11 @@ fn agent_kind(token: &str) -> Option<AppKind> {
             | AppKind::Antigravity
             | AppKind::Goose
             | AppKind::Kimi
-            | AppKind::Kiro),
+            | AppKind::Kiro
+            | AppKind::Droid
+            | AppKind::Mistral
+            | AppKind::OpenHands
+            | AppKind::Qwen),
         ) => Some(kind),
         _ => None,
     }
@@ -181,44 +266,67 @@ pub(crate) fn detect_app(osc_app: Option<&str>, fg_cmd: Option<&str>, title: &st
     detect_in_text(title).unwrap_or(AppKind::Shell)
 }
 
-static CLAUDE_ICON: Icon = Icon::svg("claude", include_str!("../../assets/icons/claude-code.svg"));
-static CODEX_ICON: Icon = Icon::svg("codex", include_str!("../../assets/icons/codex-icon.svg"));
-static OPENCODE_ICON: Icon = Icon::svg(
-    "opencode",
-    include_str!("../../assets/icons/opencode-icon.svg"),
-);
-static DEVIN_ICON: Icon = Icon::svg("devin", include_str!("../../assets/icons/devin-icon.svg"));
-static PI_ICON: Icon = Icon::svg("pi", include_str!("../../assets/icons/pi-dev.svg"));
-static GEMINI_ICON: Icon = Icon::svg("gemini", include_str!("../../assets/icons/gemini.svg"));
-static AMP_ICON: Icon = Icon::svg("amp", include_str!("../../assets/icons/amp.svg"));
-static AIDER_ICON: Icon = Icon::svg("aider", include_str!("../../assets/icons/aider.svg"));
-static CURSOR_ICON: Icon = Icon::svg("cursor", include_str!("../../assets/icons/cursor.svg"));
-static COPILOT_ICON: Icon = Icon::svg("copilot", include_str!("../../assets/icons/copilot.svg"));
-static OLLAMA_ICON: Icon = Icon::svg("ollama", include_str!("../../assets/icons/ollama.svg"));
-static CLINE_ICON: Icon = Icon::svg("cline", include_str!("../../assets/icons/cline.svg"));
-static ANTIGRAVITY_ICON: Icon = Icon::svg(
-    "antigravity",
-    include_str!("../../assets/icons/google-antigravity-icon.svg"),
-);
-static GOOSE_ICON: Icon = Icon::svg("goose", include_str!("../../assets/icons/goose-icon.svg"));
-static KIMI_ICON: Icon = Icon::svg("kimi", include_str!("../../assets/icons/kimi-icon.svg"));
-static KIRO_ICON: Icon = Icon::svg("kiro", include_str!("../../assets/icons/kiro-icon.svg"));
-static NEOVIM_ICON: Icon = Icon::svg("neovim", include_str!("../../assets/icons/neovim.svg"));
-static GIT_ICON: Icon = Icon::svg("git", include_str!("../../assets/icons/git.svg"));
-static TMUX_ICON: Icon = Icon::svg("tmux", include_str!("../../assets/icons/tmux.svg"));
-static MONITOR_ICON: Icon = Icon::svg("monitor", include_str!("../../assets/icons/monitor.svg"));
-static CARGO_ICON: Icon = Icon::svg("cargo", include_str!("../../assets/icons/rust.svg"));
-static NODE_ICON: Icon = Icon::svg("node", include_str!("../../assets/icons/nodejs.svg"));
-static PYTHON_ICON: Icon = Icon::svg("python", include_str!("../../assets/icons/python.svg"));
-static GO_ICON: Icon = Icon::svg("go", include_str!("../../assets/icons/golang.svg"));
-static DOCKER_ICON: Icon = Icon::svg("docker", include_str!("../../assets/icons/docker.svg"));
-static DATABASE_ICON: Icon = Icon::svg(
-    "database",
-    include_str!("../../assets/icons/postgresql.svg"),
-);
-static SSH_ICON: Icon = Icon::svg("ssh", include_str!("../../assets/icons/ssh.svg"));
-static BUILD_ICON: Icon = Icon::svg("build", include_str!("../../assets/icons/build.svg"));
-static SHELL_ICON: Icon = Icon::svg("shell", include_str!("../../assets/icons/terminal.svg"));
+macro_rules! app_svg {
+    ($name:literal, $file:literal) => {
+        Icon::svg($name, include_str!(concat!("../../assets/icons/", $file)))
+    };
+}
+
+static CLAUDE_ICON: Icon = app_svg!("claude", "claude.svg");
+static CODEX_ICON: Icon = app_svg!("codex", "codex.svg");
+static OPENCODE_ICON: Icon = app_svg!("opencode", "opencode.svg");
+static DEVIN_ICON: Icon = app_svg!("devin", "devin.svg");
+static PI_ICON: Icon = app_svg!("pi", "pi.svg");
+static GEMINI_ICON: Icon = app_svg!("gemini", "gemini.svg");
+static AMP_ICON: Icon = app_svg!("amp", "amp.svg");
+static AIDER_ICON: Icon = app_svg!("aider", "aider.svg");
+static CURSOR_ICON: Icon = app_svg!("cursor", "cursor.svg");
+static COPILOT_ICON: Icon = app_svg!("copilot", "copilot.svg");
+static OLLAMA_ICON: Icon = app_svg!("ollama", "ollama.svg");
+static CLINE_ICON: Icon = app_svg!("cline", "cline.svg");
+static ANTIGRAVITY_ICON: Icon = app_svg!("antigravity", "antigravity.svg");
+static GOOSE_ICON: Icon = app_svg!("goose", "goose.svg");
+static KIMI_ICON: Icon = app_svg!("kimi", "kimi.svg");
+static KIRO_ICON: Icon = app_svg!("kiro", "kiro.svg");
+static DROID_ICON: Icon = app_svg!("droid", "droid.svg");
+static MISTRAL_ICON: Icon = app_svg!("mistral", "mistral.svg");
+static OPENHANDS_ICON: Icon = app_svg!("openhands", "openhands.svg");
+static QWEN_ICON: Icon = app_svg!("qwen", "qwen.svg");
+static NEOVIM_ICON: Icon = app_svg!("neovim", "neovim.svg");
+static GIT_ICON: Icon = app_svg!("git", "git.svg");
+static TMUX_ICON: Icon = app_svg!("tmux", "tmux.svg");
+static MONITOR_ICON: Icon = app_svg!("monitor", "monitor.svg");
+static CARGO_ICON: Icon = app_svg!("cargo", "rust.svg");
+static NODE_ICON: Icon = app_svg!("node", "nodejs.svg");
+static PYTHON_ICON: Icon = app_svg!("python", "python.svg");
+static GO_ICON: Icon = app_svg!("go", "golang.svg");
+static DOCKER_ICON: Icon = app_svg!("docker", "docker.svg");
+static KUBERNETES_ICON: Icon = app_svg!("kubernetes", "kubernetes.svg");
+static TERRAFORM_ICON: Icon = app_svg!("terraform", "terraform.svg");
+static OPENTOFU_ICON: Icon = app_svg!("opentofu", "opentofu.svg");
+static CLOUDFLARE_ICON: Icon = app_svg!("cloudflare", "cloudflare.svg");
+static AWS_ICON: Icon = app_svg!("aws", "aws.svg");
+static GCP_ICON: Icon = app_svg!("gcp", "gcp.svg");
+static AZURE_ICON: Icon = app_svg!("azure", "azure.svg");
+static VERCEL_ICON: Icon = app_svg!("vercel", "vercel.svg");
+static SUPABASE_ICON: Icon = app_svg!("supabase", "supabase.svg");
+static FLY_ICON: Icon = app_svg!("fly", "fly.svg");
+static RAILWAY_ICON: Icon = app_svg!("railway", "railway.svg");
+static DATABASE_ICON: Icon = app_svg!("database", "postgresql.svg");
+static SSH_ICON: Icon = app_svg!("ssh", "ssh.svg");
+static BUILD_ICON: Icon = app_svg!("build", "build.svg");
+static BUN_ICON: Icon = app_svg!("bun", "bun.svg");
+static DENO_ICON: Icon = app_svg!("deno", "deno.svg");
+static SWIFT_ICON: Icon = app_svg!("swift", "swift.svg");
+static XCODE_ICON: Icon = app_svg!("xcode", "xcode.svg");
+static ZIG_ICON: Icon = app_svg!("zig", "zig.svg");
+static RUBY_ICON: Icon = app_svg!("ruby", "ruby.svg");
+static RAILS_ICON: Icon = app_svg!("rails", "rails.svg");
+static ELIXIR_ICON: Icon = app_svg!("elixir", "elixir.svg");
+static JAVA_ICON: Icon = app_svg!("java", "java.svg");
+static GRADLE_ICON: Icon = app_svg!("gradle", "gradle.svg");
+static MAVEN_ICON: Icon = app_svg!("maven", "maven.svg");
+static SHELL_ICON: Icon = app_svg!("shell", "terminal.svg");
 
 #[cfg(test)]
 const ALL_APP_KINDS: &[AppKind] = &[
@@ -238,6 +346,10 @@ const ALL_APP_KINDS: &[AppKind] = &[
     AppKind::Goose,
     AppKind::Kimi,
     AppKind::Kiro,
+    AppKind::Droid,
+    AppKind::Mistral,
+    AppKind::OpenHands,
+    AppKind::Qwen,
     AppKind::Neovim,
     AppKind::Git,
     AppKind::Tmux,
@@ -247,9 +359,31 @@ const ALL_APP_KINDS: &[AppKind] = &[
     AppKind::Python,
     AppKind::Go,
     AppKind::Docker,
+    AppKind::Kubernetes,
+    AppKind::Terraform,
+    AppKind::OpenTofu,
+    AppKind::Cloudflare,
+    AppKind::Aws,
+    AppKind::Gcp,
+    AppKind::Azure,
+    AppKind::Vercel,
+    AppKind::Supabase,
+    AppKind::Fly,
+    AppKind::Railway,
     AppKind::Database,
     AppKind::Ssh,
     AppKind::Build,
+    AppKind::Bun,
+    AppKind::Deno,
+    AppKind::Swift,
+    AppKind::Xcode,
+    AppKind::Zig,
+    AppKind::Ruby,
+    AppKind::Rails,
+    AppKind::Elixir,
+    AppKind::Java,
+    AppKind::Gradle,
+    AppKind::Maven,
     AppKind::Shell,
 ];
 
@@ -271,6 +405,10 @@ fn icon_for(kind: AppKind) -> &'static Icon {
         AppKind::Goose => &GOOSE_ICON,
         AppKind::Kimi => &KIMI_ICON,
         AppKind::Kiro => &KIRO_ICON,
+        AppKind::Droid => &DROID_ICON,
+        AppKind::Mistral => &MISTRAL_ICON,
+        AppKind::OpenHands => &OPENHANDS_ICON,
+        AppKind::Qwen => &QWEN_ICON,
         AppKind::Neovim => &NEOVIM_ICON,
         AppKind::Git => &GIT_ICON,
         AppKind::Tmux => &TMUX_ICON,
@@ -280,32 +418,60 @@ fn icon_for(kind: AppKind) -> &'static Icon {
         AppKind::Python => &PYTHON_ICON,
         AppKind::Go => &GO_ICON,
         AppKind::Docker => &DOCKER_ICON,
+        AppKind::Kubernetes => &KUBERNETES_ICON,
+        AppKind::Terraform => &TERRAFORM_ICON,
+        AppKind::OpenTofu => &OPENTOFU_ICON,
+        AppKind::Cloudflare => &CLOUDFLARE_ICON,
+        AppKind::Aws => &AWS_ICON,
+        AppKind::Gcp => &GCP_ICON,
+        AppKind::Azure => &AZURE_ICON,
+        AppKind::Vercel => &VERCEL_ICON,
+        AppKind::Supabase => &SUPABASE_ICON,
+        AppKind::Fly => &FLY_ICON,
+        AppKind::Railway => &RAILWAY_ICON,
         AppKind::Database => &DATABASE_ICON,
         AppKind::Ssh => &SSH_ICON,
         AppKind::Build => &BUILD_ICON,
+        AppKind::Bun => &BUN_ICON,
+        AppKind::Deno => &DENO_ICON,
+        AppKind::Swift => &SWIFT_ICON,
+        AppKind::Xcode => &XCODE_ICON,
+        AppKind::Zig => &ZIG_ICON,
+        AppKind::Ruby => &RUBY_ICON,
+        AppKind::Rails => &RAILS_ICON,
+        AppKind::Elixir => &ELIXIR_ICON,
+        AppKind::Java => &JAVA_ICON,
+        AppKind::Gradle => &GRADLE_ICON,
+        AppKind::Maven => &MAVEN_ICON,
         AppKind::Shell => &SHELL_ICON,
     }
 }
 
 fn badge_colors(kind: AppKind, dark: bool) -> (Color, Color) {
     let white = Color::WHITE;
+    let ink = color([20, 20, 22]);
+    let porcelain = color([242, 241, 237]);
     match kind {
         AppKind::ClaudeCode => (color([217, 119, 87]), white),
         AppKind::Codex => (color(if dark { [27, 28, 32] } else { [24, 25, 29] }), white),
         AppKind::OpenCode => (color([30, 30, 34]), white),
-        AppKind::Devin => (color([242, 241, 237]), color([20, 20, 22])),
-        AppKind::Pi => (color([242, 241, 237]), color([20, 20, 22])),
+        AppKind::Devin => (porcelain, ink),
+        AppKind::Pi => (porcelain, ink),
         AppKind::Gemini => (color([88, 101, 242]), white),
         AppKind::Amp => (color([238, 138, 38]), white),
         AppKind::Aider => (color([218, 75, 96]), white),
         AppKind::Cursor => (color([83, 91, 105]), white),
         AppKind::Copilot => (color([36, 41, 47]), white),
-        AppKind::Ollama => (color([242, 242, 245]), color([24, 24, 27])),
+        AppKind::Ollama => (porcelain, ink),
         AppKind::Cline => (color([15, 118, 110]), white),
         AppKind::Antigravity => (color([37, 99, 235]), white),
         AppKind::Goose => (color([51, 65, 85]), white),
         AppKind::Kimi => (color([17, 24, 39]), white),
         AppKind::Kiro => (color([124, 58, 237]), white),
+        AppKind::Droid => (color([225, 88, 41]), white),
+        AppKind::Mistral => (color([238, 103, 45]), white),
+        AppKind::OpenHands => (color([79, 70, 229]), white),
+        AppKind::Qwen => (color([101, 85, 238]), white),
         AppKind::Neovim => (color([45, 157, 91]), white),
         AppKind::Git => (color([232, 78, 49]), white),
         AppKind::Tmux => (color([43, 158, 75]), white),
@@ -315,9 +481,31 @@ fn badge_colors(kind: AppKind, dark: bool) -> (Color, Color) {
         AppKind::Python => (color([52, 112, 162]), white),
         AppKind::Go => (color([0, 153, 189]), white),
         AppKind::Docker => (color([29, 143, 225]), white),
+        AppKind::Kubernetes => (color([50, 108, 229]), white),
+        AppKind::Terraform => (color([123, 66, 188]), white),
+        AppKind::OpenTofu => (color([238, 179, 62]), ink),
+        AppKind::Cloudflare => (color([216, 102, 20]), white),
+        AppKind::Aws => (color([242, 153, 0]), ink),
+        AppKind::Gcp => (color([66, 133, 244]), white),
+        AppKind::Azure => (color([0, 120, 212]), white),
+        AppKind::Vercel => (color([17, 17, 17]), white),
+        AppKind::Supabase => (color([16, 145, 98]), white),
+        AppKind::Fly => (color([139, 92, 246]), white),
+        AppKind::Railway => (color([15, 23, 42]), white),
         AppKind::Database => (color([51, 103, 145]), white),
         AppKind::Ssh => (color([14, 116, 144]), white),
         AppKind::Build => (color([184, 115, 51]), white),
+        AppKind::Bun => (color([242, 191, 66]), ink),
+        AppKind::Deno => (color([23, 23, 23]), white),
+        AppKind::Swift => (color([240, 81, 56]), white),
+        AppKind::Xcode => (color([20, 126, 255]), white),
+        AppKind::Zig => (color([247, 164, 29]), ink),
+        AppKind::Ruby => (color([204, 52, 45]), white),
+        AppKind::Rails => (color([183, 24, 31]), white),
+        AppKind::Elixir => (color([110, 90, 158]), white),
+        AppKind::Java => (color([218, 104, 22]), white),
+        AppKind::Gradle => (color([2, 72, 86]), white),
+        AppKind::Maven => (color([199, 26, 54]), white),
         AppKind::Shell => (
             if dark {
                 Color::WHITE.alpha(0.10)
@@ -422,7 +610,16 @@ pub(crate) fn custom_app_icon(reg: &AppIconReg, size: f32, dark: bool) -> El {
 pub(crate) fn app_icon(kind: AppKind, size: f32, dark: bool) -> El {
     let (background, glyph) = badge_colors(kind, dark);
     let shell = kind == AppKind::Shell;
-    let light_surface = matches!(kind, AppKind::Pi | AppKind::Devin | AppKind::Ollama);
+    let light_surface = matches!(
+        kind,
+        AppKind::Pi
+            | AppKind::Devin
+            | AppKind::Ollama
+            | AppKind::OpenTofu
+            | AppKind::Aws
+            | AppKind::Bun
+            | AppKind::Zig
+    );
     let border_top = if (shell && !dark) || light_surface {
         Color::WHITE.alpha(0.35)
     } else {
@@ -481,33 +678,46 @@ mod tests {
 
     #[test]
     fn detects_coding_agents_and_scoped_package_wrappers() {
-        assert_eq!(detect("node /opt/claude-code/cli.js"), AppKind::ClaudeCode);
-        assert_eq!(detect("node /Users/me/.codex/bin/cli.js"), AppKind::Codex);
-        assert_eq!(detect("node /opt/pi-coding-agent/dist/cli.js"), AppKind::Pi);
-        assert_eq!(detect("npx @anthropic-ai/claude-code"), AppKind::ClaudeCode);
-        assert_eq!(detect("npx @openai/codex"), AppKind::Codex);
-        assert_eq!(detect("npx @google/gemini-cli"), AppKind::Gemini);
-        assert_eq!(detect("opencode"), AppKind::OpenCode);
-        assert_eq!(detect("open-code"), AppKind::OpenCode);
-        assert_eq!(detect("devin"), AppKind::Devin);
-        assert_eq!(detect("pi-tui"), AppKind::Pi);
-        assert_eq!(detect("amp"), AppKind::Amp);
-        assert_eq!(detect("aider"), AppKind::Aider);
-        assert_eq!(detect("cursor-agent"), AppKind::Cursor);
-        assert_eq!(detect("copilot"), AppKind::Copilot);
-        assert_eq!(detect("ollama serve"), AppKind::Ollama);
-        assert_eq!(detect("cline"), AppKind::Cline);
-        assert_eq!(detect("antigravity"), AppKind::Antigravity);
-        assert_eq!(detect("google-antigravity"), AppKind::Antigravity);
-        assert_eq!(detect("goose"), AppKind::Goose);
-        assert_eq!(detect("kimi"), AppKind::Kimi);
-        assert_eq!(detect("kimi-cli"), AppKind::Kimi);
-        assert_eq!(detect("kiro"), AppKind::Kiro);
-        assert_eq!(detect("kiro-cli"), AppKind::Kiro);
+        for (command, kind) in [
+            ("node /opt/claude-code/cli.js", AppKind::ClaudeCode),
+            ("node /Users/me/.codex/bin/cli.js", AppKind::Codex),
+            ("node /opt/pi-coding-agent/dist/cli.js", AppKind::Pi),
+            ("npx @anthropic-ai/claude-code", AppKind::ClaudeCode),
+            ("npx @openai/codex", AppKind::Codex),
+            ("npx @google/gemini-cli", AppKind::Gemini),
+            ("opencode", AppKind::OpenCode),
+            ("open-code", AppKind::OpenCode),
+            ("devin", AppKind::Devin),
+            ("pi-tui", AppKind::Pi),
+            ("amp", AppKind::Amp),
+            ("aider", AppKind::Aider),
+            ("cursor-agent", AppKind::Cursor),
+            ("copilot", AppKind::Copilot),
+            ("ollama serve", AppKind::Ollama),
+            ("cline", AppKind::Cline),
+            ("antigravity", AppKind::Antigravity),
+            ("google-antigravity", AppKind::Antigravity),
+            ("goose", AppKind::Goose),
+            ("kimi", AppKind::Kimi),
+            ("kimi-cli", AppKind::Kimi),
+            ("kiro", AppKind::Kiro),
+            ("kiro-cli", AppKind::Kiro),
+            ("droid", AppKind::Droid),
+            ("factory", AppKind::Droid),
+            ("factory-droid", AppKind::Droid),
+            ("mistral", AppKind::Mistral),
+            ("vibe", AppKind::Mistral),
+            ("mistral-vibe", AppKind::Mistral),
+            ("openhands", AppKind::OpenHands),
+            ("qwen", AppKind::Qwen),
+            ("qwen-code", AppKind::Qwen),
+        ] {
+            assert_eq!(detect(command), kind, "{command}");
+        }
     }
 
     #[test]
-    fn detects_editors_tuis_toolchains_and_infra() {
+    fn detects_editors_tuis_toolchains_clouds_and_languages() {
         for (command, kind) in [
             ("/opt/homebrew/bin/nvim src/main.rs", AppKind::Neovim),
             ("vim src/main.rs", AppKind::Neovim),
@@ -522,7 +732,10 @@ mod tests {
             ("cargo test --locked", AppKind::Cargo),
             ("rustc main.rs", AppKind::Cargo),
             ("node server.js", AppKind::Node),
-            ("deno run server.ts", AppKind::Node),
+            ("npm test", AppKind::Node),
+            ("bun run dev", AppKind::Bun),
+            ("bunx vite", AppKind::Bun),
+            ("deno run server.ts", AppKind::Deno),
             ("vite", AppKind::Node),
             ("python3 -m http.server", AppKind::Python),
             ("uv run pytest", AppKind::Python),
@@ -530,8 +743,49 @@ mod tests {
             ("go test ./...", AppKind::Go),
             ("dlv debug", AppKind::Go),
             ("docker compose up", AppKind::Docker),
-            ("kubectl get pods", AppKind::Docker),
-            ("terraform plan", AppKind::Docker),
+            ("lazydocker", AppKind::Docker),
+            ("kubectl get pods", AppKind::Kubernetes),
+            ("k9s", AppKind::Kubernetes),
+            ("helm upgrade", AppKind::Kubernetes),
+            ("minikube status", AppKind::Kubernetes),
+            ("terraform plan", AppKind::Terraform),
+            ("tofu apply", AppKind::OpenTofu),
+            ("opentofu plan", AppKind::OpenTofu),
+            ("wrangler deploy", AppKind::Cloudflare),
+            ("cloudflared tunnel", AppKind::Cloudflare),
+            ("aws eks update-kubeconfig", AppKind::Aws),
+            ("eksctl create cluster", AppKind::Aws),
+            ("cdk deploy", AppKind::Aws),
+            ("gcloud deploy", AppKind::Gcp),
+            ("gsutil ls", AppKind::Gcp),
+            ("az login", AppKind::Azure),
+            ("azd up", AppKind::Azure),
+            ("vercel deploy", AppKind::Vercel),
+            ("supabase start", AppKind::Supabase),
+            ("flyctl deploy", AppKind::Fly),
+            ("fly deploy", AppKind::Fly),
+            ("railway up", AppKind::Railway),
+            ("swift build", AppKind::Swift),
+            ("swiftc main.swift", AppKind::Swift),
+            ("xcodebuild test", AppKind::Xcode),
+            ("xcrun simctl list", AppKind::Xcode),
+            ("tuist generate", AppKind::Xcode),
+            ("zig build", AppKind::Zig),
+            ("zls", AppKind::Zig),
+            ("ruby script.rb", AppKind::Ruby),
+            ("bundle install", AppKind::Ruby),
+            ("rspec spec", AppKind::Ruby),
+            ("rails server", AppKind::Rails),
+            ("elixir app.exs", AppKind::Elixir),
+            ("iex -S mix", AppKind::Elixir),
+            ("mix test", AppKind::Elixir),
+            ("java Main", AppKind::Java),
+            ("javac Main.java", AppKind::Java),
+            ("kotlinc app.kt", AppKind::Java),
+            ("gradle test", AppKind::Gradle),
+            ("./gradlew test", AppKind::Gradle),
+            ("mvn test", AppKind::Maven),
+            ("./mvnw verify", AppKind::Maven),
             ("psql postgres", AppKind::Database),
             ("redis-cli", AppKind::Database),
             ("ssh example.com", AppKind::Ssh),
@@ -545,8 +799,8 @@ mod tests {
     }
 
     #[test]
-    fn every_app_kind_has_a_valid_svg_icon() {
-        assert_eq!(ALL_APP_KINDS.len(), 29);
+    fn every_app_kind_has_a_valid_clean_monochrome_svg_icon() {
+        assert_eq!(ALL_APP_KINDS.len(), 55);
         for kind in ALL_APP_KINDS {
             let icon = icon_for(*kind);
             assert!(
@@ -566,13 +820,29 @@ mod tests {
                 "{} rasterizes to an empty icon",
                 icon.name
             );
-            for forbidden in ["<?xml", "<!--", "<mask", "<linearGradient", "style="] {
+            for forbidden in [
+                "<?xml",
+                "<!--",
+                "<defs",
+                "<mask",
+                "<clipPath",
+                "<linearGradient",
+                "<radialGradient",
+                "<title",
+                "style=",
+                "#",
+            ] {
                 assert!(
                     !icon.body.contains(forbidden),
                     "{} contains unsanitized SVG fragment {forbidden}",
                     icon.name
                 );
             }
+            assert!(
+                icon.body.contains("currentColor"),
+                "{} is not monochrome currentColor",
+                icon.name
+            );
         }
     }
 
@@ -583,5 +853,8 @@ mod tests {
         assert_eq!(detect_app(None, None, "~/code/api"), AppKind::Shell);
         assert_eq!(detect_app(None, None, "rapid"), AppKind::Shell);
         assert_eq!(detect_app(None, None, "digit"), AppKind::Shell);
+        assert_eq!(detect_app(None, None, "butterfly"), AppKind::Shell);
+        assert_eq!(detect_app(None, None, "mango"), AppKind::Shell);
+        assert_eq!(detect_app(None, None, "airflow"), AppKind::Shell);
     }
 }
