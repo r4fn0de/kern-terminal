@@ -227,6 +227,52 @@ pub(crate) fn terminal_colors(k: &Kit, dark: bool) -> Colors {
     }
 }
 
+/// A palette registered by a plugin through `kern.themes.register`, overlaying the
+/// terminal's native colors when active. `ansi` is the sixteen-color palette.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CustomTheme {
+    pub name: String,
+    pub dark: bool,
+    pub fg: [u8; 3],
+    pub bg: [u8; 3],
+    pub cursor: [u8; 3],
+    pub selection: [u8; 3],
+    pub ansi: [[u8; 3]; 16],
+}
+
+/// `terminal_colors` with a plugin theme overlaid when one is active and matches the
+/// appearance; anything the custom theme does not say falls back to the native palette.
+pub(crate) fn terminal_colors_with_custom(
+    k: &Kit,
+    dark: bool,
+    custom: Option<&CustomTheme>,
+) -> Colors {
+    let mut colors = terminal_colors(k, dark);
+    if let Some(custom) = custom
+        && custom.dark == dark
+    {
+        colors.fg = color(custom.fg);
+        colors.bg = color(custom.bg);
+        colors.sel = color(custom.selection);
+    }
+    colors
+}
+
+/// `terminal_theme_bytes` with a plugin theme overlaid: default colors, cursor, and the
+/// sixteen ansi entries the ghostty terminals are configured with.
+pub(crate) fn terminal_theme_bytes_with_custom(
+    dark: bool,
+    custom: Option<&CustomTheme>,
+) -> ([u8; 3], [u8; 3], [u8; 3], [[u8; 3]; 16]) {
+    let (fg, bg, cursor, ansi) = terminal_theme_bytes(dark);
+    if let Some(custom) = custom
+        && custom.dark == dark
+    {
+        return (custom.fg, custom.bg, custom.cursor, custom.ansi);
+    }
+    (fg, bg, cursor, ansi)
+}
+
 /// Resolves a cell's terminal style, then applies the view's selection, search and cursor.
 pub(crate) fn cell_colors(
     st: RowStyle,
@@ -279,6 +325,36 @@ pub(crate) fn colors_bits(c: Colors) -> [[u32; 4]; 5] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sample_theme() -> CustomTheme {
+        CustomTheme {
+            name: String::from("test"),
+            dark: true,
+            fg: [1, 2, 3],
+            bg: [4, 5, 6],
+            cursor: [7, 8, 9],
+            selection: [10, 11, 12],
+            ansi: [[9, 9, 9]; 16],
+        }
+    }
+
+    #[test]
+    fn custom_theme_bytes_overlay_when_dark_matches() {
+        let custom = sample_theme();
+        let (fg, bg, cursor, ansi) = terminal_theme_bytes_with_custom(true, Some(&custom));
+        assert_eq!(fg, [1, 2, 3]);
+        assert_eq!(bg, [4, 5, 6]);
+        assert_eq!(cursor, [7, 8, 9]);
+        assert_eq!(ansi, [[9, 9, 9]; 16]);
+    }
+
+    #[test]
+    fn custom_theme_bytes_fall_back_on_mode_mismatch() {
+        let custom = sample_theme();
+        let (fg, bg, _, ansi) = terminal_theme_bytes_with_custom(false, Some(&custom));
+        let (nfg, nbg, _, nansi) = terminal_theme_bytes(false);
+        assert_eq!((fg, bg, ansi), (nfg, nbg, nansi));
+    }
     use crate::session::Session;
 
     fn contrast_ratio(a: Color, b: Color) -> f32 {

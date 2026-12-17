@@ -3,7 +3,7 @@ use rune::{Color, El, PointerButton, Shape, Span, Tx, canvas, col, el, rich, tex
 use rune_kit::Kit;
 
 use crate::screen::{Caret, Line, RowStyle};
-use crate::state::{BAR_W, CELL_H, PROBE, Selection, State};
+use crate::state::{BAR_W, CELL_H, PROBE, Pane, Selection, State};
 use crate::theme::{Colors, cell_colors, color, colors_bits};
 
 pub(crate) fn selection_cols(
@@ -27,6 +27,51 @@ pub(crate) fn style_at(line: &Line, col: usize) -> RowStyle {
         .find(|run| start < run.end)
         .map(|run| run.style)
         .unwrap_or_default()
+}
+
+fn explicit_surface_bg(line: &Line, col: u16) -> Option<[u8; 3]> {
+    if col as usize >= line.offsets.len().saturating_sub(1) {
+        return None;
+    }
+    let style = style_at(line, col as usize);
+    if style.inverse { style.fg } else { style.bg }
+}
+
+/// The TUI's own surface color when it repaints its whole alternate screen, so the chrome
+/// padding can continue that color instead of framing the application in the terminal default.
+pub(crate) fn tui_surface_bg(pane: &Pane, default_bg: [u8; 3]) -> Option<[u8; 3]> {
+    if pane.screen.default_bg != default_bg {
+        return Some(pane.screen.default_bg);
+    }
+    if !pane.session.alt_screen() {
+        return None;
+    }
+    let rows = pane.screen.lines.len() as u16;
+    let cols = pane
+        .screen
+        .lines
+        .first()
+        .map(|line| line.offsets.len().saturating_sub(1) as u16)
+        .unwrap_or(0);
+    if rows == 0 || cols == 0 {
+        return None;
+    }
+    let corners = [(0, 0), (cols - 1, 0), (0, rows - 1), (cols - 1, rows - 1)];
+    let mut sampled = Vec::with_capacity(4);
+    for (x, y) in corners {
+        if let Some(bg) = pane
+            .screen
+            .lines
+            .get(y as usize)
+            .and_then(|line| explicit_surface_bg(line, x))
+        {
+            sampled.push(bg);
+        }
+    }
+    sampled
+        .iter()
+        .copied()
+        .find(|candidate| sampled.iter().filter(|bg| *bg == candidate).count() >= 3)
 }
 
 pub(crate) fn visual_col(line: &Line, col: usize) -> u16 {

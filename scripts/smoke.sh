@@ -8,6 +8,8 @@ cargo build --features tooling
 bin=./target/debug/kern-terminal
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
+export XDG_CONFIG_HOME="$tmp/xdg-config"
+mkdir -p "$XDG_CONFIG_HOME"
 
 # rows <tree.json>: "pane row text" for every terminal row in the tree.
 rows() {

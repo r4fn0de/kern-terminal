@@ -19,16 +19,18 @@ pub enum SettingsSection {
     Terminal,
     Notifications,
     Shortcuts,
+    Plugins,
 }
 
 impl SettingsSection {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::General,
         Self::Appearance,
         Self::Typography,
         Self::Terminal,
         Self::Shortcuts,
         Self::Notifications,
+        Self::Plugins,
     ];
 
     fn title(self) -> &'static str {
@@ -39,6 +41,7 @@ impl SettingsSection {
             Self::Terminal => "Terminal",
             Self::Notifications => "Notifications",
             Self::Shortcuts => "Shortcuts",
+            Self::Plugins => "Plugins",
         }
     }
 
@@ -50,6 +53,7 @@ impl SettingsSection {
             Self::Terminal => "terminal",
             Self::Notifications => "notifications",
             Self::Shortcuts => "shortcuts",
+            Self::Plugins => "plugins",
         }
     }
 
@@ -61,6 +65,7 @@ impl SettingsSection {
             Self::Terminal => ">_",
             Self::Notifications => "●",
             Self::Shortcuts => "⌘",
+            Self::Plugins => "⊕",
         }
     }
 }
@@ -237,6 +242,7 @@ fn badge(section: SettingsSection, k: &Kit) -> El {
         SettingsSection::Typography => (k.c.bg_accent, k.c.submit_fg),
         SettingsSection::Terminal => (k.c.success.bg, k.c.success.fg),
         SettingsSection::Notifications => (k.c.warning.bg, k.c.warning.fg),
+        SettingsSection::Plugins => (k.c.danger.bg, k.c.danger.fg),
     };
     let size = if matches!(
         section,
@@ -842,6 +848,545 @@ fn shortcuts_content(k: &Kit) -> Vec<El> {
     ]
 }
 
+// ---------------------------------------------------------------------------
+// Plugins
+
+fn plugin_pill(label: &str, fill: rune::Color, ink: rune::Color, key: String) -> El {
+    row()
+        .key(key)
+        .h(17.0)
+        .px(6.0)
+        .center()
+        .radius(8.5)
+        .fill(fill)
+        .child(
+            text(label.to_string())
+                .font(TextStyle::new(10.0, 580.0))
+                .color(ink),
+        )
+        .a11y_hidden()
+}
+
+fn plugin_status_pill(status: &crate::plugins::PluginStatus, k: &Kit, key: String) -> El {
+    use crate::plugins::PluginStatus;
+    let (fill, ink) = match status {
+        PluginStatus::Active => (k.c.success.bg, k.c.success.fg),
+        PluginStatus::Disabled => (k.c.layer_03, k.c.text_muted),
+        PluginStatus::PendingApproval => (k.c.warning.bg, k.c.warning.fg),
+        PluginStatus::Error(_) | PluginStatus::Faulted(_) => (k.c.danger.bg, k.c.danger.fg),
+    };
+    plugin_pill(&status.label(), fill, ink, key)
+}
+
+fn plugin_row_label(title: &str, detail: &str, k: &Kit) -> El {
+    col()
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .gap(1.0)
+        .child(
+            text(title.to_string())
+                .font(TextStyle::new(12.5, 500.0))
+                .color(k.c.text_base),
+        )
+        .child(
+            text(detail.to_string())
+                .font(TextStyle::new(11.0, 400.0))
+                .color(k.c.text_muted),
+        )
+}
+
+fn plugin_permission_row(
+    plugin: &str,
+    perm: crate::plugins::Permission,
+    granted: bool,
+    k: &Kit,
+) -> El {
+    let plugin = plugin.to_string();
+    let sensitive = perm.is_sensitive();
+    row()
+        .key(format!("plugin-perm-{plugin}-{perm}"))
+        .w_full()
+        .min_h(30.0)
+        .px(14.0)
+        .center_y()
+        .gap(10.0)
+        .child(plugin_row_label(
+            &perm.to_string(),
+            if sensitive { "Sensitive" } else { "Safe" },
+            k,
+        ))
+        .child(
+            Switch::new(granted)
+                .label(format!("{perm} permission"))
+                .hide_label()
+                .on_toggle(move |s: &mut State| {
+                    if granted {
+                        s.plugins.deny_permission(&plugin, perm);
+                    } else {
+                        s.plugins.approve_permission(&plugin, perm);
+                    }
+                })
+                .build(k),
+        )
+}
+
+fn plugin_card(info: &crate::plugins::PluginInfo, s: &State, k: &Kit) -> El {
+    let id = info.id.clone();
+    let key = format!("plugin-{}", info.id);
+    let enabled = !matches!(info.status, crate::plugins::PluginStatus::Disabled);
+    let mut rows: Vec<El> = Vec::new();
+
+    // Header row: name/version/description, source + status pills, enable switch.
+    let mut header = row()
+        .key(format!("{key}-header"))
+        .w_full()
+        .min_h(56.0)
+        .px(14.0)
+        .py(10.0)
+        .gap(10.0)
+        .center_y()
+        .child(
+            col()
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .gap(2.0)
+                .child(
+                    row()
+                        .gap(6.0)
+                        .center_y()
+                        .child(
+                            text(info.name.clone())
+                                .font(TextStyle::new(13.0, 600.0))
+                                .color(k.c.text_base),
+                        )
+                        .child(
+                            text(if info.version.is_empty() {
+                                String::new()
+                            } else {
+                                format!("v{}", info.version)
+                            })
+                            .font(TextStyle::new(11.0, 450.0))
+                            .color(k.c.text_muted),
+                        )
+                        .child(plugin_pill(
+                            if info.is_git { "Git" } else { "Local" },
+                            if info.is_git {
+                                k.c.info.bg
+                            } else {
+                                k.c.layer_03
+                            },
+                            if info.is_git {
+                                k.c.info.fg
+                            } else {
+                                k.c.text_muted
+                            },
+                            format!("{key}-source"),
+                        ))
+                        .child(plugin_status_pill(&info.status, k, format!("{key}-status"))),
+                )
+                .child(
+                    text(if info.description.is_empty() {
+                        info.id.clone()
+                    } else {
+                        info.description.clone()
+                    })
+                    .font(TextStyle::new(11.5, 400.0))
+                    .color(k.c.text_muted)
+                    .truncate(),
+                )
+                .child(
+                    text({
+                        let mut bits = Vec::new();
+                        if !info.author.is_empty() {
+                            bits.push(info.author.clone());
+                        }
+                        bits.push(if info.single_file {
+                            String::from("single-file script")
+                        } else {
+                            info.dir.clone()
+                        });
+                        bits.join(" · ")
+                    })
+                    .font(TextStyle::new(10.5, 400.0))
+                    .color(k.c.text_faint)
+                    .truncate(),
+                ),
+        );
+    {
+        let id_switch = id.clone();
+        header = header.child(
+            Switch::new(enabled)
+                .label(format!("Enable {}", info.name))
+                .hide_label()
+                .on_toggle(move |s: &mut State| {
+                    s.plugins.set_enabled(&id_switch, !enabled);
+                })
+                .build(k),
+        );
+    }
+    rows.push(header);
+
+    // Action row: Reload / Update / Remove.
+    {
+        let id_reload = id.clone();
+        let id_update = id.clone();
+        let id_remove = id.clone();
+        let mut actions = row()
+            .key(format!("{key}-actions"))
+            .w_full()
+            .min_h(40.0)
+            .px(14.0)
+            .py(6.0)
+            .gap(8.0)
+            .center_y()
+            .child(
+                Button::new("Reload")
+                    .control_size(ControlSize::Mini)
+                    .on_press(move |s: &mut State| {
+                        s.plugins.reload_plugin(&id_reload);
+                    })
+                    .build(k),
+            );
+        if info.is_git {
+            actions = actions.child(
+                Button::new("Update")
+                    .control_size(ControlSize::Mini)
+                    .on_press(move |s: &mut State| {
+                        s.plugins.update_git_async(&id_update);
+                        s.plugin_install_status = Some(String::from("Updating…"));
+                    })
+                    .build(k),
+            );
+        }
+        actions = actions.child(
+            Button::new("Remove")
+                .control_size(ControlSize::Mini)
+                .on_press(move |s: &mut State| {
+                    s.plugins.remove(&id_remove);
+                })
+                .build(k),
+        );
+        rows.push(actions);
+    }
+
+    // Permissions rows: everything the plugin asked for or holds, in stable order.
+    let shown: Vec<crate::plugins::Permission> = crate::plugins::Permission::ALL
+        .iter()
+        .copied()
+        .filter(|perm| {
+            info.requested.contains(perm)
+                || info.granted.contains(perm)
+                || info.denied.contains(perm)
+        })
+        .collect();
+    if !shown.is_empty() {
+        for perm in shown {
+            let granted = info.granted.contains(&perm) && !info.denied.contains(&perm);
+            rows.push(plugin_permission_row(&info.id, perm, granted, k));
+        }
+    } else {
+        rows.push(
+            row()
+                .key(format!("{key}-perms-none"))
+                .w_full()
+                .min_h(28.0)
+                .px(14.0)
+                .center_y()
+                .child(
+                    text("No extra permissions requested")
+                        .font(TextStyle::new(11.0, 420.0))
+                        .color(k.c.text_muted),
+                ),
+        );
+    }
+
+    // Logs toggle + entries.
+    {
+        let expanded = s.plugin_expanded_logs.contains(&info.id);
+        let id_logs = id.clone();
+        let log_count = s.plugins.logs(&info.id).len();
+        rows.push(
+            row()
+                .key(format!("{key}-logs-toggle"))
+                .w_full()
+                .min_h(32.0)
+                .px(14.0)
+                .center_y()
+                .gap(8.0)
+                .hover(k.c.hover)
+                .label("Toggle plugin logs")
+                .on_press(move |s: &mut State| {
+                    if expanded {
+                        s.plugin_expanded_logs.remove(&id_logs);
+                    } else {
+                        s.plugin_expanded_logs.insert(id_logs.clone());
+                    }
+                })
+                .child(
+                    text(if expanded { "▾ Logs" } else { "▸ Logs" })
+                        .font(TextStyle::new(11.5, 550.0))
+                        .color(k.c.text_base),
+                )
+                .child(
+                    text(format!("{log_count}"))
+                        .font(TextStyle::new(10.5, 450.0))
+                        .color(k.c.text_muted),
+                ),
+        );
+        if expanded {
+            let entries = s.plugins.logs(&info.id);
+            let mut logs_col = col()
+                .key(format!("{key}-logs"))
+                .w_full()
+                .px(14.0)
+                .pb(8.0)
+                .gap(3.0);
+            if entries.is_empty() {
+                logs_col = logs_col.child(
+                    text("No log entries yet")
+                        .font(TextStyle::new(11.0, 420.0))
+                        .color(k.c.text_muted),
+                );
+            } else {
+                for entry in entries.iter().rev().take(30) {
+                    let (tag, ink) = match entry.level {
+                        crate::plugins::LogLevel::Info => ("info", k.c.text_muted),
+                        crate::plugins::LogLevel::Warn => ("warn", k.c.warning.fg),
+                        crate::plugins::LogLevel::Error => ("error", k.c.danger.fg),
+                    };
+                    let age = crate::ui::sidebar::format_age(entry.at.elapsed());
+                    logs_col = logs_col.child(
+                        text(format!("[{tag}] {age} · {}", entry.message))
+                            .font(TextStyle::new(10.5, 440.0).family(Family::SystemMono))
+                            .color(ink)
+                            .wrap()
+                            .w_full(),
+                    );
+                }
+            }
+            rows.push(logs_col);
+        }
+    }
+
+    // Last error line for faulted/errored plugins.
+    if let crate::plugins::PluginStatus::Error(message)
+    | crate::plugins::PluginStatus::Faulted(message) = &info.status
+    {
+        rows.push(
+            row()
+                .key(format!("{key}-error"))
+                .w_full()
+                .px(14.0)
+                .pb(8.0)
+                .child(
+                    text(message.clone())
+                        .font(TextStyle::new(10.5, 440.0).family(Family::SystemMono))
+                        .color(k.c.danger.fg)
+                        .wrap()
+                        .w_full(),
+                ),
+        );
+    }
+
+    card(&format!("settings-plugin-{}", info.id), &info.name, rows, k)
+}
+
+fn plugins_content(s: &State, k: &Kit) -> Vec<El> {
+    // Install from Git.
+    let install_row = row()
+        .key("plugins-install-row")
+        .w_full()
+        .min_h(52.0)
+        .px(14.0)
+        .py(10.0)
+        .gap(10.0)
+        .center_y()
+        .child(
+            TextInput::new(&s.plugin_git_url_edit)
+                .label("Repository URL")
+                .placeholder("owner/repo or https://…")
+                .height(28.0)
+                .width(None)
+                .on_edit(|s: &mut State| &mut s.plugin_git_url_edit)
+                .build(k)
+                .key("plugins-git-input")
+                .grow(1.0)
+                .min_w(0.0),
+        )
+        .child(
+            Button::new("Install")
+                .control_size(ControlSize::Small)
+                .on_press(|s: &mut State, tx: &mut rune::Tx| {
+                    let input = s.plugin_git_url_edit.text.clone();
+                    match s.plugins.install_git_async(input.trim()) {
+                        Ok(()) => {
+                            s.plugin_install_status = Some(format!("Installing {input}…"));
+                        }
+                        Err(err) => {
+                            s.plugin_install_status = Some(format!("Cannot install: {err}"));
+                            s.notify_action("Invalid repository", tx);
+                        }
+                    }
+                })
+                .build(k),
+        );
+    let mut install_rows = vec![install_row];
+    let status_line = s.plugin_install_status.clone().or_else(|| {
+        s.plugins
+            .last_install
+            .as_ref()
+            .map(|(plugin, error)| match error {
+                Some(err) => format!("{plugin}: {err}"),
+                None => format!("{plugin} installed"),
+            })
+    });
+    if let Some(line) = status_line {
+        install_rows.push(
+            row()
+                .key("plugins-install-status")
+                .w_full()
+                .min_h(28.0)
+                .px(14.0)
+                .pb(6.0)
+                .child(
+                    text(line)
+                        .font(TextStyle::new(11.0, 440.0))
+                        .color(k.c.text_muted)
+                        .wrap()
+                        .w_full(),
+                ),
+        );
+    }
+    let install_card = card("plugins-install", "Install from Git", install_rows, k);
+
+    // Controls.
+    let controls = card(
+        "plugins-controls",
+        "Plugin Controls",
+        vec![
+            row()
+                .key("plugins-controls-actions")
+                .w_full()
+                .min_h(44.0)
+                .px(14.0)
+                .py(8.0)
+                .gap(8.0)
+                .center_y()
+                .child(plugin_row_label(
+                    "Plugin folder",
+                    "~/.config/kern/plugins",
+                    k,
+                ))
+                .child(
+                    Button::new("Reload All")
+                        .control_size(ControlSize::Mini)
+                        .on_press(|s: &mut State, tx: &mut rune::Tx| {
+                            s.plugins.reload_all();
+                            s.notify_action("Plugins reloaded", tx);
+                        })
+                        .build(k),
+                )
+                .child(
+                    Button::new("Open Folder")
+                        .control_size(ControlSize::Mini)
+                        .on_press(|_s: &mut State| {
+                            if let Some(dir) = crate::plugins::manifest::plugins_dir() {
+                                crate::platform::open_url(&dir.to_string_lossy());
+                            }
+                        })
+                        .build(k),
+                ),
+            row()
+                .key("plugins-controls-enabled")
+                .w_full()
+                .min_h(40.0)
+                .px(14.0)
+                .center_y()
+                .child(plugin_row_label(
+                    "Enable plugins",
+                    "Run Lua plugins from the plugins folder",
+                    k,
+                ))
+                .child(
+                    Switch::new(s.config.plugins_enabled)
+                        .label("Enable plugins")
+                        .hide_label()
+                        .on_toggle(|s: &mut State| {
+                            let enabled = !s.config.plugins_enabled;
+                            s.update_config(move |config| config.plugins_enabled = enabled);
+                        })
+                        .build(k),
+                ),
+            row()
+                .key("plugins-controls-hot-reload")
+                .w_full()
+                .min_h(40.0)
+                .px(14.0)
+                .center_y()
+                .child(plugin_row_label(
+                    "Auto-reload on save",
+                    "Watch the plugins folder and reload on change",
+                    k,
+                ))
+                .child(
+                    Switch::new(s.config.plugin_hot_reload)
+                        .label("Auto-reload on save")
+                        .hide_label()
+                        .on_toggle(|s: &mut State| {
+                            let on = !s.config.plugin_hot_reload;
+                            s.update_config(move |config| config.plugin_hot_reload = on);
+                            if on {
+                                s.plugins.start_watcher();
+                            } else {
+                                s.plugins.stop_watcher();
+                            }
+                        })
+                        .build(k),
+                ),
+        ],
+        k,
+    );
+
+    let mut out = vec![install_card, controls];
+
+    // Installed plugins.
+    let infos = s.plugins.plugin_infos();
+    if infos.is_empty() {
+        out.push(card(
+            "plugins-empty",
+            "Installed Plugins",
+            vec![
+                col()
+                    .key("plugins-empty-state")
+                    .w_full()
+                    .px(14.0)
+                    .py(16.0)
+                    .gap(4.0)
+                    .child(
+                        text("No plugins installed yet")
+                            .font(TextStyle::new(12.5, 550.0))
+                            .color(k.c.text_base),
+                    )
+                    .child(
+                        text("Drop a .lua file or a plugin folder into ~/.config/kern/plugins/ — or install one from Git above.")
+                            .font(TextStyle::new(11.5, 400.0).lh(15.0))
+                            .color(k.c.text_muted)
+                            .wrap()
+                            .w_full(),
+                    ),
+            ],
+            k,
+        ));
+    } else {
+        for info in &infos {
+            out.push(plugin_card(info, s, k));
+        }
+    }
+    out
+}
+
 fn section_content(s: &State, k: &Kit) -> Vec<El> {
     match s.settings_section {
         SettingsSection::General => general_content(s, k),
@@ -891,6 +1436,7 @@ fn section_content(s: &State, k: &Kit) -> Vec<El> {
             k,
         )],
         SettingsSection::Shortcuts => shortcuts_content(k),
+        SettingsSection::Plugins => plugins_content(s, k),
     }
 }
 

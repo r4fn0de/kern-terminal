@@ -1,6 +1,216 @@
 use rune::{Key, KeyEvent, Mods, PointerButton, Tx};
 
+use crate::plugins::CommandPaletteState;
 use crate::state::{Search, State};
+
+/// One row in the Command Palette: a native kern action or a plugin command.
+pub(crate) enum PaletteEntry {
+    Native(&'static str, NativeAction),
+    Plugin {
+        id: String,
+        title: String,
+        plugin: String,
+        description: String,
+        shortcut: Option<String>,
+    },
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum NativeAction {
+    NewTab,
+    SplitPane,
+    ClosePane,
+    ToggleSidebar,
+    OpenSettings,
+    ReloadPlugins,
+    ClearTerminal,
+}
+
+const NATIVE_COMMANDS: &[(&str, NativeAction)] = &[
+    ("New Tab", NativeAction::NewTab),
+    ("Split Pane", NativeAction::SplitPane),
+    ("Close Pane", NativeAction::ClosePane),
+    ("Toggle Sidebar", NativeAction::ToggleSidebar),
+    ("Open Settings", NativeAction::OpenSettings),
+    ("Reload Plugins", NativeAction::ReloadPlugins),
+    ("Clear Terminal", NativeAction::ClearTerminal),
+];
+
+/// The palette rows surviving the query: native commands first, then plugin commands.
+pub(crate) fn palette_entries(s: &State) -> Vec<PaletteEntry> {
+    let Some(palette) = &s.palette else {
+        return Vec::new();
+    };
+    let needle = palette.query.to_lowercase();
+    let matches = |label: &str| needle.is_empty() || label.to_lowercase().contains(&needle);
+    let mut out = Vec::new();
+    for (label, action) in NATIVE_COMMANDS {
+        if matches(label) {
+            out.push(PaletteEntry::Native(label, *action));
+        }
+    }
+    for (plugin, id, title, _category, description, shortcut) in s.plugins.command_list() {
+        let label = if title.is_empty() {
+            id.clone()
+        } else {
+            title.clone()
+        };
+        if matches(&label) || matches(&plugin) {
+            out.push(PaletteEntry::Plugin {
+                id,
+                title: label,
+                plugin,
+                description,
+                shortcut,
+            });
+        }
+    }
+    out
+}
+
+pub(crate) fn run_palette_entry(s: &mut State, index: usize, tx: &mut Tx) {
+    let entries = palette_entries(s);
+    let Some(entry) = entries.get(index) else {
+        return;
+    };
+    enum Todo {
+        Native(NativeAction),
+        Plugin(String),
+    }
+    let todo = match entry {
+        PaletteEntry::Native(_, action) => Todo::Native(*action),
+        PaletteEntry::Plugin { id, .. } => Todo::Plugin(id.clone()),
+    };
+    s.palette = None;
+    match todo {
+        Todo::Native(NativeAction::NewTab) => {
+            s.new_tab();
+            s.notify_action("New tab", tx);
+        }
+        Todo::Native(NativeAction::SplitPane) => {
+            s.split();
+            s.notify_action("Pane split", tx);
+        }
+        Todo::Native(NativeAction::ClosePane) => s.close_pane_or_confirm(),
+        Todo::Native(NativeAction::ToggleSidebar) => s.toggle_sidebar(tx),
+        Todo::Native(NativeAction::OpenSettings) => s.open_settings(tx),
+        Todo::Native(NativeAction::ReloadPlugins) => {
+            s.plugins.reload_all();
+            s.notify_action("Plugins reloaded", tx);
+        }
+        Todo::Native(NativeAction::ClearTerminal) => {
+            write_active(s, b"\x0c");
+            s.notify_action("Terminal cleared", tx);
+        }
+        Todo::Plugin(id) => {
+            s.refresh_plugin_snapshot();
+            s.plugins.run_command(&id, None);
+            let effects = s.plugins.take_effects();
+            s.apply_plugin_effects(effects, tx);
+        }
+    }
+}
+
+/// Keyboard routing while the Command Palette is open. Returns true when consumed.
+fn palette_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let count = palette_entries(s).len();
+    match &ev.key {
+        Key::Escape => s.palette = None,
+        Key::Enter => {
+            let selected = s.palette.as_ref().map(|p| p.selected).unwrap_or(0);
+            run_palette_entry(s, selected, tx);
+        }
+        Key::Up => {
+            if let Some(palette) = &mut s.palette {
+                palette.selected = palette.selected.saturating_sub(1);
+            }
+        }
+        Key::Down => {
+            if let Some(palette) = &mut s.palette {
+                palette.selected = (palette.selected + 1).min(count.saturating_sub(1));
+            }
+        }
+        Key::Backspace => {
+            if let Some(palette) = &mut s.palette {
+                palette.query.pop();
+                palette.selected = 0;
+            }
+        }
+        Key::Text(text) if !ev.mods.cmd => {
+            if let Some(palette) = &mut s.palette {
+                palette.query.push_str(text);
+                palette.selected = 0;
+            }
+        }
+        _ => return false,
+    }
+    true
+}
+
+/// Keyboard routing while a plugin modal is open. Returns true when consumed.
+fn plugin_modal_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let is_list = s
+        .plugin_modal
+        .as_ref()
+        .is_some_and(|modal| modal.spec.kind == "list");
+    match &ev.key {
+        Key::Escape => {
+            s.fire_modal_callback("cancel", serde_json::Value::Null, tx);
+        }
+        Key::Enter => {
+            let (kind, value) = {
+                let Some(modal) = &s.plugin_modal else {
+                    return true;
+                };
+                if modal.spec.kind == "list" {
+                    let items = modal.visible_items();
+                    let picked = items
+                        .get(modal.selected.min(items.len().saturating_sub(1)))
+                        .map(|item| item.to_string());
+                    ("select", serde_json::json!({ "item": picked }))
+                } else if modal.spec.kind == "input" {
+                    ("submit", serde_json::json!({ "text": modal.input }))
+                } else {
+                    ("submit", serde_json::Value::Null)
+                }
+            };
+            s.fire_modal_callback(kind, value, tx);
+        }
+        Key::Up if is_list => {
+            if let Some(modal) = &mut s.plugin_modal {
+                modal.selected = modal.selected.saturating_sub(1);
+            }
+        }
+        Key::Down if is_list => {
+            if let Some(modal) = &mut s.plugin_modal {
+                let count = modal.visible_items().len();
+                modal.selected = (modal.selected + 1).min(count.saturating_sub(1));
+            }
+        }
+        Key::Backspace => {
+            if let Some(modal) = &mut s.plugin_modal {
+                if modal.spec.kind == "input" {
+                    modal.input.pop();
+                } else {
+                    modal.filter.pop();
+                    modal.selected = 0;
+                }
+            }
+        }
+        Key::Text(text) if !ev.mods.cmd => {
+            if let Some(modal) = &mut s.plugin_modal {
+                if modal.spec.kind == "input" {
+                    modal.input.push_str(text);
+                } else if modal.spec.kind == "list" {
+                    modal.filter.push_str(text);
+                    modal.selected = 0;
+                }
+            }
+        }
+        _ => return false,
+    }
+    true
+}
 
 pub(crate) fn mouse_button(button: PointerButton) -> Option<ghostty_vt::mouse::Button> {
     match button {
@@ -49,6 +259,28 @@ pub(crate) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if ev.is_command(',') {
         s.open_settings(tx);
+        return true;
+    }
+    // ⌘⇧P toggles the Command Palette.
+    if ev.mods.cmd
+        && ev.mods.shift
+        && !ev.mods.alt
+        && !ev.mods.ctrl
+        && matches!(&ev.key, Key::Text(text) if text.eq_ignore_ascii_case("p"))
+    {
+        s.palette = if s.palette.is_some() {
+            None
+        } else {
+            Some(CommandPaletteState::default())
+        };
+        return true;
+    }
+    if s.palette.is_some() {
+        palette_key(s, ev, tx);
+        return true;
+    }
+    if s.plugin_modal.is_some() {
+        plugin_modal_key(s, ev, tx);
         return true;
     }
     if s.renaming_group.is_some() {
@@ -255,6 +487,14 @@ pub(crate) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 return true;
             }
             _ => {}
+        }
+    }
+    if s.config.plugins_enabled {
+        s.refresh_plugin_snapshot();
+        if s.plugins.match_keymap(ev) {
+            let effects = s.plugins.take_effects();
+            s.apply_plugin_effects(effects, tx);
+            return true;
         }
     }
     let mut bytes = Vec::new();

@@ -1,0 +1,12 @@
+id = "jira-links-and-theme"
+name = "Jira Links & Kern Midnight"
+version = "1.0.0"
+description = "Cmd-clickable Jira ticket links, a custom app icon, and the Kern Midnight theme."
+author = "kern"
+entry = "init.lua"
+permissions = ["themes", "icons", "links", "ui", "commands", "process.exec"]
+
+[settings.base_url]
+type = "string"
+default = "https://example.atlassian.net/browse/"
+description = "Base URL ticket ids are appended to"

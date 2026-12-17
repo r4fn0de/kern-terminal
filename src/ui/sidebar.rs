@@ -9,7 +9,8 @@ use rune_kit::{Kit, TextInput};
 use crate::config::{SIDEBAR_MAX_W, SIDEBAR_MIN_W};
 use crate::program_status::{ProgramState, ProgramSummary};
 use crate::state::{State, TAB_H};
-use crate::theme::{ChromePalette, chrome_palette, elevate_selected};
+use crate::theme::{ChromePalette, chrome_palette, color as rgb, elevate_selected};
+use crate::ui::app_icon::{AppKind, app_icon, custom_app_icon, detect_app};
 
 pub(crate) fn format_age(elapsed: Duration) -> String {
     let secs = elapsed.as_secs();
@@ -137,6 +138,32 @@ fn group_program_status(s: &State, group: usize) -> Option<ProgramSummary> {
         .min_by_key(|status| status_priority(status.state))
 }
 
+fn group_app_kind(s: &State, group: usize) -> AppKind {
+    for pane in s.panes.iter().filter(|pane| pane.group == group) {
+        let app = pane
+            .session
+            .program_status()
+            .and_then(|summary| summary.app);
+        let kind = detect_app(app.as_deref(), None, "");
+        if kind != AppKind::Shell {
+            return kind;
+        }
+    }
+    for pane in s.panes.iter().filter(|pane| pane.group == group) {
+        let kind = detect_app(None, pane.session.foreground_command(), "");
+        if kind != AppKind::Shell {
+            return kind;
+        }
+    }
+    for pane in s.panes.iter().filter(|pane| pane.group == group) {
+        let kind = detect_app(None, None, &pane.title);
+        if kind != AppKind::Shell {
+            return kind;
+        }
+    }
+    AppKind::Shell
+}
+
 fn group_needs_you(s: &State, group: usize) -> bool {
     s.panes.iter().any(|pane| pane.group == group && pane.bell)
         || group_program_status(s, group)
@@ -151,6 +178,88 @@ fn compact_message(message: &str) -> String {
         out.push('…');
     }
     out
+}
+
+/// A compact rounded badge pill in one of the plugin tones.
+fn badge_pill(
+    key: String,
+    label: &str,
+    tone: &str,
+    dark: bool,
+    on_click: Option<impl Fn(&mut State, &mut rune::Tx) + 'static>,
+) -> El {
+    let ink = |base: [u8; 3], light: [u8; 3]| rgb(if dark { base } else { light });
+    let (fill, ink) = match tone {
+        "info" => (
+            rgb([37, 99, 235]).alpha(0.16),
+            ink([147, 183, 250], [29, 78, 216]),
+        ),
+        "success" | "ok" => (
+            rgb([22, 163, 74]).alpha(0.16),
+            ink([134, 226, 170], [21, 128, 61]),
+        ),
+        "warning" | "warn" => (
+            rgb([217, 119, 6]).alpha(0.18),
+            ink([252, 196, 110], [180, 83, 9]),
+        ),
+        "danger" | "error" => (
+            rgb([220, 38, 38]).alpha(0.16),
+            ink([252, 150, 150], [185, 28, 28]),
+        ),
+        _ => (
+            if dark {
+                Color::WHITE.alpha(0.10)
+            } else {
+                Color::BLACK.alpha(0.07)
+            },
+            if dark {
+                Color::WHITE.alpha(0.72)
+            } else {
+                Color::BLACK.alpha(0.60)
+            },
+        ),
+    };
+    let mut pill = row()
+        .key(key)
+        .h(17.0)
+        .px(6.0)
+        .center()
+        .radius(8.5)
+        .fill(fill)
+        .child(
+            text(label.to_string())
+                .font(TextStyle::new(10.0, 580.0))
+                .color(ink),
+        );
+    if let Some(on_click) = on_click {
+        pill = pill
+            .hover(fill.alpha(0.85))
+            .label(label.to_string())
+            .on_press(move |s: &mut State, tx: &mut rune::Tx| on_click(s, tx));
+    } else {
+        pill = pill.a11y_hidden();
+    }
+    pill
+}
+
+/// The session icon: a plugin-registered custom icon wins over the built-in detection.
+fn group_icon(s: &State, group: usize, size: f32, dark: bool) -> El {
+    let command = s
+        .panes
+        .iter()
+        .find(|pane| pane.group == group)
+        .and_then(|pane| pane.session.foreground_command().map(str::to_string))
+        .or_else(|| {
+            s.panes
+                .iter()
+                .find(|pane| pane.group == group)
+                .and_then(|pane| pane.session.program_status().and_then(|p| p.app))
+        });
+    let title = s.tab_display_title(group);
+    if let Some(reg) = s.plugins.matching_app_icon(command.as_deref(), &title) {
+        return custom_app_icon(&reg, size, dark);
+    }
+    app_icon(group_app_kind(s, group), size, dark)
 }
 
 fn section_header(title: &'static str, count: usize, needs: usize, pal: &ChromePalette) -> El {
@@ -223,6 +332,7 @@ fn session_row(s: &State, group: usize, k: &Kit, pal: &ChromePalette) -> El {
             .min_w(0.0)
             .center_y()
             .gap(8.0)
+            .child(group_icon(s, group, 18.0, k.dark))
             .child(
                 text(title)
                     .font(TextStyle::new(13.0, if emphasized { 600.0 } else { 440.0 }))
@@ -230,6 +340,21 @@ fn session_row(s: &State, group: usize, k: &Kit, pal: &ChromePalette) -> El {
                     .truncate()
                     .grow(1.0)
                     .min_w(0.0),
+            )
+            .children(
+                s.plugins
+                    .sidebar_badges(group)
+                    .into_iter()
+                    .map(|(badge_id, badge)| {
+                        badge_pill(
+                            format!("sidebar-badge-{group}-{badge_id}"),
+                            &badge.text,
+                            &badge.tone,
+                            k.dark,
+                            None::<fn(&mut State, &mut rune::Tx)>,
+                        )
+                    })
+                    .collect::<Vec<El>>(),
             )
             .child(
                 text(age)
@@ -508,7 +633,12 @@ pub(crate) fn sidebar(s: &State, k: &Kit, dark: bool, inset: f32) -> El {
         )
 }
 
-pub(crate) fn session_header(s: &State, pal: &ChromePalette, traffic_inset: Option<f32>) -> El {
+pub(crate) fn session_header(
+    s: &State,
+    pal: &ChromePalette,
+    dark: bool,
+    traffic_inset: Option<f32>,
+) -> El {
     let group = s.active_group();
     let panes = s.panes.iter().filter(|pane| pane.group == group).count();
     let bell = s.panes.iter().any(|pane| pane.group == group && pane.bell);
@@ -557,6 +687,7 @@ pub(crate) fn session_header(s: &State, pal: &ChromePalette, traffic_inset: Opti
         .min_w(0.0)
         .center_y()
         .gap(8.0)
+        .child(group_icon(s, group, 18.0, dark))
         .child(
             text(s.tab_display_title(group))
                 .font(TextStyle::new(13.0, 600.0))
@@ -655,6 +786,29 @@ pub(crate) fn session_header(s: &State, pal: &ChromePalette, traffic_inset: Opti
             .font(TextStyle::new(11.5, 480.0))
             .color(status.1),
     );
+    for (badge_id, badge) in s.plugins.header_badges() {
+        let id = badge_id.clone();
+        let clickable = badge.on_click.is_some();
+        let mut pill = badge_pill(
+            format!("header-badge-{badge_id}"),
+            &badge.text,
+            &badge.tone,
+            dark,
+            if clickable {
+                Some(move |s: &mut State, tx: &mut rune::Tx| {
+                    s.plugins.click_header_badge(&id);
+                    let effects = s.plugins.take_effects();
+                    s.apply_plugin_effects(effects, tx);
+                })
+            } else {
+                None
+            },
+        );
+        if !badge.tooltip.is_empty() {
+            pill = pill.help(badge.tooltip.clone());
+        }
+        header = header.child(pill);
+    }
     if traffic_inset.is_some() {
         header = header.child(
             row()

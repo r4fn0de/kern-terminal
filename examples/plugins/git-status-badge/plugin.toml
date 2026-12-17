@@ -1,0 +1,7 @@
+id = "git-status-badge"
+name = "Git Status Badge"
+version = "1.0.0"
+description = "Shows the current git branch and dirty state as a clickable header badge."
+author = "kern"
+entry = "init.lua"
+permissions = ["process.exec", "events", "ui", "commands"]

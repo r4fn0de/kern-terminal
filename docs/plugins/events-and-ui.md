@@ -1,0 +1,112 @@
+# Events & UI
+
+## Events
+
+Subscribe with `kern.events.on(name, fn) -> sub_id`, unsubscribe with
+`kern.events.off(sub_id)`. Handlers receive a single payload table.
+
+| Event            | Fires when                                        | Payload |
+| ---------------- | ------------------------------------------------- | ------- |
+| `output`         | terminal output is written to a pane              | `{ pane, tab, text }` |
+| `title_change`   | the pane title changes                            | `{ pane, tab, title }` |
+| `cwd_change`     | the shell's working directory changes             | `{ pane, tab, cwd }` |
+| `bell`           | the terminal rings the bell                       | `{ pane, tab }` |
+| `prompt_start`   | a shell prompt is about to be drawn               | `{ pane, tab }` |
+| `tab_open`       | a tab is created                                  | `{ id }` |
+| `tab_close`      | a tab is closed                                   | `{ id }` |
+| `pane_focus`     | focus moves to another pane                       | `{ pane, tab }` |
+| `program_status` | a program-status notification fires               | `{ pane, tab, state, title, app, msg }` |
+| `osc_custom`     | a custom OSC sequence arrives (e.g. `OSC 7502`)   | `{ pane, tab, code, body }` |
+| `theme_change`   | the system or kern appearance flips light/dark    | `{ dark }` |
+
+Notes:
+
+- `output` can be high-volume; keep handlers cheap and remember the 50 ms
+  watchdog budget.
+- `prompt_start` doesn't carry the cwd — track it from `cwd_change` if you need
+  both (the `git-status-badge` example does exactly this).
+- `tab_open`/`tab_close` payload `id` is the tab index.
+
+## Declarative modals
+
+`kern.ui.open_modal(spec)` shows a centered overlay. One modal at a time —
+opening replaces. All four kinds close with `Esc` (fires `on_cancel` if set,
+receiving `nil`).
+
+```lua
+kern.ui.open_modal({
+    id = "picker", title = "Pick one", kind = "list",
+    items = { "alpha", "beta", "gamma" },
+    placeholder = "Filter…",
+    on_select = function(e) end,   -- e.item is the picked string, nil if dismissed
+})
+
+kern.ui.open_modal({
+    id = "rename", title = "Rename", kind = "input",
+    body = "New name for the tab:",
+    placeholder = "type here…",
+    confirm_label = "Rename", cancel_label = "Cancel",
+    on_submit = function(e) end,   -- e.text is the input
+    on_cancel = function() end,
+})
+
+kern.ui.open_modal({
+    id = "notes", title = "Notes", kind = "markdown",
+    body = "Long explanatory text…",   -- rendered as wrapping text
+})
+
+kern.ui.open_modal({
+    id = "sure", title = "Are you sure?", kind = "confirm",
+    body = "This cannot be undone.",
+    confirm_label = "Delete", cancel_label = "Keep",
+    on_submit = function() end,    -- confirm pressed (nil payload)
+    on_cancel = function() end,
+})
+```
+
+In a `list` modal the user can type to filter, `↑`/`↓` to move, `Enter` or click
+to select. In an `input` modal typing goes to the field and `Enter` submits.
+
+## Badges
+
+**Header badges** sit next to the session status in the sidebar header:
+
+```lua
+kern.ui.set_header_badge("git", {
+    text = "main ●", tone = "warning", tooltip = "2 dirty files",
+    on_click = function() end,   -- optional; makes the pill clickable
+})
+kern.ui.remove_header_badge("git")
+```
+
+**Sidebar badges** attach to a specific tab row:
+
+```lua
+kern.ui.set_sidebar_badge(tab, "ci", { text = "✓", tone = "success" })
+kern.ui.clear_sidebar_badge(tab, "ci")
+```
+
+`tone` is one of `neutral`, `info`, `success`, `warning`, `danger`
+(anything else renders neutral). Re-setting the same id replaces the badge.
+
+## Custom themes
+
+`kern.themes.register(name, palette)` + `kern.themes.apply(name)` — see the
+[API reference](api-reference.md#kernthemes). The active custom theme overlays
+kern's terminal colors: `fg`, `bg`, `cursor`, `selection`, and the 16 ANSI
+slots. `dark = true/false` controls which chrome palette surrounds it.
+
+## Custom app icons
+
+Panes whose foreground command or title matches a registered icon show it in the
+sidebar and header instead of the built-in detection. `svg_path` is SVG path
+data drawn in a 14×14 viewbox (the same mini-format kern's own icons use);
+`color` is the glyph, `bg` the rounded-square badge behind it.
+
+## Link matchers
+
+Plugin-registered regexes are scanned before kern's built-in URL detection, so a
+ticket matcher can claim `PROJ-123` even where it appears inside other text.
+Matches underline on hover and ⌘-click fires `on_click` with `{ text }`. The
+[`jira-links-and-theme`](../../examples/plugins/jira-links-and-theme/) example
+opens tickets in the browser this way.

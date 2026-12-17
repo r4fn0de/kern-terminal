@@ -7,6 +7,7 @@ mod config;
 mod input;
 mod keymap;
 mod platform;
+mod plugins;
 mod program_status;
 mod screen;
 mod session;
@@ -26,9 +27,13 @@ use crate::input::{on_ime, on_key, on_key_capture};
 use crate::platform::notify;
 use crate::program_status::ProgramSummary;
 use crate::state::{Search, apply_config};
-use crate::theme::{chrome_palette, elevate_card, terminal_colors};
+use crate::theme::{
+    chrome_palette, color, color_to_srgb_u8, elevate_card, terminal_colors_with_custom,
+};
+use crate::ui::palette::command_palette;
+use crate::ui::plugin_modal::plugin_modal;
 use crate::ui::sidebar::{session_header, sidebar, sidebar_resize_handle};
-use crate::ui::terminal::pane_grid;
+use crate::ui::terminal::{pane_grid, tui_surface_bg};
 
 pub use state::State;
 pub(crate) use ui::terminal::font;
@@ -44,7 +49,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         waker();
     }
     let k = Kit::neutral(dark);
-    let colors = terminal_colors(&k, dark);
+    let colors = terminal_colors_with_custom(&k, dark, s.plugins.active_custom_theme().as_ref());
     let pal = chrome_palette(dark);
 
     let mut strip = row().key("panes").w_full().grow(1.0).shrink().gap(8.0);
@@ -73,13 +78,22 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             })
     };
 
-    let terminal = col()
+    let tui_bg = if s.applied_dark == Some(dark) {
+        tui_surface_bg(s.pane(), color_to_srgb_u8(colors.bg)).map(color)
+    } else {
+        None
+    };
+    let opacity = s.config.opacity.clamp(0.60, 1.00);
+    let mut terminal = col()
         .key("terminal-area")
         .w_full()
         .grow(1.0)
         .shrink()
         .padding(8.0)
         .child(strip);
+    if let Some(bg) = tui_bg {
+        terminal = terminal.fill(bg.alpha(opacity));
+    }
     let inset = cx.titlebar_inset();
     let header_inset = (!s.config.sidebar).then_some(inset);
     let card = col()
@@ -88,9 +102,9 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .grow(1.0)
         .shrink()
         .radius(10.0)
-        .fill(pal.card_bg.alpha(s.config.opacity.clamp(0.60, 1.00)))
+        .fill(pal.card_bg.alpha(opacity))
         .border(1.0, pal.card_border)
-        .child(session_header(s, &pal, header_inset))
+        .child(session_header(s, &pal, dark, header_inset))
         .child(terminal);
     let card = elevate_card(card, &k, dark);
 
@@ -208,6 +222,16 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             );
         root = root.child(k.elevate(dialog, &k.elevation.floating));
     }
+    if s.palette.is_some() {
+        let (width, height) = cx.window_size();
+        let palette = command_palette(s, &k, width, height);
+        root = root.child(k.elevate(palette, &k.elevation.floating));
+    }
+    if s.plugin_modal.is_some() {
+        let (width, height) = cx.window_size();
+        let modal = plugin_modal(s, &k, width, height);
+        root = root.child(k.elevate(modal, &k.elevation.floating));
+    }
     let overlays = if let Some((seq, msg, _)) = &s.notice {
         vec![
             ToastRegion::new()
@@ -233,8 +257,15 @@ fn setup(s: &mut State, waker: Waker) {
     }
     s.waker = Some(waker.clone());
     let shell = s.config.shell();
-    if let Err(err) = s.pane_mut().session.start_shell(waker, &shell) {
+    if let Err(err) = s.pane_mut().session.start_shell(waker.clone(), &shell) {
         eprintln!("kern: could not start the shell: {err}");
+    }
+    if s.config.plugins_enabled {
+        s.plugins.init(waker.clone());
+        if s.config.plugin_hot_reload {
+            s.plugins.start_watcher();
+        }
+        // Startup effects are applied on the first `poll`, where a `Tx` exists.
     }
 }
 
@@ -266,8 +297,13 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         changed |= s.sync_theme(dark);
     }
     let active_group = s.active_group();
+    let plugins_enabled = s.config.plugins_enabled;
     for i in 0..s.panes.len() {
         let group = s.panes[i].group;
+        if plugins_enabled {
+            s.panes[i].session.capture_plugin_output = s.plugins.wants_output_capture();
+        }
+        changed |= s.panes[i].session.refresh_foreground_command();
         if s.panes[i].session.drain() {
             changed = true;
             let inactive = group != active_group;
@@ -294,18 +330,77 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         }
         let title = s.panes[i].session.title.clone();
         if title != s.panes[i].title {
-            s.panes[i].title = title;
+            s.panes[i].title = title.clone();
             changed = true;
+            if plugins_enabled {
+                s.pending_plugin_events.push((
+                    String::from("title_change"),
+                    serde_json::json!({ "pane": i, "tab": group, "title": title }),
+                ));
+            }
         }
         if s.panes[i].session.take_bell() && !s.panes[i].bell {
             s.panes[i].bell = true;
             changed = true;
+            if plugins_enabled {
+                s.pending_plugin_events.push((
+                    String::from("bell"),
+                    serde_json::json!({ "pane": i, "tab": group }),
+                ));
+            }
         }
-        if let Some(summary) = s.panes[i].session.take_status_notify()
-            && s.config.notifications
-            && group != active_group
-        {
-            notify_status(&summary);
+        if plugins_enabled {
+            let cwd = s.panes[i].session.cwd().map(str::to_string);
+            if cwd != s.panes[i].plugin_cwd {
+                s.panes[i].plugin_cwd = cwd.clone();
+                if let Some(cwd) = cwd {
+                    s.pending_plugin_events.push((
+                        String::from("cwd_change"),
+                        serde_json::json!({ "pane": i, "tab": group, "cwd": cwd }),
+                    ));
+                }
+            }
+            if s.panes[i].session.take_prompt_started() {
+                s.pending_plugin_events.push((
+                    String::from("prompt_start"),
+                    serde_json::json!({ "pane": i, "tab": group }),
+                ));
+            }
+            for (code, body) in s.panes[i].session.take_custom_osc() {
+                s.pending_plugin_events.push((
+                    String::from("osc_custom"),
+                    serde_json::json!({ "pane": i, "tab": group, "code": code, "body": body }),
+                ));
+            }
+            let output = s.panes[i].session.take_plugin_output();
+            if !output.is_empty() {
+                s.pending_plugin_events.push((
+                    String::from("output"),
+                    serde_json::json!({
+                        "pane": i,
+                        "tab": group,
+                        "text": String::from_utf8_lossy(&output),
+                    }),
+                ));
+            }
+        }
+        if let Some(summary) = s.panes[i].session.take_status_notify() {
+            if plugins_enabled {
+                s.pending_plugin_events.push((
+                    String::from("program_status"),
+                    serde_json::json!({
+                        "pane": i,
+                        "tab": group,
+                        "state": summary.label(),
+                        "title": summary.title,
+                        "app": summary.app,
+                        "msg": summary.msg,
+                    }),
+                ));
+            }
+            if s.config.notifications && group != active_group {
+                notify_status(&summary);
+            }
         }
         if i == s.active {
             if let Some(text) = s.panes[i].session.take_clipboard() {
@@ -341,7 +436,54 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             tx.wake_after(duration - elapsed);
         }
     }
+    if s.config.plugins_enabled {
+        if s.pending_theme_event {
+            s.pending_theme_event = false;
+            s.pending_plugin_events.push((
+                String::from("theme_change"),
+                serde_json::json!({ "dark": s.applied_dark.unwrap_or(true) }),
+            ));
+        }
+        s.plugins.poll_async();
+        let events = std::mem::take(&mut s.pending_plugin_events);
+        let mut emitted = false;
+        for (event, payload) in events {
+            s.emit_plugin_event(&event, payload, tx);
+            emitted = true;
+        }
+        let effects = s.plugins.take_effects();
+        if !effects.is_empty() {
+            s.apply_plugin_effects(effects, tx);
+            emitted = true;
+        }
+        changed |= emitted;
+    }
     changed
+}
+
+/// In-memory demo plugins for scenes and headless tests: nothing touches the filesystem.
+pub(crate) fn load_demo_plugins(s: &mut State) {
+    if s.plugins.plugins.contains_key("demo") {
+        return;
+    }
+    let _ = s.plugins.load_inline(
+        "demo",
+        r#"
+        kern.commands.register({
+            id = "demo.hello",
+            title = "Insert Hello",
+            category = "Demo",
+            run = function()
+                local pane = kern.panes.active() or 0
+                kern.panes.send_text(pane, "hello-from-plugin\n")
+            end,
+        })
+        kern.ui.set_header_badge("demo-badge", { text = "demo", tone = "info" })
+        kern.ui.set_sidebar_badge(0, "demo-sb", { text = "2", tone = "success" })
+        kern.log.info("demo plugin ready")
+        "#,
+        &[crate::plugins::Permission::PtyWrite],
+    );
 }
 
 fn spec() -> AppSpec<State> {
@@ -409,10 +551,26 @@ fn spec() -> AppSpec<State> {
                 s.tab_meta_mut(0).last_output = Some(std::time::Instant::now());
 
                 s.new_tab();
+                s.pane_mut().title = String::from("claude");
+                s.pane_mut().session.title = String::from("claude");
+
+                s.new_tab();
+                s.pane_mut().title = String::from("codex");
+                s.pane_mut().session.title = String::from("codex");
+
+                s.new_tab();
+                s.pane_mut().title = String::from("opencode");
+                s.pane_mut().session.title = String::from("opencode");
+
+                s.new_tab();
                 s.pane_mut().title = String::from("pi");
                 s.pane_mut().session.title = String::from("pi");
                 s.pane_mut().bell = true;
-                s.tab_meta_mut(1).unread = true;
+                s.tab_meta_mut(4).unread = true;
+
+                s.new_tab();
+                s.pane_mut().title = String::from("devin");
+                s.pane_mut().session.title = String::from("devin");
 
                 s.new_tab();
                 s.pane_mut().title = String::from("cargo test");
@@ -438,6 +596,43 @@ fn spec() -> AppSpec<State> {
                 s.pane_mut().session.feed_demo();
                 s.refresh();
                 s.confirm_close = Some(s.active);
+            }),
+            ("palette", |s: &mut State| {
+                s.pane_mut().session.feed_demo();
+                s.refresh();
+                load_demo_plugins(s);
+                s.open_palette();
+            }),
+            ("plugins-settings", |s: &mut State| {
+                rune::scene_window(settings::window_spec());
+                load_demo_plugins(s);
+                // A second demo entry stuck in pending approval, as a fresh Git install would be.
+                let _ = s.plugins.load_inline(
+                    "git-tools",
+                    "kern.log.warn('git-tools awaiting approval')",
+                    &[
+                        crate::plugins::Permission::NetHttp,
+                        crate::plugins::Permission::ProcessExec,
+                    ],
+                );
+                if let Some(loaded) = s.plugins.plugins.get_mut("git-tools") {
+                    loaded.status = crate::plugins::PluginStatus::PendingApproval;
+                }
+                let entry = s
+                    .plugins
+                    .registry
+                    .plugins
+                    .entry(String::from("git-tools"))
+                    .or_default();
+                entry.source = crate::plugins::manifest::PluginSource::Git {
+                    url: String::from("https://github.com/example/git-tools.git"),
+                    branch: None,
+                    rev: None,
+                    installed_at: None,
+                };
+                s.settings_section = settings::SettingsSection::Plugins;
+                s.pane_mut().session.feed_demo();
+                s.refresh();
             }),
         ],
         ..AppSpec::new("kern", (900.0, 560.0), State::new, view)

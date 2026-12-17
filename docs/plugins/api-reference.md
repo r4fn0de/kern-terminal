@@ -1,0 +1,260 @@
+# API reference
+
+Every plugin sees a global `kern` table. Permission-gated calls that are denied
+return `nil, "permission denied: <perm>"` and log a warning — they never raise.
+Other validation failures (bad regex, bad chord) also return `nil, err`.
+
+`kern.version` is the host version string; `kern.dark` is a boolean reflecting
+the current light/dark appearance.
+
+## kern.commands
+
+Register palette commands.
+
+```lua
+kern.commands.register({
+    id = "my.cmd",            -- required, unique per plugin
+    title = "Do a Thing",     -- shown in the palette
+    description = "…",        -- optional palette tooltip
+    category = "Mine",        -- optional grouping
+    shortcut = "cmd+shift+g", -- optional, displayed as a pill
+    run = function(args)      -- required
+        kern.ui.toast("done")
+    end,
+})
+kern.commands.unregister("my.cmd")
+kern.commands.run("my.cmd", { any = "json value" })
+```
+
+`register` and `unregister` require `commands`. `run` dispatches asynchronously
+through the host like a palette activation.
+
+## kern.keymaps
+
+```lua
+kern.keymaps.bind("ctrl+g", "my.cmd")          -- a command id…
+kern.keymaps.bind("alt+j", function() end)     -- …or a function
+kern.keymaps.unbind("ctrl+g")
+```
+
+Chords are `cmd`, `shift`, `alt`, `ctrl` modifiers joined with `+` plus a single
+key: `"cmd+shift+g"`, `"alt+j"`, `"ctrl+k"`. Invalid chords return `nil, err`.
+Plugin keybindings never override kern's own shortcuts (e.g. ⌘,).
+Requires `keybindings`.
+
+## kern.tabs
+
+Tab indices are integers. All mutating calls require `commands` and apply
+asynchronously; the read calls are free.
+
+```lua
+local tabs = kern.tabs.list()
+-- { { id = 0, title = "zsh", pinned = false, active = true }, … }
+local active = kern.tabs.active()          -- integer
+kern.tabs.new()
+kern.tabs.focus(tab)
+kern.tabs.rename(tab, "deploy")
+kern.tabs.pin(tab, true)
+kern.tabs.close(tab)
+```
+
+## kern.panes
+
+```lua
+local pane = kern.panes.active()           -- integer or nil
+local panes = kern.panes.list()
+-- { { id = 0, tab = 0, title = "zsh", active = true }, … }
+kern.panes.split()                         -- commands
+kern.panes.close(pane)                     -- commands
+kern.panes.send_text(pane, "ls\n")         -- pty.write
+kern.panes.paste(pane, "multi\nline")      -- pty.write
+local screen = kern.panes.screen_text(pane) -- pty.read → string or nil
+local sel = kern.panes.selection(pane)      -- pty.read → string or nil
+local cwd = kern.panes.cwd(pane)            -- pty.read → string or nil
+```
+
+`send_text` writes raw bytes to the PTY (include `\n` to execute);
+`paste` uses the bracketed-paste path.
+
+## kern.events
+
+```lua
+local sub = kern.events.on("cwd_change", function(e)
+    kern.log.info("pane " .. e.pane .. " now in " .. e.cwd)
+end)
+kern.events.off(sub)
+```
+
+Requires `events`. See [events-and-ui.md](events-and-ui.md) for every event and
+its payload table.
+
+## kern.ui
+
+```lua
+kern.ui.toast("saved")                              -- ui
+kern.ui.notify("Build finished", "12 warnings")     -- notifications
+
+kern.ui.set_header_badge("git", {                   -- ui
+    text = "main ●",
+    tone = "warning",        -- neutral | info | success | warning | danger
+    tooltip = "dirty",
+    on_click = function() end, -- optional; omit for a static badge
+})
+kern.ui.remove_header_badge("git")
+
+kern.ui.set_sidebar_badge(tab, "ci", { text = "3", tone = "info" })
+kern.ui.clear_sidebar_badge(tab, "ci")
+
+kern.ui.open_palette()
+kern.ui.open_modal({ … })    -- see events-and-ui.md
+kern.ui.close_modal()
+```
+
+## kern.themes
+
+```lua
+kern.themes.register("Kern Midnight", {
+    dark = true,
+    fg = "#d6ddf0", bg = "#101425",
+    cursor = "#d6ddf0", selection = "#2a3a6e",
+    ansi = { "#1b2040", "#f26d6d", --[[ …exactly 16 hex colors… ]] },
+})
+kern.themes.apply("Kern Midnight")
+local current = kern.themes.current()   -- string or nil
+```
+
+Requires `themes`. Colors are `#rrggbb` strings; all fields are optional and
+fall back to the built-in defaults. Applying a theme writes it as kern's custom
+theme until another is applied.
+
+## kern.icons
+
+```lua
+kern.icons.register_app_icon({
+    id = "jira",
+    match_commands = { "jira" },          -- pane foreground command matches
+    match_titles = { "jira" },            -- …or the pane title
+    svg_path = "M7 1 L13 7 L7 13 L1 7 Z", -- path in a 14×14 viewbox
+    color = "#ffffff",                    -- glyph color
+    bg = "#2a3a9e",                       -- badge background
+})
+```
+
+Requires `icons`. Matching panes show this icon in the sidebar and session
+header instead of the auto-detected one. Registering the same `id` again
+replaces it.
+
+## kern.links
+
+```lua
+kern.links.register_matcher({
+    id = "jira-ticket",
+    pattern = "PROJ-\\d+",
+    on_click = function(e)
+        kern.log.info("clicked " .. e.text)
+    end,
+})
+```
+
+Requires `links`. **Patterns are Rust regexes, not Lua patterns** — and inside a
+Lua string backslashes must be escaped, so regex `PROJ-\d+` is written
+`'PROJ-\\d+'`. An invalid regex returns `nil, "invalid regex: …"`. Matches are
+highlighted; ⌘-clicking one fires `on_click` with `{ text = "<match>" }`. Plugin
+matchers win over kern's built-in URL detection.
+
+## kern.clipboard
+
+```lua
+kern.clipboard.write("text")                      -- clipboard
+kern.clipboard.read(function(e)                   -- clipboard
+    kern.log.info("clipboard: " .. (e.text or ""))
+end)
+```
+
+Reading is asynchronous; the callback receives `{ text = "…" }`.
+
+## kern.storage
+
+Per-plugin persistent key/value store at
+`~/.config/kern/plugin-data/<id>/store.json`. Requires `storage`.
+
+```lua
+kern.storage.set("last", { when = "today", count = 3 })
+local v = kern.storage.get("last")   -- table, or nil if absent
+kern.storage.delete("last")
+```
+
+Values must be JSON-serializable (nil, booleans, numbers, strings, plain
+tables); anything else returns `nil, "value is not serializable"`.
+
+## kern.config
+
+```lua
+local base = kern.config.get("base_url", "https://example.com/")
+```
+
+Reads the plugin's own configuration from `[plugins.<id>.config]` in
+`plugins.toml` — no permission required. Returns `default` when unset.
+
+## kern.timers
+
+```lua
+local t = kern.timers.set_timeout(1000, function() end)    -- ms, one-shot
+local i = kern.timers.set_interval(5000, function() end)   -- ms, repeating
+kern.timers.clear(t)
+```
+
+Callbacks fire on kern's main loop with the usual 50 ms budget. Timers are
+cancelled automatically when the plugin is unloaded.
+
+## kern.process
+
+```lua
+kern.process.exec("git", { "status", "--porcelain" },
+    { cwd = "/repo", timeout_ms = 5000 },           -- opts optional
+    function(result)
+        -- result = { ok, stdout, stderr, code }
+    end)
+```
+
+Requires `process.exec`. Runs off the UI thread; the callback fires on the main
+loop. Default timeout is 15 s (minimum 100 ms); a timeout kills the process and
+yields `ok = false` with `stderr = "process timed out"`. `ok` is the exit
+status, so a non-zero exit means `ok = false` with output intact.
+
+## kern.http
+
+```lua
+kern.http.request({
+    method = "POST",                    -- default "GET"
+    url = "https://api.example.com/x",  -- required
+    headers = { ["content-type"] = "application/json" },
+    body = '{"a":1}',
+    timeout_ms = 10000,                 -- default 15000
+}, function(res)
+    -- res = { ok, status, body, error }
+end)
+```
+
+Requires `net.http`. Runs off the UI thread. `ok` is true for 2xx/3xx statuses;
+on transport errors `status` is 0 and `error` describes the failure.
+
+## kern.json
+
+```lua
+local text = kern.json.encode({ a = 1 })   -- '{"a":1}'
+local value = kern.json.decode(text)       -- table
+```
+
+`decode` raises on invalid JSON — wrap in `pcall` for untrusted input.
+
+## kern.log
+
+```lua
+kern.log.info("ready")
+kern.log.warn("odd")
+kern.log.error("broken")
+```
+
+Entries land in the plugin's 100-entry ring buffer, visible in
+Settings → Plugins → your plugin → **Logs**.

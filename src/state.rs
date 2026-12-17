@@ -9,10 +9,14 @@ use crate::config::{
 use crate::input::{mouse_button, vt_mods};
 use crate::keymap::Keys;
 use crate::platform::open_url;
+use crate::plugins::{
+    CommandPaletteState, ContextSnapshot, HostEffect, PaneInfo, PluginManager, PluginModalState,
+    TabInfo,
+};
 use crate::screen::Screen;
 use crate::session::Session;
 use crate::settings;
-use crate::theme::terminal_theme_bytes;
+use crate::theme::terminal_theme_bytes_with_custom;
 use crate::ui::tab_bar::compact_tab_title;
 use crate::ui::terminal::terminal_line_height;
 
@@ -74,6 +78,8 @@ pub(crate) struct Pane {
     pub(crate) group: usize,
     /// This pane's grid rect in window points, from its own layout handler.
     pub(crate) grid: [f32; 4],
+    /// The working directory last emitted as a plugin `cwd_change`, for change detection.
+    pub(crate) plugin_cwd: Option<String>,
 }
 
 pub struct State {
@@ -141,6 +147,22 @@ pub struct State {
     pub(crate) observed_dark: std::cell::Cell<Option<bool>>,
     /// The appearance already written into every ghostty terminal.
     pub(crate) applied_dark: Option<bool>,
+    /// The Lua plugin subsystem: runtime, registrations, and the effect queue.
+    pub(crate) plugins: PluginManager,
+    /// The open Command Palette (⌘⇧P), if any.
+    pub(crate) palette: Option<CommandPaletteState>,
+    /// The open plugin modal, if any.
+    pub(crate) plugin_modal: Option<PluginModalState>,
+    /// Set when the theme changed so the next poll can emit `theme_change` with a `Tx`.
+    pub(crate) pending_theme_event: bool,
+    /// Lifecycle events queued by methods that run without a `Tx`; drained every poll.
+    pub(crate) pending_plugin_events: Vec<(String, serde_json::Value)>,
+    /// Settings → Plugins: the git URL field for installing plugins.
+    pub(crate) plugin_git_url_edit: TextEdit,
+    /// Settings → Plugins: plugins whose logs section is expanded.
+    pub(crate) plugin_expanded_logs: std::collections::HashSet<String>,
+    /// Settings → Plugins: the last install attempt's status line.
+    pub(crate) plugin_install_status: Option<String>,
 }
 
 #[derive(Default)]
@@ -194,6 +216,7 @@ impl State {
             bell: false,
             group: 0,
             grid: [0.0; 4],
+            plugin_cwd: None,
         };
         State {
             panes: vec![pane],
@@ -232,7 +255,222 @@ impl State {
             system_dark: std::cell::Cell::new(None),
             observed_dark: std::cell::Cell::new(None),
             applied_dark: None,
+            plugins: PluginManager::new(),
+            palette: None,
+            plugin_modal: None,
+            pending_theme_event: false,
+            pending_plugin_events: Vec::new(),
+            plugin_git_url_edit: TextEdit::default(),
+            plugin_expanded_logs: std::collections::HashSet::new(),
+            plugin_install_status: None,
         }
+    }
+
+    /// The terminal palette bytes for ghostty, overlaid with an active plugin theme.
+    pub(crate) fn theme_bytes(&self, dark: bool) -> ([u8; 3], [u8; 3], [u8; 3], [[u8; 3]; 16]) {
+        terminal_theme_bytes_with_custom(dark, self.plugins.active_custom_theme().as_ref())
+    }
+
+    /// Rebuilds the immutable snapshot plugin callbacks read through the `kern` API.
+    pub(crate) fn refresh_plugin_snapshot(&mut self) {
+        let active_group = self.active_group();
+        let any_active = self
+            .plugins
+            .plugins
+            .values()
+            .any(|loaded| matches!(loaded.status, crate::plugins::PluginStatus::Active));
+        let mut groups: Vec<usize> = Vec::new();
+        let mut tabs = Vec::new();
+        for pane in &self.panes {
+            if !groups.contains(&pane.group) {
+                groups.push(pane.group);
+            }
+        }
+        for group in &groups {
+            let meta = self.tabs.get(group);
+            tabs.push(TabInfo {
+                id: *group,
+                title: self.tab_display_title(*group),
+                pinned: meta.is_some_and(|meta| meta.pinned),
+                active: *group == active_group,
+            });
+        }
+        let selection = self.selected_text();
+        let selection = (!selection.is_empty()).then(|| std::rc::Rc::new(selection));
+        let panes = self
+            .panes
+            .iter()
+            .enumerate()
+            .map(|(index, pane)| {
+                let screen_text = if any_active && index == self.active {
+                    let text = pane
+                        .screen
+                        .lines
+                        .iter()
+                        .map(|line| line.text.trim_end())
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    Some(std::rc::Rc::new(text))
+                } else {
+                    None
+                };
+                PaneInfo {
+                    id: index,
+                    tab: pane.group,
+                    title: pane.title.clone(),
+                    active: index == self.active,
+                    cwd: pane.session.cwd().map(str::to_string),
+                    screen_text,
+                    selection: if index == self.active {
+                        selection.clone()
+                    } else {
+                        None
+                    },
+                }
+            })
+            .collect();
+        *self.plugins.snapshot.borrow_mut() = ContextSnapshot {
+            tabs,
+            active_tab: Some(active_group),
+            panes,
+            active_pane: Some(self.active),
+            dark: self.applied_dark.unwrap_or(true),
+        };
+    }
+
+    /// Emits a plugin event after refreshing the snapshot, then applies queued effects.
+    pub(crate) fn emit_plugin_event(
+        &mut self,
+        event: &str,
+        payload: serde_json::Value,
+        tx: &mut Tx,
+    ) {
+        if !self.config.plugins_enabled {
+            return;
+        }
+        self.refresh_plugin_snapshot();
+        self.plugins.emit_event(event, payload);
+        let effects = self.plugins.take_effects();
+        self.apply_plugin_effects(effects, tx);
+    }
+
+    /// Applies host effects plugins queued during Lua callbacks. Effects can cascade
+    /// (running a command queues more effects), so draining loops a bounded number of rounds.
+    pub(crate) fn apply_plugin_effects(&mut self, effects: Vec<HostEffect>, tx: &mut Tx) {
+        let mut pending = effects;
+        for _round in 0..8 {
+            if pending.is_empty() {
+                break;
+            }
+            for effect in std::mem::take(&mut pending) {
+                self.apply_plugin_effect(effect, tx);
+            }
+            pending = self.plugins.take_effects();
+        }
+    }
+
+    fn apply_plugin_effect(&mut self, effect: HostEffect, tx: &mut Tx) {
+        match effect {
+            HostEffect::Toast(msg) => {
+                self.notice_seq = self.notice_seq.wrapping_add(1);
+                self.notice = Some((self.notice_seq, msg, std::time::Instant::now()));
+                tx.wake_after(std::time::Duration::from_millis(1600));
+            }
+            HostEffect::Notify { title, body } => crate::platform::notify(&title, &body),
+            HostEffect::NewTab => self.new_tab(),
+            HostEffect::FocusTab(group) => self.select_group(group),
+            HostEffect::RenameTab(group, name) => {
+                self.tab_meta_mut(group).custom_name = (!name.trim().is_empty()).then_some(name);
+            }
+            HostEffect::PinTab(group, pinned) => {
+                self.tab_meta_mut(group).pinned = pinned;
+            }
+            HostEffect::CloseTab(group) => self.close_group_or_confirm(group),
+            HostEffect::SplitPane => self.split(),
+            HostEffect::ClosePane(index) => {
+                if index < self.panes.len() && self.panes.len() > 1 {
+                    self.focus(index);
+                    self.close_pane();
+                }
+            }
+            HostEffect::SendText { pane, text } => {
+                if let Some(pane) = self.panes.get_mut(pane) {
+                    pane.session.acknowledge_program_status();
+                    pane.session.write(text.as_bytes());
+                }
+            }
+            HostEffect::Paste { pane, text } => {
+                if let Some(pane) = self.panes.get_mut(pane) {
+                    pane.session.acknowledge_program_status();
+                    pane.session.paste(&text);
+                }
+            }
+            HostEffect::ClipboardWrite(text) => {
+                tx.copy(text);
+            }
+            HostEffect::ClipboardRead(callback) => {
+                tx.read_clipboard(move |s: &mut State, content, tx| {
+                    let text = content.text().to_string();
+                    s.plugins
+                        .invoke_async_callback(callback, serde_json::json!({ "text": text }));
+                    let effects = s.plugins.take_effects();
+                    s.apply_plugin_effects(effects, tx);
+                });
+            }
+            HostEffect::ApplyTheme(name) => {
+                if self.plugins.shared.borrow().themes.contains_key(&name) {
+                    self.plugins.shared.borrow_mut().active_theme = Some(name.clone());
+                    self.config.custom_theme = Some(name);
+                    self.applied_dark = None;
+                    if let Some(system_dark) = self.system_dark.get() {
+                        let dark = self.effective_dark(system_dark);
+                        self.sync_theme(dark);
+                    }
+                }
+            }
+            HostEffect::OpenModal(spec) => {
+                self.plugin_modal = Some(PluginModalState::new(*spec));
+            }
+            HostEffect::CloseModal => {
+                self.plugin_modal = None;
+            }
+            HostEffect::RunCommand { id, args } => {
+                self.refresh_plugin_snapshot();
+                self.plugins.run_command(&id, args);
+            }
+            HostEffect::OpenPalette => {
+                self.palette = Some(CommandPaletteState::default());
+            }
+        }
+    }
+
+    /// Runs the submit/select/cancel callback of the open plugin modal, if it has one.
+    pub(crate) fn fire_modal_callback(
+        &mut self,
+        kind: &str,
+        value: serde_json::Value,
+        tx: &mut Tx,
+    ) {
+        let Some(modal) = &self.plugin_modal else {
+            return;
+        };
+        let callback = match kind {
+            "submit" => modal.spec.on_submit,
+            "select" => modal.spec.on_select,
+            _ => modal.spec.on_cancel,
+        };
+        if let Some(callback) = callback {
+            self.refresh_plugin_snapshot();
+            self.plugins.invoke_async_callback(callback, value);
+        }
+        self.plugin_modal = None;
+        let effects = self.plugins.take_effects();
+        self.apply_plugin_effects(effects, tx);
+    }
+
+    /// Opens the Command Palette (⌘⇧P).
+    pub(crate) fn open_palette(&mut self) {
+        self.palette = Some(CommandPaletteState::default());
     }
 
     /// Shows a short-lived confirmation for an action the terminal itself performed.
@@ -273,8 +511,9 @@ impl State {
         if self.applied_dark == Some(dark) {
             return false;
         }
+        self.pending_theme_event = true;
         self.applied_dark = Some(dark);
-        let (fg, bg, cursor, ansi) = terminal_theme_bytes(dark);
+        let (fg, bg, cursor, ansi) = self.theme_bytes(dark);
         for pane in &mut self.panes {
             pane.session.apply_theme(dark, fg, bg, cursor, ansi);
             pane.screen = pane.session.snapshot();
@@ -601,7 +840,7 @@ impl State {
         let mut session =
             Session::new(self.cols().max(20), self.rows().max(5)).expect("a terminal");
         if let Some(dark) = self.applied_dark.or(self.observed_dark.get()) {
-            let (fg, bg, cursor, ansi) = terminal_theme_bytes(dark);
+            let (fg, bg, cursor, ansi) = self.theme_bytes(dark);
             session.apply_theme(dark, fg, bg, cursor, ansi);
         }
         session.apply_cursor_prefs(self.config.cursor_style, self.config.cursor_blink);
@@ -626,6 +865,7 @@ impl State {
             bell: false,
             group,
             grid: [0.0; 4],
+            plugin_cwd: None,
         };
         self.tab_meta_mut(group);
         self.panes.insert(at, pane);
@@ -637,6 +877,8 @@ impl State {
         let group = self.next_group;
         self.next_group += 1;
         self.open_pane(group);
+        self.pending_plugin_events
+            .push((String::from("tab_open"), serde_json::json!({ "id": group })));
     }
 
     /// Splits the focused pane: a new pane beside it in the same tab.
@@ -649,7 +891,14 @@ impl State {
         if self.panes.len() == 1 {
             return;
         }
+        let closed_group = self.panes[self.active].group;
         self.panes.remove(self.active);
+        if !self.panes.iter().any(|pane| pane.group == closed_group) {
+            self.pending_plugin_events.push((
+                String::from("tab_close"),
+                serde_json::json!({ "id": closed_group }),
+            ));
+        }
         self.hovered_tab = None;
         let live: std::collections::HashSet<usize> =
             self.panes.iter().map(|pane| pane.group).collect();
@@ -719,6 +968,10 @@ impl State {
             if index != self.active {
                 self.active = index;
                 self.refresh();
+                self.pending_plugin_events.push((
+                    String::from("pane_focus"),
+                    serde_json::json!({ "pane": index, "tab": group }),
+                ));
             }
         }
     }
@@ -909,6 +1162,21 @@ impl State {
         self.last_press = cell;
         self.last_click = now;
         if tx.mods().cmd {
+            let line_text = self
+                .pane()
+                .screen
+                .lines
+                .get(cell.1 as usize)
+                .map(|line| line.text.clone())
+                .unwrap_or_default();
+            if self.config.plugins_enabled && !line_text.is_empty() {
+                self.refresh_plugin_snapshot();
+                if self.plugins.click_link(&line_text) {
+                    let effects = self.plugins.take_effects();
+                    self.apply_plugin_effects(effects, tx);
+                    return;
+                }
+            }
             if let Some(url) = self.pane().screen.url_at(cell) {
                 open_url(&url);
             }

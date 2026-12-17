@@ -12,6 +12,12 @@ rune-kit = { git = "https://github.com/anomalyco/rune", rev = "4cf9d2201b137a999
 ghostty-vt = "0.9"
 portable-pty = "0.9"
 libc = "0.2"
+mlua = { version = "0.10", features = ["lua54", "vendored", "serialize"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+toml = "0.8"
+regex = "1.11"
+ureq = "2.12"
 
 [features]
 # Headless agent tooling (--snap, --tree, --script) in release builds; debug builds always have it.

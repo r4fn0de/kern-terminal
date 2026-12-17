@@ -63,6 +63,7 @@ cargo run -- --scene settings --window settings --chrome --snap target/kern-sett
 | `⌘A`, `⌘C`, `⌘V` | Select all, copy, paste (bracketed when requested) |
 | `⌘K` | Clear terminal |
 | `⌘F` | Search: type, `⏎` next, `⇧⏎` previous, `Esc` closes |
+| `⌘⇧P` | Open the Command Palette (built-in and plugin commands) |
 | `⌘←` / `⌘→` / `⌘⌫` | Start of line / end of line / kill to start of line |
 | `⌥←` / `⌥→` / `⌥⌫` / `⌥⌦` | Word navigation & deletion (`ESC b`/`f`/`DEL`/`d` in legacy mode) |
 | `⇧PageUp` / `⇧PageDown` | Scroll history by page |
@@ -71,6 +72,22 @@ cargo run -- --scene settings --window settings --chrome --snap target/kern-sett
 
 Drag to select, double-click for a word, triple-click for a line. The scrollbar thumb drags,
 and the wheel scrolls history (or forwards mouse events to programs with mouse tracking enabled).
+
+## Plugins
+
+kern is scriptable in **Lua 5.4**. Plugins register palette commands and keybindings, react to
+terminal events (output, cwd, prompts, bells), draw header/sidebar badges, open declarative
+modals, apply custom themes, register app icons, and make text `⌘`-clickable. Sensitive
+capabilities (`pty.write`, `pty.read`, `clipboard`, `process.exec`, `net.http`, …) are
+permission-gated and reviewed per plugin in **Settings → Plugins**, which also installs
+plugins straight from Git (`owner/repo` or HTTPS/SSH URLs).
+
+Drop single-file `.lua` scripts or structured `plugin.toml` + `init.lua` directories into
+`~/.config/kern/plugins/` and hit **⌘⇧P → Reload Plugins** — or enable auto-reload and just
+save. See [docs/plugins/README.md](docs/plugins/README.md) for the quickstart, full API
+reference, sandbox rules, and LuaLS type definitions, and
+[examples/plugins/](examples/plugins/) for three ready-to-copy examples (snippet picker,
+git status badge, Jira links + custom theme).
 
 ## Configuration
 

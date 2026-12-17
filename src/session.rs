@@ -51,6 +51,17 @@ pub struct Session {
     osc_scanner: OscScanner,
     program_status: ProgramStatusStore,
     pending_status_notify: Option<ProgramSummary>,
+    last_fg_pgid: i32,
+    fg_command: Option<String>,
+    /// The shell's working directory, from OSC 7.
+    cwd: Option<String>,
+    /// Custom private-range OSC payloads (7502+) waiting for plugin dispatch.
+    custom_osc: std::collections::VecDeque<(u32, String)>,
+    /// Set by OSC 133;A until the app takes it.
+    prompt_started: bool,
+    /// When plugins subscribe to `output`, pty bytes accumulate here per drain cycle.
+    pub capture_plugin_output: bool,
+    plugin_output: Vec<u8>,
     #[cfg(test)]
     pub written: Vec<Vec<u8>>,
 }
@@ -84,6 +95,13 @@ impl Session {
             osc_scanner: OscScanner::default(),
             program_status: ProgramStatusStore::default(),
             pending_status_notify: None,
+            last_fg_pgid: 0,
+            fg_command: None,
+            cwd: None,
+            custom_osc: std::collections::VecDeque::new(),
+            prompt_started: false,
+            capture_plugin_output: false,
+            plugin_output: Vec::new(),
             #[cfg(test)]
             written: Vec::new(),
         })
@@ -156,6 +174,14 @@ impl Session {
         let got = !chunks.is_empty();
         for chunk in chunks {
             self.scan_osc(&chunk);
+            if self.capture_plugin_output {
+                const MAX_PLUGIN_OUTPUT: usize = 64 * 1024;
+                if self.plugin_output.len() < MAX_PLUGIN_OUTPUT {
+                    let room = MAX_PLUGIN_OUTPUT - self.plugin_output.len();
+                    self.plugin_output
+                        .extend_from_slice(&chunk[..chunk.len().min(room)]);
+                }
+            }
             self.term.vt_write(&chunk);
         }
         if got {
@@ -170,8 +196,17 @@ impl Session {
             match action {
                 OscAction::Query7501 => self.write(ProgramStatusStore::FEATURE_REPLY),
                 OscAction::Report7501(body) => self.program_status.apply(&body),
-                OscAction::PromptStart => self.program_status.on_prompt_start(),
+                OscAction::PromptStart => {
+                    self.program_status.on_prompt_start();
+                    self.prompt_started = true;
+                }
                 OscAction::FullReset => self.program_status.on_full_reset(),
+                OscAction::CustomOsc { code, body } => {
+                    const MAX_CUSTOM_OSC_QUEUE: usize = 32;
+                    if self.custom_osc.len() < MAX_CUSTOM_OSC_QUEUE {
+                        self.custom_osc.push_back((code, body));
+                    }
+                }
             }
             let after = self.program_status.summary();
             if let Some(summary) = after
@@ -206,7 +241,8 @@ impl Session {
                 }
                 Event::DesktopNotification { title, body } => self.notify = Some((title, body)),
                 Event::TitleChanged(title) => self.title = title,
-                Event::PwdChanged(_) | Event::ProgressReport { .. } | Event::RenderHold(_) => {}
+                Event::PwdChanged(pwd) => self.cwd = Some(pwd),
+                Event::ProgressReport { .. } | Event::RenderHold(_) => {}
             }
         }
     }
@@ -377,9 +413,75 @@ impl Session {
         }
     }
 
+    /// Refreshes the command name of the pty's foreground process group.
+    pub fn refresh_foreground_command(&mut self) -> bool {
+        #[cfg(unix)]
+        {
+            let Some(master) = &self.master else {
+                return false;
+            };
+            let Some(fd) = master.as_raw_fd() else {
+                return false;
+            };
+            let mut pgid: libc::pid_t = 0;
+            // SAFETY: TIOCGPGRP reads the live pty's foreground process group into `pgid`.
+            if unsafe { libc::ioctl(fd, libc::TIOCGPGRP as _, &mut pgid) } != 0 {
+                return false;
+            }
+            if pgid == self.last_fg_pgid {
+                return false;
+            }
+            self.last_fg_pgid = pgid;
+            let shell = self
+                .child
+                .as_ref()
+                .and_then(|child| child.process_id())
+                .map(|pid| pid as libc::pid_t);
+            let next = if pgid <= 0 || Some(pgid) == shell {
+                None
+            } else {
+                crate::platform::process_command(pgid)
+            };
+            if self.fg_command == next {
+                return false;
+            }
+            self.fg_command = next;
+            true
+        }
+        #[cfg(not(unix))]
+        {
+            false
+        }
+    }
+
+    pub fn foreground_command(&self) -> Option<&str> {
+        self.fg_command.as_deref()
+    }
+
     /// Takes the bell flag, if a BEL arrived.
     pub fn take_bell(&mut self) -> bool {
         std::mem::take(&mut self.bell)
+    }
+
+    /// The shell's working directory, when it reports OSC 7.
+    pub fn cwd(&self) -> Option<&str> {
+        self.cwd.as_deref()
+    }
+
+    /// Drains custom private-range OSC payloads for plugin `osc_custom` events.
+    pub fn take_custom_osc(&mut self) -> Vec<(u32, String)> {
+        self.custom_osc.drain(..).collect()
+    }
+
+    /// Takes the prompt-start flag set by OSC 133;A.
+    pub fn take_prompt_started(&mut self) -> bool {
+        std::mem::take(&mut self.prompt_started)
+    }
+
+    /// Takes the pty output captured for plugins since the last take. Only accumulates
+    /// while `capture_plugin_output` is enabled.
+    pub fn take_plugin_output(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.plugin_output)
     }
 
     /// Takes an OSC 52 clipboard write, if one arrived.
@@ -790,10 +892,26 @@ mod tests {
             wait(&mut s, 5, &|s| s.foreground_job()),
             "the running command was not seen"
         );
+        assert!(
+            wait(&mut s, 5, &|s| {
+                s.refresh_foreground_command();
+                s.foreground_command()
+                    .is_some_and(|command| command.contains("sleep"))
+            }),
+            "the foreground command was not read: {:?}",
+            s.foreground_command()
+        );
         s.write(&[0x03]);
         assert!(
             wait(&mut s, 5, &|s| !s.foreground_job()),
             "the shell did not come back to the foreground"
+        );
+        assert!(
+            wait(&mut s, 5, &|s| {
+                s.refresh_foreground_command();
+                s.foreground_command().is_none()
+            }),
+            "the foreground command did not clear"
         );
     }
 

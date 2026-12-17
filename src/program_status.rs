@@ -65,6 +65,11 @@ pub enum OscAction {
     Report7501(String),
     PromptStart,
     FullReset,
+    /// A private-range OSC plugins can subscribe to (OSC 7502 and other `7xxx` payloads).
+    CustomOsc {
+        code: u32,
+        body: String,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -166,7 +171,20 @@ impl OscScanner {
             "133" if body == "A" || body.strip_prefix("A;").is_some() => {
                 Some(OscAction::PromptStart)
             }
-            _ => None,
+            other => {
+                // Private-use OSC codes (7000+) are forwarded to plugins; everything else
+                // (titles, clipboard, working directory) is already handled by the terminal.
+                if let Ok(code) = other.trim().parse::<u32>()
+                    && code >= 7000
+                    && code != 7501
+                {
+                    return Some(OscAction::CustomOsc {
+                        code,
+                        body: body.to_string(),
+                    });
+                }
+                None
+            }
         }
     }
 }

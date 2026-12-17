@@ -940,3 +940,332 @@ fn dragging_sidebar_resize_handle_resizes_clamps_and_double_click_resets() {
     }
     assert_eq!(element_rect(&rt, "sidebar")[2], 224.0);
 }
+
+#[test]
+fn alt_screen_tui_background_extends_to_card_surface() {
+    let mut rt = configured_runtime();
+    rt.frame(0.0);
+    rt.frame(0.0);
+    rt.update(|s, _| {
+        let cols = s.pane().session.cols;
+        let rows = s.pane().session.rows;
+        let bytes = format!(
+            "\x1b[?1049h\x1b[48;2;0;0;0m\x1b[1;1H \x1b[1;{cols}H \x1b[{rows};1H \x1b[{rows};{cols}H "
+        );
+        let bytes = bytes.into_bytes();
+        s.pane_mut().session.feed(&bytes);
+        s.refresh();
+    });
+    rt.frame(0.0);
+    let default_bg = rt.state.pane().screen.default_bg;
+    assert_eq!(
+        crate::ui::terminal::tui_surface_bg(rt.state.pane(), default_bg),
+        Some([0, 0, 0]),
+        "black alternate-screen corners should become the card surface"
+    );
+
+    rt.update(|s, _| {
+        s.pane_mut().session.feed(b"\x1b[?1049l");
+        s.refresh();
+    });
+    rt.frame(0.0);
+    let default_bg = rt.state.pane().screen.default_bg;
+    assert_eq!(
+        crate::ui::terminal::tui_surface_bg(rt.state.pane(), default_bg),
+        None,
+        "leaving the alternate screen should restore the themed card surface"
+    );
+}
+
+#[test]
+fn osc11_background_adapts_terminal_card_surface() {
+    let mut rt = configured_runtime();
+    rt.frame(0.0);
+    rt.update(|s, _| {
+        let (fg, bg, cursor, ansi) = crate::theme::terminal_theme_bytes(true);
+        s.pane_mut().session.apply_theme(true, fg, bg, cursor, ansi);
+        s.refresh();
+    });
+    let themed_default = rt.state.pane().screen.default_bg;
+    assert_eq!(themed_default, [35, 35, 40]);
+    rt.update(|s, _| {
+        s.pane_mut().session.feed(b"\x1b]11;rgb:12/34/56\x07");
+        s.refresh();
+    });
+    assert_eq!(rt.state.pane().screen.default_bg, [18, 52, 86]);
+    assert_eq!(
+        crate::ui::terminal::tui_surface_bg(rt.state.pane(), themed_default),
+        Some([18, 52, 86]),
+        "OSC 11 should replace the themed terminal card surface"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Phase 3: plugins UI
+
+fn text_key(text: &str) -> KeyEvent {
+    KeyEvent {
+        key: Key::Text(text.to_string()),
+        mods: Mods::default(),
+    }
+}
+
+fn bare_key(key: Key) -> KeyEvent {
+    KeyEvent {
+        key,
+        mods: Mods::default(),
+    }
+}
+
+fn command_shift_p() -> KeyEvent {
+    KeyEvent {
+        key: Key::Text(String::from("p")),
+        mods: Mods {
+            cmd: true,
+            shift: true,
+            logo: true,
+            ..Mods::default()
+        },
+    }
+}
+
+#[test]
+fn command_shift_p_opens_palette_and_enter_runs_plugin_command() {
+    let mut rt = configured_runtime();
+    rt.update(|s, _| {
+        crate::load_demo_plugins(s);
+    });
+    rt.frame(0.0);
+    assert!(rt.find("command-palette").is_none());
+
+    rt.key(command_shift_p());
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.find("command-palette").is_some(),
+        "palette overlay renders"
+    );
+    assert_eq!(
+        rt.state.palette.as_ref().map(|p| p.query.as_str()),
+        Some("")
+    );
+
+    // Typing filters the entries down to the plugin command.
+    for key in [
+        text_key("h"),
+        text_key("e"),
+        text_key("l"),
+        text_key("l"),
+        text_key("o"),
+    ] {
+        rt.key(key);
+    }
+    rt.frame(2.0 / 60.0);
+    assert_eq!(
+        rt.state.palette.as_ref().map(|p| p.query.as_str()),
+        Some("hello")
+    );
+    let entries = crate::input::palette_entries(&rt.state);
+    assert_eq!(entries.len(), 1, "only Insert Hello survives the filter");
+
+    rt.key(bare_key(Key::Enter));
+    rt.frame(3.0 / 60.0);
+    assert!(rt.state.palette.is_none(), "palette closes after Enter");
+    assert!(
+        rt.state
+            .pane()
+            .session
+            .written
+            .iter()
+            .any(|bytes| bytes == b"hello-from-plugin\n"),
+        "the Lua command wrote to the pty: {:?}",
+        rt.state.pane().session.written
+    );
+}
+
+#[test]
+fn palette_escape_closes_without_running() {
+    let mut rt = configured_runtime();
+    rt.update(|s, _| crate::load_demo_plugins(s));
+    rt.key(command_shift_p());
+    rt.frame(0.0);
+    assert!(rt.find("command-palette").is_some());
+    rt.key(bare_key(Key::Escape));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.find("command-palette").is_none());
+    assert!(rt.state.palette.is_none());
+}
+
+fn open_list_modal(rt: &mut rune::Runtime<State>) {
+    rt.update(|s, tx| {
+        let _ = s.plugins.load_inline(
+            "modal-demo",
+            r#"
+            kern.commands.register({ id = "m.open", title = "Open Modal", run = function()
+                kern.ui.open_modal({
+                    id = "m1", kind = "list", title = "Pick one",
+                    items = { "alpha", "beta" },
+                    on_select = function(e) kern.log.info("picked:" .. tostring(e.item)) end,
+                    on_cancel = function() kern.log.info("cancelled") end,
+                })
+            end })
+            "#,
+            &[],
+        );
+        s.refresh_plugin_snapshot();
+        s.plugins.run_command("m.open", None);
+        let effects = s.plugins.take_effects();
+        s.apply_plugin_effects(effects, tx);
+    });
+}
+
+#[test]
+fn plugin_list_modal_renders_and_enter_selects() {
+    let mut rt = configured_runtime();
+    open_list_modal(&mut rt);
+    rt.frame(0.0);
+    assert!(rt.state.plugin_modal.is_some());
+    assert!(rt.find("plugin-modal").is_some(), "modal overlay renders");
+    assert!(rt.find("plugin-modal-item-0").is_some());
+    assert!(rt.find("plugin-modal-item-1").is_some());
+
+    // Down moves the highlight, Enter picks "beta".
+    rt.key(bare_key(Key::Down));
+    rt.key(bare_key(Key::Enter));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.plugin_modal.is_none(), "modal closes on select");
+    let logs = rt.state.plugins.logs("modal-demo");
+    assert!(
+        logs.iter().any(|entry| entry.message == "picked:beta"),
+        "lua on_select fired with beta: {logs:?}"
+    );
+}
+
+#[test]
+fn plugin_list_modal_click_selects_item() {
+    let mut rt = configured_runtime();
+    open_list_modal(&mut rt);
+    rt.frame(0.0);
+    let (x, y) = rt.find("plugin-modal-item-0").expect("first item row");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1.0 / 60.0);
+    let logs = rt.state.plugins.logs("modal-demo");
+    assert!(
+        logs.iter().any(|entry| entry.message == "picked:alpha"),
+        "clicking the row fires on_select: {logs:?}"
+    );
+}
+
+#[test]
+fn plugin_input_modal_submits_typed_text() {
+    let mut rt = configured_runtime();
+    rt.update(|s, tx| {
+        let _ = s.plugins.load_inline(
+            "input-demo",
+            r#"
+            kern.commands.register({ id = "i.open", title = "Open Input", run = function()
+                kern.ui.open_modal({
+                    id = "i1", kind = "input", title = "Name",
+                    placeholder = "type here",
+                    on_submit = function(e) kern.log.info("submitted:" .. tostring(e.text)) end,
+                })
+            end })
+            "#,
+            &[],
+        );
+        s.refresh_plugin_snapshot();
+        s.plugins.run_command("i.open", None);
+        let effects = s.plugins.take_effects();
+        s.apply_plugin_effects(effects, tx);
+    });
+    rt.frame(0.0);
+    assert!(rt.find("plugin-modal").is_some());
+
+    for key in [text_key("h"), text_key("i")] {
+        rt.key(key);
+    }
+    rt.key(bare_key(Key::Enter));
+    rt.frame(1.0 / 60.0);
+    let logs = rt.state.plugins.logs("input-demo");
+    assert!(
+        logs.iter().any(|entry| entry.message == "submitted:hi"),
+        "lua on_submit received the typed text: {logs:?}"
+    );
+}
+
+#[test]
+fn plugin_badges_render_in_header_and_sidebar() {
+    let mut rt = configured_runtime();
+    rt.update(|s, _| crate::load_demo_plugins(s));
+    rt.frame(0.0);
+    assert!(
+        rt.find("header-badge-demo-badge").is_some(),
+        "header badge pill renders"
+    );
+    assert!(
+        rt.find("sidebar-badge-0-demo-sb").is_some(),
+        "sidebar badge pill renders"
+    );
+}
+
+#[test]
+fn settings_plugins_page_renders_plugins_permissions_and_logs() {
+    let mut rt = configured_runtime();
+    rt.update(|s, _| crate::load_demo_plugins(s));
+    rt.key(command_key(Key::Command(',')));
+    rt.frame(0.5 / 60.0);
+
+    rt.with_window("settings", |settings| {
+        settings.frame(1.0 / 60.0);
+        let (x, y) = settings
+            .find("settings-nav-plugins")
+            .expect("plugins nav row");
+        settings.pointer_down(x, y);
+        settings.pointer_up(x, y);
+        settings.frame(2.0 / 60.0);
+        assert_eq!(settings.state.settings_section, SettingsSection::Plugins);
+
+        for key in [
+            "plugins-git-input",
+            "plugins-controls-enabled",
+            "plugins-controls-hot-reload",
+            "plugin-demo-header",
+            "plugin-perm-demo-pty.write",
+        ] {
+            assert!(settings.find(key).is_some(), "missing element {key}");
+        }
+
+        // The toggle row renders; expanding the section shows the demo plugin's entries.
+        // (The row sits below the fold of the small settings window, so expansion is
+        // driven through the same state the row's on_press writes.)
+        assert!(settings.find("plugin-demo-logs-toggle").is_some());
+        settings.update(|s, _| {
+            s.plugin_expanded_logs.insert(String::from("demo"));
+        });
+        settings.frame(3.0 / 60.0);
+        assert!(settings.find("plugin-demo-logs").is_some());
+        let has_entry = settings.elements().into_iter().any(|element| {
+            element
+                .text
+                .as_deref()
+                .is_some_and(|t| t.contains("demo plugin ready"))
+        });
+        assert!(has_entry, "log entries render in the expanded section");
+    })
+    .expect("settings shared window");
+}
+
+#[test]
+fn settings_plugins_empty_state_shows_plugins_path() {
+    let mut rt = configured_runtime();
+    rt.key(command_key(Key::Command(',')));
+    rt.frame(0.5 / 60.0);
+    rt.with_window("settings", |settings| {
+        settings.update(|s, _| {
+            s.settings_section = SettingsSection::Plugins;
+        });
+        settings.frame(1.0 / 60.0);
+        assert!(settings.find("plugins-empty-state").is_some());
+    })
+    .expect("settings shared window");
+}

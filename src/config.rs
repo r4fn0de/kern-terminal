@@ -117,6 +117,12 @@ pub struct Config {
     pub sidebar: bool,
     /// Width of the session sidebar in points.
     pub sidebar_width: f32,
+    /// Whether the Lua plugin system is enabled.
+    pub plugins_enabled: bool,
+    /// Whether saving a plugin file reloads it without a restart.
+    pub plugin_hot_reload: bool,
+    /// The plugin-registered custom theme applied over the terminal palette, by name.
+    pub custom_theme: Option<String>,
 }
 
 impl Default for Config {
@@ -139,14 +145,17 @@ impl Default for Config {
             smooth_scrolling: true,
             sidebar: true,
             sidebar_width: SIDEBAR_DEFAULT_W,
+            plugins_enabled: true,
+            plugin_hot_reload: true,
+            custom_theme: None,
         }
     }
 }
 
 fn bool_value(value: &str) -> Option<bool> {
     match value.trim().to_ascii_lowercase().as_str() {
-        "true" | "yes" | "1" => Some(true),
-        "false" | "no" | "0" => Some(false),
+        "true" | "yes" | "1" | "on" => Some(true),
+        "false" | "no" | "0" | "off" => Some(false),
         _ => None,
     }
 }
@@ -178,10 +187,19 @@ fn window_value(value: &str) -> Option<WindowFrame> {
 
 impl Config {
     pub fn path() -> Option<PathBuf> {
-        let dir = std::env::var_os("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))?;
-        Some(dir.join("kern").join("config.conf"))
+        #[cfg(test)]
+        {
+            Some(std::env::temp_dir().join("kern-terminal-test-config.conf"))
+        }
+        #[cfg(not(test))]
+        {
+            let dir = std::env::var_os("XDG_CONFIG_HOME")
+                .map(PathBuf::from)
+                .or_else(|| {
+                    std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config"))
+                })?;
+            Some(dir.join("kern").join("config.conf"))
+        }
     }
 
     pub fn load() -> Self {
@@ -270,6 +288,16 @@ impl Config {
                         self.sidebar_width = width.clamp(SIDEBAR_MIN_W, SIDEBAR_MAX_W);
                     }
                 }
+                "plugins_enabled" => {
+                    self.plugins_enabled = bool_value(value).unwrap_or(self.plugins_enabled);
+                }
+                "plugin_hot_reload" => {
+                    self.plugin_hot_reload = bool_value(value).unwrap_or(self.plugin_hot_reload);
+                }
+                "custom_theme" => {
+                    self.custom_theme = (!value.is_empty() && !value.eq_ignore_ascii_case("none"))
+                        .then(|| value.to_string());
+                }
                 _ => {}
             }
         }
@@ -325,6 +353,12 @@ impl Config {
             out.push_str(&format!("shell = {}\n", quoted(shell)));
         }
         out.push_str(&format!("copy_on_select = {}\n", self.copy_on_select));
+        out.push_str(&format!("plugins_enabled = {}\n", self.plugins_enabled));
+        out.push_str(&format!("plugin_hot_reload = {}\n", self.plugin_hot_reload));
+        match &self.custom_theme {
+            Some(theme) => out.push_str(&format!("custom_theme = {}\n", quoted(theme))),
+            None => out.push_str("custom_theme = none\n"),
+        }
         out
     }
 
@@ -386,6 +420,9 @@ mod tests {
             smooth_scrolling: false,
             sidebar: false,
             sidebar_width: 300.0,
+            plugins_enabled: false,
+            plugin_hot_reload: false,
+            custom_theme: Some(String::from("midnight")),
         };
         let formatted = config.format();
         let mut round_trip = Config::default();
@@ -407,6 +444,9 @@ mod tests {
         assert_eq!(round_trip.smooth_scrolling, config.smooth_scrolling);
         assert_eq!(round_trip.sidebar, config.sidebar);
         assert_eq!(round_trip.sidebar_width, config.sidebar_width);
+        assert_eq!(round_trip.plugins_enabled, config.plugins_enabled);
+        assert_eq!(round_trip.plugin_hot_reload, config.plugin_hot_reload);
+        assert_eq!(round_trip.custom_theme, config.custom_theme);
 
         config.font = None;
         config.font_size = 30.0;
@@ -416,5 +456,21 @@ mod tests {
         assert_eq!(clamped.font, None);
         assert_eq!(clamped.font_size, 24.0);
         assert_eq!(clamped.opacity, 0.60);
+
+        config.custom_theme = None;
+        config.plugins_enabled = true;
+        let mut round_trip2 = Config::default();
+        round_trip2.apply(&config.format());
+        assert_eq!(round_trip2.custom_theme, None);
+        assert!(round_trip2.plugins_enabled);
+    }
+
+    #[test]
+    fn parses_plugin_keys() {
+        let mut config = Config::default();
+        config.apply("plugins_enabled = no\nplugin_hot_reload = off\ncustom_theme = \"dracula\"\n");
+        assert!(!config.plugins_enabled);
+        assert!(!config.plugin_hot_reload);
+        assert_eq!(config.custom_theme.as_deref(), Some("dracula"));
     }
 }
