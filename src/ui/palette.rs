@@ -25,6 +25,7 @@ fn native_shortcut(action: NativeAction) -> Option<&'static str> {
         NativeAction::JumpPrevPrompt => Some("⌘↑"),
         NativeAction::JumpNextPrompt => Some("⌘↓"),
         NativeAction::CopyLastOutput | NativeAction::CopyLastCommand => None,
+        NativeAction::CommandActions => None,
     }
 }
 

@@ -6,6 +6,7 @@
 
 use std::io::{Read, Write};
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::{Duration, Instant};
 
 use ghostty_vt::Terminal;
 use ghostty_vt::mouse;
@@ -40,6 +41,7 @@ pub struct CommandBlock {
     pub end: Option<usize>,
     pub exit_code: Option<i32>,
     pub command: Option<String>,
+    pub elapsed: Option<Duration>,
 }
 
 struct PendingShell {
@@ -96,6 +98,8 @@ pub struct Session {
     /// The command block being filled by the current prompt.
     current_block: Option<CommandBlock>,
     block_seq: usize,
+    command_started_at: Option<Instant>,
+    completed_long_command: Option<(Duration, i32)>,
     /// When plugins subscribe to `output`, pty bytes accumulate here per drain cycle.
     pub capture_plugin_output: bool,
     plugin_output: Vec<u8>,
@@ -144,6 +148,8 @@ impl Session {
             blocks: std::collections::VecDeque::new(),
             current_block: None,
             block_seq: 0,
+            command_started_at: None,
+            completed_long_command: None,
             capture_plugin_output: false,
             plugin_output: Vec::new(),
             #[cfg(test)]
@@ -327,6 +333,9 @@ impl Session {
                 let row = self.absolute_row();
                 if let Some(block) = &mut self.current_block {
                     block.start = row;
+                    if !block.started {
+                        self.command_started_at = Some(Instant::now());
+                    }
                     block.started = true;
                     if let Some(command) = command {
                         block.command = Some(command);
@@ -650,6 +659,11 @@ impl Session {
         self.fg_command.as_deref()
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_foreground_command_for_test(&mut self, command: Option<&str>) {
+        self.fg_command = command.map(str::to_string);
+    }
+
     /// Takes the bell flag, if a BEL arrived.
     pub fn take_bell(&mut self) -> bool {
         std::mem::take(&mut self.bell)
@@ -709,6 +723,7 @@ impl Session {
         if self.current_block.as_ref().is_some_and(|b| b.started) {
             self.finish_block(None);
         }
+        self.command_started_at = None;
         self.block_seq += 1;
         let row = self.absolute_row();
         self.current_block = Some(CommandBlock {
@@ -720,6 +735,7 @@ impl Session {
             end: None,
             exit_code: None,
             command: None,
+            elapsed: None,
         });
     }
 
@@ -727,10 +743,42 @@ impl Session {
         if let Some(mut block) = self.current_block.take() {
             block.end = Some(self.absolute_row());
             block.exit_code = exit;
+            if block.started {
+                block.elapsed = self
+                    .command_started_at
+                    .take()
+                    .map(|started| started.elapsed());
+            }
+            if let (Some(duration), Some(code)) = (block.elapsed, exit)
+                && duration >= Duration::from_secs(10)
+            {
+                self.completed_long_command = Some((duration, code));
+            }
             self.blocks.push_back(block);
             while self.blocks.len() > MAX_BLOCKS {
                 self.blocks.pop_front();
             }
+        }
+    }
+
+    /// Takes the newest long command completion waiting for a background notification.
+    pub fn take_long_command(&mut self) -> Option<(Duration, i32)> {
+        self.completed_long_command.take()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn completed_long_command_pending_for_test(&self) -> bool {
+        self.completed_long_command.is_some()
+    }
+
+    /// Moves the running command clock backwards for deterministic scenes and tests.
+    pub fn backdate_command_start_for_scene(&mut self, duration: Duration) {
+        if self
+            .current_block
+            .as_ref()
+            .is_some_and(|block| block.started)
+        {
+            self.command_started_at = Some(Instant::now() - duration);
         }
     }
 
@@ -1475,5 +1523,39 @@ mod tests {
             Some(crate::program_status::ProgramState::Done),
             "a done record unmasked by the next prompt should become observable"
         );
+    }
+
+    #[test]
+    fn command_elapsed_and_long_completion_are_consume_once() {
+        let mut session = Session::new(80, 24).unwrap();
+        session.feed(b"\x1b]133;A\x07$ short\r\n\x1b]133;C\x07");
+        session.backdate_command_start_for_scene(std::time::Duration::from_secs(2));
+        session.feed(b"ok\r\n\x1b]133;D;0\x07");
+        assert_eq!(session.take_long_command(), None);
+
+        session.feed(b"\x1b]133;A\x07$ long\r\n\x1b]133;C\x07");
+        session.backdate_command_start_for_scene(std::time::Duration::from_secs(10));
+        session.feed(b"done\r\n\x1b]133;D;1\x07");
+        let block = session
+            .iter_blocks()
+            .rev()
+            .find(|block| block.end.is_some())
+            .unwrap();
+        assert!(block.elapsed.is_some_and(|elapsed| elapsed.as_secs() >= 10));
+        let (duration, code) = session.take_long_command().expect("long command queued");
+        assert!(duration.as_secs() >= 10);
+        assert_eq!(code, 1);
+        assert_eq!(
+            session.take_long_command(),
+            None,
+            "the notification is consume-once"
+        );
+    }
+
+    #[test]
+    fn unstarted_command_has_no_elapsed() {
+        let mut session = Session::new(80, 24).unwrap();
+        session.feed(b"\x1b]133;A\x07$ prompt");
+        assert!(session.iter_blocks().next_back().unwrap().elapsed.is_none());
     }
 }

@@ -67,6 +67,37 @@ impl FromStr for TabLayout {
     }
 }
 
+/// Whether programs may write the system clipboard through OSC 52.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ClipboardWrite {
+    /// Programs write the clipboard as the sequence intends.
+    #[default]
+    Allow,
+    /// Clipboard writes are dropped; nothing reaches the system clipboard.
+    Deny,
+}
+
+impl ClipboardWrite {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Allow => "allow",
+            Self::Deny => "deny",
+        }
+    }
+}
+
+impl FromStr for ClipboardWrite {
+    type Err = ();
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "allow" => Ok(Self::Allow),
+            "deny" => Ok(Self::Deny),
+            _ => Err(()),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum CursorShape {
     #[default]
@@ -139,6 +170,8 @@ pub struct Config {
     pub action_notices: bool,
     /// Whether background programs may send desktop notifications.
     pub notifications: bool,
+    /// Whether programs may write the system clipboard through OSC 52.
+    pub osc52_clipboard: ClipboardWrite,
     /// Whether trackpad and wheel scrolling glides line by line with momentum.
     pub smooth_scrolling: bool,
     /// Whether supported shells report commands and working directories.
@@ -178,6 +211,7 @@ impl Default for Config {
             cursor_blink: true,
             action_notices: true,
             notifications: true,
+            osc52_clipboard: ClipboardWrite::Allow,
             smooth_scrolling: true,
             shell_integration: true,
             tab_layout: TabLayout::Sidebar,
@@ -326,6 +360,10 @@ impl Config {
                 "notifications" => {
                     self.notifications = bool_value(value).unwrap_or(self.notifications);
                 }
+                "osc52_clipboard" => {
+                    self.osc52_clipboard =
+                        ClipboardWrite::from_str(value).unwrap_or(self.osc52_clipboard);
+                }
                 "smooth_scrolling" => {
                     self.smooth_scrolling = bool_value(value).unwrap_or(self.smooth_scrolling);
                 }
@@ -371,6 +409,10 @@ impl Config {
         out.push_str(&format!("cursor_blink = {}\n", self.cursor_blink));
         out.push_str(&format!("action_notices = {}\n", self.action_notices));
         out.push_str(&format!("notifications = {}\n", self.notifications));
+        out.push_str(&format!(
+            "osc52_clipboard = {}\n",
+            self.osc52_clipboard.as_str()
+        ));
         out.push_str(&format!("smooth_scrolling = {}\n", self.smooth_scrolling));
         out.push_str(&format!("shell_integration = {}\n", self.shell_integration));
         out.push_str(&format!("tab_layout = {}\n", self.tab_layout.as_str()));
@@ -477,6 +519,7 @@ mod tests {
             cursor_blink: false,
             action_notices: false,
             notifications: false,
+            osc52_clipboard: ClipboardWrite::Deny,
             smooth_scrolling: false,
             shell_integration: false,
             tab_layout: TabLayout::Horizontal,
@@ -505,6 +548,7 @@ mod tests {
         assert_eq!(round_trip.cursor_blink, config.cursor_blink);
         assert_eq!(round_trip.action_notices, config.action_notices);
         assert_eq!(round_trip.notifications, config.notifications);
+        assert_eq!(round_trip.osc52_clipboard, config.osc52_clipboard);
         assert_eq!(round_trip.smooth_scrolling, config.smooth_scrolling);
         assert_eq!(round_trip.shell_integration, config.shell_integration);
         assert_eq!(round_trip.tab_layout, config.tab_layout);

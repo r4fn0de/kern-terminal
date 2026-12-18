@@ -173,11 +173,14 @@ fn read_store(data_dir: &std::path::Path) -> serde_json::Map<String, serde_json:
         .unwrap_or_default()
 }
 
-fn write_store(data_dir: &std::path::Path, store: serde_json::Map<String, serde_json::Value>) {
-    let _ = crate::fsutil::write_private_file(
+fn write_store(
+    data_dir: &std::path::Path,
+    store: serde_json::Map<String, serde_json::Value>,
+) -> std::io::Result<()> {
+    crate::fsutil::write_private_file(
         &data_dir.join("store.json"),
         serde_json::to_string(&serde_json::Value::Object(store)).unwrap_or_default(),
-    );
+    )
 }
 
 fn run_process(
@@ -1245,7 +1248,9 @@ pub fn build_kern_table(lua: &Lua, ctx: &ApiContext) -> mlua::Result<Table> {
                 };
                 let mut store = read_store(&ctx.data_dir);
                 store.insert(key, json);
-                write_store(&ctx.data_dir, store);
+                if let Err(err) = write_store(&ctx.data_dir, store) {
+                    return nil_err(lua, &format!("could not persist store: {err}"));
+                }
                 Ok(ok_true())
             })?,
         )?;
@@ -1260,7 +1265,9 @@ pub fn build_kern_table(lua: &Lua, ctx: &ApiContext) -> mlua::Result<Table> {
                 }
                 let mut store = read_store(&ctx.data_dir);
                 store.remove(&key);
-                write_store(&ctx.data_dir, store);
+                if let Err(err) = write_store(&ctx.data_dir, store) {
+                    return nil_err(lua, &format!("could not persist store: {err}"));
+                }
                 Ok(ok_true())
             })?,
         )?;

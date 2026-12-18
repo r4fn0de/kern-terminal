@@ -1297,10 +1297,20 @@ fn ipc_lists_command_blocks() {
     let mut state = State::new();
     state.panes[0]
         .session
-        .feed(b"\x1b]133;A\x1b\\$ true\r\n\x1b]133;C\x1b\\\x1b]133;D;0\x1b\\");
+        .feed(b"\x1b]133;A\x1b\\$ true\r\n\x1b]133;C\x1b\\");
+    state.panes[0]
+        .session
+        .backdate_command_start_for_scene(std::time::Duration::from_millis(2_500));
+    state.panes[0].session.feed(b"\x1b]133;D;0\x1b\\");
     let response = answer(&mut state, r#"{"cmd":"blocks","args":{}}"#);
     assert_eq!(response["ok"], true);
     assert_eq!(response["data"]["blocks"][0]["exit"], 0);
+    assert!(
+        response["data"]["blocks"][0]["elapsed_ms"]
+            .as_u64()
+            .unwrap()
+            >= 2_500
+    );
     let id = response["data"]["blocks"][0]["id"].as_u64().unwrap();
     let response = answer(
         &mut state,
@@ -1829,5 +1839,413 @@ fn app_icon_transitions_animate_on_tab_switch_and_poll_change() {
         mid_header_poll.opacity > 0.0 && mid_header_poll.opacity < 0.98,
         "header icon should animate on poll() change, got opacity={}",
         mid_header_poll.opacity
+    );
+}
+
+fn command_visual_runtime() -> rune::Runtime<State> {
+    let mut state = State::new();
+    {
+        let session = &mut state.pane_mut().session;
+        session.feed(
+            b"\x1b]133;A\x07$ ls src\r\n\x1b]133;C;cmdline_url=ls%20src\x07main.rs ui.rs\r\n\x1b]133;D;0\x07\x1b]133;A\x07",
+        );
+        session.feed(
+            b"$ cargo check\r\n\x1b]133;C;cmdline_url=cargo%20check\x07error[E0308]: mismatched types\r\n\x1b]133;D;1\x07\x1b]133;A\x07",
+        );
+        session.feed(b"$ cargo test\r\n\x1b]133;C;cmdline_url=cargo%20test\x07");
+        session.backdate_command_start_for_scene(std::time::Duration::from_millis(12_400));
+        session.feed(
+            b"running 168 tests\r\ntest result: ok. 168 passed\r\n\x1b]133;D;0\x07\x1b]133;A\x07$ ",
+        );
+    }
+    state.refresh();
+    let mut rt = rune::Runtime::new(state, view, (900.0, 560.0), rune::Env::new(true, 1.0));
+    rt.on_key = Some(on_key);
+    rt.frame(0.0);
+    rt
+}
+
+fn has_key(rt: &rune::Runtime<State>, key: &str) -> bool {
+    rt.elements()
+        .iter()
+        .any(|element| element.key.as_deref() == Some(key))
+}
+
+fn menu_item<'a>(menu: &'a rune::PopupMenu, id: &str) -> &'a rune::PopupItem {
+    menu.entries()
+        .iter()
+        .find_map(|entry| match entry {
+            rune::PopupEntry::Item(item) if item.id() == id => Some(item),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("missing menu item {id}"))
+}
+
+#[test]
+fn finished_commands_show_marks_and_duration_but_idle_prompt_does_not() {
+    let rt = command_visual_runtime();
+    assert!(has_key(&rt, "cmd-success-0-1"));
+    assert!(has_key(&rt, "cmd-error-0-2"));
+    assert!(has_key(&rt, "cmd-success-0-3"));
+    assert!(has_key(&rt, "cmd-duration-0-3"));
+    assert!(
+        !has_key(&rt, "cmd-success-0-4"),
+        "the unstarted prompt has no mark"
+    );
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|element| element.key.as_deref() == Some("cmd-duration-0-3")
+                && element.text.as_deref() == Some("12.4s")),
+        "deterministic long-command duration label"
+    );
+}
+
+#[test]
+fn command_marks_are_suppressed_on_alt_screen_and_mouse_tracking() {
+    for sequence in [b"\x1b[?1049h".as_slice(), b"\x1b[?1000h".as_slice()] {
+        let mut rt = command_visual_runtime();
+        rt.update(|s, _| {
+            s.pane_mut().session.feed(sequence);
+            s.pane_mut().session.flush_events_for_test();
+            s.refresh();
+        });
+        for step in 1..=20 {
+            rt.frame(step as f64 / 60.0);
+        }
+        assert!(
+            rt.elements().iter().all(|element| !element
+                .key
+                .as_deref()
+                .is_some_and(|key| key.starts_with("cmd-"))),
+            "command chrome hidden for {sequence:?}"
+        );
+    }
+}
+
+#[test]
+fn hovering_prompt_reveals_actions_and_copy_command_uses_the_menu() {
+    let clip = rune::clipboard::memory();
+    let mut rt = command_visual_runtime();
+    rt.use_clipboard(&clip);
+    let (x, y) = rt.find("row-0-0").expect("first prompt row");
+    rt.pointer_move(x, y);
+    rt.frame(0.0);
+    assert_eq!(rt.state.pane().hovered_prompt, Some(1));
+    let (x, y) = rt.find("cmd-actions-0-1").expect("hover command actions");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.0);
+    let menu = rt.popup_menu().expect("command menu");
+    assert!(menu_item(menu, "copy-command").is_enabled());
+    assert!(menu_item(menu, "copy-output").is_enabled());
+    assert!(menu_item(menu, "run-again").is_enabled());
+    rt.resolve_popup(Some("copy-command")).unwrap();
+    rt.frame(0.0);
+    assert_eq!(clip.text().as_deref().map(String::as_str), Some("ls src"));
+
+    rt.pointer_move(x, y);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(2.0 / 60.0);
+    rt.resolve_popup(Some("copy-output")).unwrap();
+    rt.frame(3.0 / 60.0);
+    assert_eq!(
+        clip.text().as_deref().map(String::as_str),
+        Some(
+            "main.rs ui.rs
+"
+        )
+    );
+
+    rt.pointer_move(5.0, 5.0);
+    for step in 4..=24 {
+        rt.frame(step as f64 / 60.0);
+    }
+    assert_eq!(rt.state.pane().hovered_prompt, None);
+    assert!(!has_key(&rt, "cmd-actions-0-1"));
+}
+
+#[test]
+fn command_actions_do_not_cover_a_long_filled_prompt() {
+    let mut state = State::new();
+    let prompt = format!("$ {}", "x".repeat(76));
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(b"\x1b]133;A\x07");
+    bytes.extend_from_slice(prompt.as_bytes());
+    bytes.extend_from_slice(b"\r\n\x1b]133;C\x07done\r\n\x1b]133;D;0\x07\x1b]133;A\x07$ ");
+    state.pane_mut().session.feed(&bytes);
+    state.refresh();
+    let mut rt = rune::Runtime::new(state, view, (900.0, 560.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+
+    let (x, y) = rt.find("row-0-0").expect("filled prompt row");
+    rt.pointer_move(x, y);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.pane().hovered_prompt, Some(1));
+    assert!(
+        !has_key(&rt, "cmd-actions-0-1"),
+        "the actions button is omitted instead of covering prompt text"
+    );
+}
+
+#[test]
+fn secondary_press_in_output_targets_that_command_menu() {
+    let mut rt = command_visual_runtime();
+    let (x, y) = rt.find("row-0-1").expect("first output row");
+    rt.secondary_down(x, y);
+    rt.secondary_up(x, y);
+    rt.frame(0.0);
+    let menu = rt.popup_menu().expect("context command menu");
+    assert_eq!(menu_item(menu, "copy-command").title(), "Copy Command");
+    assert!(menu_item(menu, "run-again").is_enabled());
+}
+
+fn feed_multiline_command(s: &mut State) {
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(b"\x1b]133;A\x07$ long\r\n\x1b]133;C;cmdline_url=long\x07");
+    for n in 0..45 {
+        bytes.extend_from_slice(format!("line-{n:02}\r\n").as_bytes());
+    }
+    bytes.extend_from_slice(b"\x1b]133;D;0\x07\x1b]133;A\x07$ ");
+    s.pane_mut().session.feed(&bytes);
+    s.refresh();
+}
+
+fn open_last_menu(rt: &mut rune::Runtime<State>) {
+    rt.update(|s, tx| s.open_last_command_menu(tx));
+    rt.frame(0.0);
+    assert!(rt.popup_menu().is_some(), "last command menu opens");
+}
+
+#[test]
+fn select_output_covers_scrollback_and_copy_or_click_clears_it() {
+    let clip = rune::clipboard::memory();
+    let mut state = State::new();
+    feed_multiline_command(&mut state);
+    let mut rt = rune::Runtime::new(state, view, (900.0, 560.0), rune::Env::new(true, 1.0));
+    rt.on_key = Some(on_key);
+    rt.use_clipboard(&clip);
+    rt.frame(0.0);
+
+    open_last_menu(&mut rt);
+    rt.resolve_popup(Some("copy-output")).unwrap();
+    rt.frame(0.0);
+    let copied = clip
+        .text()
+        .as_deref()
+        .map(String::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    assert!(copied.starts_with(
+        "line-00
+"
+    ));
+    assert!(
+        copied.contains(
+            "line-44
+"
+        ),
+        "copy output includes scrollback beyond one viewport"
+    );
+
+    open_last_menu(&mut rt);
+    rt.resolve_popup(Some("select-output")).unwrap();
+    rt.frame(0.0);
+    let selected = rt.state.selected_text();
+    assert!(selected.starts_with("line-00\n"));
+    assert!(
+        selected.contains("line-44\n"),
+        "selection includes output beyond one viewport"
+    );
+    let (start, end, _) = rt
+        .state
+        .pane()
+        .block_selection
+        .clone()
+        .expect("block selection");
+    assert!(end > start + rt.state.rows() as usize);
+
+    rt.update(|s, _| {
+        s.pane_mut().session.scroll_to(0);
+        s.refresh();
+    });
+    rt.frame(0.0);
+    assert!(
+        rt.state.pane().block_selection.is_some(),
+        "scrolling keeps the captured selection"
+    );
+    assert_eq!(
+        crate::ui::terminal::row_selection(rt.state.pane(), 1),
+        Some((0, rt.state.pane().session.cols)),
+        "output rows paint as selected after scrolling back to the top"
+    );
+    assert_eq!(
+        crate::ui::terminal::row_selection(rt.state.pane(), 0),
+        None,
+        "the prompt row itself is not part of the output selection"
+    );
+
+    rt.key(command_c());
+    rt.frame(0.0);
+    assert_eq!(
+        clip.text().as_deref().map(String::len),
+        Some(selected.len())
+    );
+    assert!(
+        rt.state.pane().block_selection.is_none(),
+        "Cmd+C clears the block selection"
+    );
+
+    open_last_menu(&mut rt);
+    rt.resolve_popup(Some("select-output")).unwrap();
+    rt.frame(0.0);
+    assert!(rt.state.pane().block_selection.is_some());
+    let (x, y) = rt.find("row-0-0").expect("terminal row");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.0);
+    assert!(
+        rt.state.pane().block_selection.is_none(),
+        "ordinary click clears it"
+    );
+}
+
+#[test]
+fn select_output_is_cleared_when_alt_screen_starts() {
+    let mut state = State::new();
+    feed_multiline_command(&mut state);
+    let mut rt = rune::Runtime::new(state, view, (900.0, 560.0), rune::Env::new(true, 1.0));
+    rt.on_key = Some(on_key);
+    rt.frame(0.0);
+
+    open_last_menu(&mut rt);
+    rt.resolve_popup(Some("select-output")).unwrap();
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.pane().block_selection.is_some());
+
+    rt.update(|s, _| {
+        s.pane_mut().session.feed(b"\x1b[?1049h");
+        s.pane_mut().session.flush_events_for_test();
+        s.refresh();
+    });
+    rt.frame(2.0 / 60.0);
+    assert!(
+        rt.state.pane().block_selection.is_none(),
+        "entering the alternate screen clears command selection"
+    );
+    assert!(rt.state.pane().hovered_prompt.is_none());
+}
+
+#[test]
+fn empty_output_disables_copy_and_select_output() {
+    let mut state = State::new();
+    state.pane_mut().session.feed(
+        b"\x1b]133;A\x07$ true\r\n\x1b]133;C;cmdline_url=true\x07\x1b]133;D;0\x07\x1b]133;A\x07$ ",
+    );
+    state.refresh();
+    let mut rt = rune::Runtime::new(state, view, (900.0, 560.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    open_last_menu(&mut rt);
+    let menu = rt.popup_menu().unwrap();
+    assert!(!menu_item(menu, "copy-output").is_enabled());
+    assert!(!menu_item(menu, "select-output").is_enabled());
+}
+
+#[test]
+fn unsafe_run_again_is_disabled_and_safe_run_again_only_inserts_for_review() {
+    let mut state = State::new();
+    state.pane_mut().session.feed(
+        b"\x1b]133;A\x07$ echo\r\n\x1b]133;C;cmdline_url=echo%0Ahi\x07done\r\n\x1b]133;D;0\x07\x1b]133;A\x07$ ",
+    );
+    state.refresh();
+    let mut rt = rune::Runtime::new(state, view, (900.0, 560.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    open_last_menu(&mut rt);
+    assert!(!menu_item(rt.popup_menu().unwrap(), "run-again").is_enabled());
+    rt.resolve_popup(None).unwrap();
+    rt.frame(0.0);
+
+    let mut rt = command_visual_runtime();
+    rt.update(|s, _| {
+        // The newest finished command is `cargo test`; the current prompt is idle.
+        assert!(
+            s.pane()
+                .session
+                .iter_blocks()
+                .next_back()
+                .is_some_and(|block| !block.started)
+        );
+    });
+    open_last_menu(&mut rt);
+    assert!(menu_item(rt.popup_menu().unwrap(), "run-again").is_enabled());
+    rt.resolve_popup(Some("run-again")).unwrap();
+    rt.frame(0.0);
+    let written: Vec<u8> = rt.state.pane().session.written.concat();
+    assert!(
+        written
+            .windows(b"cargo test".len())
+            .any(|window| window == b"cargo test"),
+        "command is inserted for review: {written:?}"
+    );
+    assert!(
+        !written
+            .windows(b"cargo test\r".len())
+            .any(|window| window == b"cargo test\r")
+            && !written
+                .windows(b"cargo test\n".len())
+                .any(|window| window == b"cargo test\n"),
+        "no Return is synthesized"
+    );
+}
+
+#[test]
+fn poll_consumes_long_command_completion_even_when_active() {
+    let mut state = State::new();
+    state
+        .pane_mut()
+        .session
+        .feed(b"\x1b]133;A\x07$ long\r\n\x1b]133;C\x07");
+    state
+        .pane_mut()
+        .session
+        .backdate_command_start_for_scene(std::time::Duration::from_secs(11));
+    state.pane_mut().session.feed(b"done\r\n\x1b]133;D;0\x07");
+    assert!(
+        state
+            .pane()
+            .session
+            .completed_long_command_pending_for_test()
+    );
+    let mut rt = rune::Runtime::new(state, view, (900.0, 560.0), rune::Env::new(true, 1.0));
+    rt.update(|s, tx| {
+        crate::poll(s, 0.0, tx);
+    });
+    assert!(
+        !rt.state
+            .pane()
+            .session
+            .completed_long_command_pending_for_test()
+    );
+}
+
+#[test]
+fn command_chrome_is_suppressed_for_a_foreground_program() {
+    let mut rt = command_visual_runtime();
+    rt.update(|s, _| {
+        s.pane_mut()
+            .session
+            .set_foreground_command_for_test(Some("less"));
+    });
+    for step in 1..=20 {
+        rt.frame(step as f64 / 60.0);
+    }
+    assert!(
+        rt.elements().iter().all(|element| !element
+            .key
+            .as_deref()
+            .is_some_and(|key| key.starts_with("cmd-"))),
+        "command chrome hidden while a foreground program owns the shell"
     );
 }

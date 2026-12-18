@@ -27,7 +27,7 @@ use rune::tok::TextStyle;
 use rune::{AppSpec, Cx, El, MenuItem, SystemMaterial, Tx, Waker, col, row, text};
 use rune_kit::{Button, ControlSize, Kit, Toast, ToastRegion};
 
-use crate::config::{Config, SIDEBAR_MAX_W, SIDEBAR_MIN_W, TabLayout};
+use crate::config::{ClipboardWrite, Config, SIDEBAR_MAX_W, SIDEBAR_MIN_W, TabLayout};
 use crate::input::{on_ime, on_key, on_key_capture};
 use crate::platform::notify;
 use crate::program_status::ProgramSummary;
@@ -389,9 +389,8 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             if inactive {
                 meta.unread = true;
             }
-            if i == s.active {
-                let screen = s.panes[i].session.snapshot();
-                s.panes[i].screen = screen;
+            if group == active_group {
+                s.panes[i].refresh_screen();
             }
         }
         let title = s.panes[i].session.title.clone();
@@ -474,8 +473,22 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                 notify_status(&summary);
             }
         }
+        if let Some((duration, code)) = s.panes[i].session.take_long_command()
+            && s.config.notifications
+            && group != active_group
+        {
+            let seconds = duration.as_secs_f32();
+            let title = if code == 0 {
+                "Command finished"
+            } else {
+                "Command failed"
+            };
+            notify(title, &format!("{seconds:.1}s · exit {code}"));
+        }
         if i == s.active {
-            if let Some(text) = s.panes[i].session.take_clipboard() {
+            if let Some(text) = s.panes[i].session.take_clipboard()
+                && s.config.osc52_clipboard == ClipboardWrite::Allow
+            {
                 tx.copy(text);
                 s.notify_action("Copied", tx);
                 changed = true;
@@ -618,6 +631,21 @@ fn spec() -> AppSpec<State> {
         scenes: &[
             ("demo", |s: &mut State| {
                 s.pane_mut().session.feed_demo();
+                s.refresh();
+            }),
+            ("commands", |s: &mut State| {
+                let session = &mut s.pane_mut().session;
+                session.feed(
+                    b"\x1b]133;A\x07$ ls src\r\n\x1b]133;C;cmdline_url=ls%20src\x07main.rs ui.rs\r\n\x1b]133;D;0\x07\x1b]133;A\x07",
+                );
+                session.feed(
+                    b"$ cargo check\r\n\x1b]133;C;cmdline_url=cargo%20check\x07error[E0308]: mismatched types\r\n\x1b]133;D;1\x07\x1b]133;A\x07",
+                );
+                session.feed(b"$ cargo test\r\n\x1b]133;C;cmdline_url=cargo%20test\x07");
+                session.backdate_command_start_for_scene(std::time::Duration::from_millis(12_400));
+                session.feed(
+                    b"running 168 tests\r\ntest result: ok. 168 passed\r\n\x1b]133;D;0\x07\x1b]133;A\x07$ ",
+                );
                 s.refresh();
             }),
             ("history", |s: &mut State| {

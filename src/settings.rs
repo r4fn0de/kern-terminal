@@ -1331,7 +1331,7 @@ fn plugins_content(s: &State, k: &Kit) -> Vec<El> {
                         .control_size(ControlSize::Mini)
                         .on_press(|_s: &mut State| {
                             if let Some(dir) = crate::plugins::manifest::plugins_dir() {
-                                crate::platform::open_url(&dir.to_string_lossy());
+                                crate::platform::open_path(&dir.to_string_lossy());
                             }
                         })
                         .build(k),

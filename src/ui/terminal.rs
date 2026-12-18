@@ -20,6 +20,19 @@ pub(crate) fn selection_cols(
     Some((from, to.max(from + 1)))
 }
 
+/// The row highlight for either a scrollback-wide command-output selection or the
+/// ordinary viewport-cell selection. `viewport_top_cache` is refreshed outside the
+/// per-cell paint path.
+pub(crate) fn row_selection(pane: &Pane, y: u16) -> Option<(u16, u16)> {
+    if let Some((start, end, _)) = &pane.block_selection {
+        let row = pane.viewport_top_cache + y as usize;
+        if row >= *start && row < *end {
+            return Some((0, pane.session.cols));
+        }
+    }
+    selection_cols(pane.selection, pane.session.cols, y)
+}
+
 pub(crate) fn style_at(line: &Line, col: usize) -> RowStyle {
     let start = line.offsets[col];
     line.runs
@@ -88,8 +101,7 @@ pub(crate) fn cell_paint(
 ) -> (Color, Option<Color>) {
     let pane = &s.panes[index];
     let x = visual_col(line, col);
-    let selected =
-        selection_cols(pane.selection, pane.session.cols, y).is_some_and(|(a, b)| x >= a && x < b);
+    let selected = row_selection(pane, y).is_some_and(|(a, b)| x >= a && x < b);
     let active = index == s.active;
     let current = s.search.as_ref().map(|search| search.current).unwrap_or(0);
     let search_hit = active.then(|| {
@@ -294,8 +306,32 @@ pub(crate) fn pane_grid(s: &State, index: usize, k: &Kit, colors: Colors) -> El 
         })
         .on_drag(move |s: &mut State, drag, tx| s.on_drag(index, drag, tx))
         .on_drag_end(move |s: &mut State, outcome, tx| s.on_drag_end(index, outcome, tx))
-        .on_secondary_press_local(move |s: &mut State, _ev, tx| s.on_press_up(index, tx))
+        .on_secondary_press_local(move |s: &mut State, ev, tx| {
+            s.on_press_up(index, tx);
+            if s.panes[index].session.mouse_tracking() {
+                return;
+            }
+            let row = (ev.y / s.cell[1].max(1.0)).floor().max(0.0) as u16;
+            if let Some(block_id) =
+                crate::ui::command_blocks::context_block_at(&s.panes[index], row)
+            {
+                let target =
+                    crate::ui::command_blocks::command_target_id(&s.panes[index], block_id);
+                s.open_command_menu(target, ev.window(), tx);
+            }
+        })
         .on_middle_press(move |s: &mut State, tx: &mut Tx| s.on_press_up(index, tx))
+        .on_hover_change(move |s: &mut State, inside, tx| {
+            if !inside {
+                if let Some(pane) = s.panes.get_mut(index) {
+                    if pane.hovered_prompt.take().is_none() {
+                        tx.live_only();
+                    }
+                } else {
+                    tx.live_only();
+                }
+            }
+        })
         .on_pointer_move_local(move |s: &mut State, ev, tx| s.on_pointer_move(index, ev, tx))
         .on_wheel(move |s: &mut State, ev, tx| s.on_wheel(index, ev, tx));
 
@@ -311,7 +347,7 @@ pub(crate) fn pane_grid(s: &State, index: usize, k: &Kit, colors: Colors) -> El 
 
     for (y, line) in pane.screen.lines.iter().enumerate() {
         let y16 = y as u16;
-        let selection = selection_cols(pane.selection, pane.session.cols, y16);
+        let selection = row_selection(pane, y16);
         let current = s.search.as_ref().map(|search| search.current).unwrap_or(0);
         let row_matches = if index == s.active {
             s.matches
@@ -499,5 +535,5 @@ pub(crate) fn pane_grid(s: &State, index: usize, k: &Kit, colors: Colors) -> El 
         );
     }
 
-    cell
+    crate::ui::command_blocks::decorate(cell, s, index, k, line_h)
 }

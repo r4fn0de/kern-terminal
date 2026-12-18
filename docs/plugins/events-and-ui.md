@@ -23,6 +23,9 @@ Notes:
 
 - `output` can be high-volume; keep handlers cheap and remember the 50 ms
   watchdog budget.
+- `output` additionally requires the `pty.read` permission, since the terminal's
+  text can contain secrets; subscribing with only `events` receives every other
+  event but never this one.
 - `prompt_start` doesn't carry the cwd; track it from `cwd_change` if you need
   both (the `git-status-badge` example does exactly this).
 - `tab_open`/`tab_close` payload `id` is the tab index.

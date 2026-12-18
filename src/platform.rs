@@ -10,14 +10,29 @@ pub(crate) fn notify(title: &str, body: &str) {
         .spawn();
 }
 
+/// Opens a web URL with the system handler. Only `http`/`https` reach it: terminal links
+/// are already restricted to them, and this keeps it that way for every future caller.
 pub(crate) fn open_url(url: &str) {
+    if !url.starts_with("https://") && !url.starts_with("http://") {
+        eprintln!("kern: refusing to open a non-web URL: {url}");
+        return;
+    }
+    open_target(url);
+}
+
+/// Reveals a local path in the file manager (a directory or file the user already owns).
+pub(crate) fn open_path(path: &str) {
+    open_target(path);
+}
+
+fn open_target(target: &str) {
     let opener = if cfg!(target_os = "macos") {
         "open"
     } else {
         "xdg-open"
     };
-    if let Err(err) = std::process::Command::new(opener).arg(url).spawn() {
-        eprintln!("kern: could not open {url}: {err}");
+    if let Err(err) = std::process::Command::new(opener).arg(target).spawn() {
+        eprintln!("kern: could not open {target}: {err}");
     }
 }
 

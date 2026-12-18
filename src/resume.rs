@@ -84,8 +84,30 @@ pub fn now() -> u64 {
         .unwrap_or_default()
 }
 
+#[cfg(test)]
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// Compares a digest with its lowercase hex encoding in constant time: every byte of the
+/// digest is always mixed in, so a matching prefix leaks nothing. The caller already
+/// guarantees `mac_hex` is 64 lowercase-hex characters.
+fn mac_eq(digest: &[u8], mac_hex: &str) -> bool {
+    let mut diff = u8::from(mac_hex.len() != digest.len() * 2);
+    for (i, byte) in digest.iter().enumerate() {
+        let high = mac_hex.as_bytes().get(i * 2).copied().unwrap_or(0);
+        let low = mac_hex.as_bytes().get(i * 2 + 1).copied().unwrap_or(0);
+        diff |= byte ^ ((unhex(high) << 4) | unhex(low));
+    }
+    diff == 0
+}
+
+fn unhex(b: u8) -> u8 {
+    match b {
+        b'0'..=b'9' => b - b'0',
+        b'a'..=b'f' => b - b'a' + 10,
+        _ => 0,
+    }
 }
 
 fn valid_value(value: &str) -> bool {
@@ -140,7 +162,7 @@ pub fn handle_report(
     hasher.update(payload.as_bytes());
     hasher.update(b":");
     hasher.update(token.as_bytes());
-    if hex(&hasher.finalize()) != mac.to_ascii_lowercase() {
+    if !mac_eq(&hasher.finalize(), &mac.to_ascii_lowercase()) {
         return Outcome::Ignored;
     }
 
@@ -248,6 +270,24 @@ mod tests {
 
     fn encoded(text: &str) -> String {
         STANDARD.encode(text)
+    }
+
+    #[test]
+    fn mac_eq_accepts_only_the_exact_digest() {
+        let digest = [0xabu8; 32];
+        let good = hex(&digest);
+        assert!(mac_eq(&digest, &good));
+
+        // One flipped nibble anywhere fails.
+        for i in 0..64 {
+            let mut bad = good.clone().into_bytes();
+            bad[i] = if bad[i] == b'a' { b'b' } else { b'a' };
+            let bad = String::from_utf8(bad).unwrap();
+            assert!(!mac_eq(&digest, &bad), "flipped nibble {i} accepted");
+        }
+
+        assert!(!mac_eq(&digest, "ab"));
+        assert!(!mac_eq(&digest, ""));
     }
 
     #[test]

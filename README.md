@@ -89,7 +89,14 @@ The integration reports command boundaries, command text, exit codes, and the wo
 
 That metadata powers command blocks in scrollback, accurate working-directory inheritance for
 new tabs and splits, workspace restore, `⌘↑` / `⌘↓` prompt navigation, and the Command Palette
-actions for copying the last command or its output. Set this in the configuration to turn it off:
+actions for copying the last command or its output. Finished commands show a small green success
+dot or red failure dash in the gutter. Commands lasting at least two seconds show their duration
+when there is empty space on the prompt row. Hover a command prompt or right-click inside its
+output for **Copy Command**, **Copy Output**, **Select Output**, and **Run Again…**; Run Again
+only inserts text at an idle shell prompt so you can review it before pressing Return. In a
+background tab, commands lasting at least ten seconds can post a generic completion notification
+when notifications are enabled. These annotations are hidden while an alternate-screen or
+mouse-aware terminal application owns the grid. Set this in the configuration to turn it off:
 
 ```conf
 shell_integration = false
@@ -129,6 +136,7 @@ smooth_scrolling = true
 shell_integration = true
 copy_on_select = false
 notifications = true
+osc52_clipboard = allow     # allow | deny: whether programs may write the clipboard
 restore_session = true
 resume_trust = claude,nvim   # programs allowed to resume
 ```

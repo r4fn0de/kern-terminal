@@ -1,4 +1,5 @@
 pub mod app_icon;
+pub mod command_blocks;
 pub mod icons;
 pub mod palette;
 pub mod plugin_modal;

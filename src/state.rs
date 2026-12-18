@@ -82,6 +82,26 @@ pub(crate) struct Pane {
     pub(crate) weight: f32,
     /// The working directory last emitted as a plugin `cwd_change`, for change detection.
     pub(crate) plugin_cwd: Option<String>,
+    /// Stable identity for delayed command-block actions while pane indexes shift.
+    pub(crate) token: std::rc::Rc<()>,
+    /// The command block whose prompt row is hovered.
+    pub(crate) hovered_prompt: Option<usize>,
+    /// Scrollback-wide command output selection: absolute [start, end) plus its captured text.
+    pub(crate) block_selection: Option<(usize, usize, String)>,
+    /// Viewport top cached once per refresh so cell painting never re-enters ghostty.
+    pub(crate) viewport_top_cache: usize,
+}
+
+impl Pane {
+    /// Re-reads the terminal screen and drops command chrome state owned by a TUI.
+    pub(crate) fn refresh_screen(&mut self) {
+        self.screen = self.session.snapshot();
+        self.viewport_top_cache = self.session.viewport_top();
+        if self.session.alt_screen() || self.session.mouse_tracking() {
+            self.block_selection = None;
+            self.hovered_prompt = None;
+        }
+    }
 }
 
 pub struct State {
@@ -229,6 +249,10 @@ impl State {
             grid: [0.0; 4],
             weight: 1.0,
             plugin_cwd: None,
+            token: std::rc::Rc::new(()),
+            hovered_prompt: None,
+            block_selection: None,
+            viewport_top_cache: 0,
         };
         State {
             panes: vec![pane],
@@ -540,7 +564,7 @@ impl State {
         let (fg, bg, cursor, ansi) = self.theme_bytes(dark);
         for pane in &mut self.panes {
             pane.session.apply_theme(dark, fg, bg, cursor, ansi);
-            pane.screen = pane.session.snapshot();
+            pane.refresh_screen();
         }
         self.refresh();
         true
@@ -651,14 +675,13 @@ impl State {
 
     pub(crate) fn resnapshot_panes(&mut self) {
         for index in 0..self.panes.len() {
-            self.panes[index].screen = self.panes[index].session.snapshot();
+            self.panes[index].refresh_screen();
         }
         self.find_matches();
     }
 
     pub(crate) fn refresh(&mut self) {
-        let screen = self.pane_mut().session.snapshot();
-        self.pane_mut().screen = screen;
+        self.pane_mut().refresh_screen();
         self.find_matches();
     }
 
@@ -841,6 +864,7 @@ impl State {
                             "start": block.start,
                             "end": block.end,
                             "command": block.command,
+                            "elapsed_ms": block.elapsed.map(|elapsed| elapsed.as_millis() as u64),
                             "exit": block.exit_code,
                             "running": block.started && block.end.is_none(),
                         })
@@ -928,7 +952,7 @@ impl State {
         let history = self.pane().session.history_rows();
         let top = row.saturating_sub(rows / 3).min(history);
         self.pane_mut().session.scroll_to(top);
-        self.pane_mut().screen = self.pane_mut().session.snapshot();
+        self.pane_mut().refresh_screen();
         self.find_matches();
         let line = row.saturating_sub(top);
         let current = self
@@ -1155,6 +1179,10 @@ impl State {
             grid: [0.0; 4],
             weight: 1.0,
             plugin_cwd: None,
+            token: std::rc::Rc::new(()),
+            hovered_prompt: None,
+            block_selection: None,
+            viewport_top_cache: 0,
         };
         self.tab_meta_mut(group);
         self.panes.insert(at, pane);
@@ -1596,8 +1624,7 @@ impl State {
         }
         self.panes[index].session.resize(cols, rows, cell_w, cell_h);
         // Every pane redraws, not just the focused one: a resize reflows them all.
-        let screen = self.panes[index].session.snapshot();
-        self.panes[index].screen = screen;
+        self.panes[index].refresh_screen();
         if index == self.active {
             self.find_matches();
         }
@@ -1730,6 +1757,7 @@ impl State {
             }
             _ => {
                 self.pane_mut().selection = None;
+                self.pane_mut().block_selection = None;
                 self.sel_anchor = Some((index, cell, [ev.window_x, ev.window_y]));
             }
         }
@@ -1854,6 +1882,16 @@ impl State {
 
     /// Hover motion for programs using any-event mouse tracking.
     pub(crate) fn on_pointer_move(&mut self, index: usize, ev: PointerEvent, tx: &mut Tx) {
+        if self.panes.get(index).is_none() {
+            tx.live_only();
+            return;
+        }
+        let row = (ev.y / self.cell[1].max(1.0)).floor().max(0.0) as u16;
+        let hovered = crate::ui::command_blocks::prompt_block_at(&self.panes[index], row);
+        let hover_changed = self.panes[index].hovered_prompt != hovered;
+        if hover_changed {
+            self.panes[index].hovered_prompt = hovered;
+        }
         if self.mouse_down.is_none()
             && self
                 .panes
@@ -1870,7 +1908,9 @@ impl State {
                 mods,
             );
         }
-        tx.live_only();
+        if !hover_changed {
+            tx.live_only();
+        }
     }
 
     /// Double click: select the word under the pointer.
@@ -1884,12 +1924,14 @@ impl State {
         };
         let anchor = (from, cell.1);
         let head = (to.saturating_sub(1), cell.1);
+        self.pane_mut().block_selection = None;
         self.pane_mut().selection = Some(Selection { anchor, head });
     }
 
     /// Triple click: the whole line.
     pub(crate) fn select_line(&mut self, y: u16) {
         let cols = self.cols();
+        self.pane_mut().block_selection = None;
         self.pane_mut().selection = Some(Selection {
             anchor: (0, y),
             head: (cols.saturating_sub(1), y),
@@ -1897,6 +1939,7 @@ impl State {
     }
 
     pub(crate) fn select_all(&mut self) {
+        self.pane_mut().block_selection = None;
         let (cols, rows) = (self.cols(), self.rows());
         self.pane_mut().selection = Some(Selection {
             anchor: (0, 0),
@@ -1905,6 +1948,9 @@ impl State {
     }
 
     pub(crate) fn selected_text(&self) -> String {
+        if let Some((_, _, text)) = &self.pane().block_selection {
+            return text.clone();
+        }
         let Some(sel) = self.pane().selection else {
             return String::new();
         };

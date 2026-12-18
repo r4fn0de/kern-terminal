@@ -40,6 +40,7 @@ opacity = 0.95
 | --- | --- | --- |
 | `shell` | `$SHELL` | the shell to run in new panes |
 | `copy_on_select` | `false` | copy a selection to the clipboard as soon as it is made |
+| `osc52_clipboard` | `allow` | `allow` or `deny`; `deny` drops OSC 52 clipboard writes from programs |
 | `smooth_scrolling` | `true` | trackpad momentum; `false` steps whole lines |
 | `action_notices` | `true` | show a toast for actions such as splitting or balancing |
 | `notifications` | `true` | allow desktop notifications from programs |

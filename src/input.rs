@@ -34,6 +34,7 @@ pub(crate) enum NativeAction {
     JumpNextPrompt,
     CopyLastOutput,
     CopyLastCommand,
+    CommandActions,
 }
 
 const NATIVE_COMMANDS: &[(&str, NativeAction)] = &[
@@ -53,6 +54,7 @@ const NATIVE_COMMANDS: &[(&str, NativeAction)] = &[
     ("Jump to Next Command", NativeAction::JumpNextPrompt),
     ("Copy Last Command Output", NativeAction::CopyLastOutput),
     ("Copy Last Command", NativeAction::CopyLastCommand),
+    ("Last Command Actions", NativeAction::CommandActions),
 ];
 
 /// The palette rows surviving the query: native commands first, then plugin commands.
@@ -174,6 +176,7 @@ pub(crate) fn run_palette_entry(s: &mut State, index: usize, tx: &mut Tx) {
                 s.notify_action("No finished command yet", tx);
             }
         }
+        Todo::Native(NativeAction::CommandActions) => s.open_last_command_menu(tx),
         Todo::Plugin(id) => {
             s.refresh_plugin_snapshot();
             s.plugins.run_command(&id, None);
@@ -507,6 +510,7 @@ pub(crate) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             if !text.is_empty() {
                 tx.copy(text);
                 s.pane_mut().selection = None;
+                s.pane_mut().block_selection = None;
                 s.sel_anchor = None;
                 s.notify_action("Copied", tx);
             } else {
