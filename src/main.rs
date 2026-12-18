@@ -40,7 +40,7 @@ use crate::ui::palette::command_palette;
 use crate::ui::plugin_modal::plugin_modal;
 use crate::ui::sidebar::{session_header, sidebar, sidebar_resize_handle, split_traffic_chrome};
 use crate::ui::tab_bar::horizontal_tab_bar;
-use crate::ui::terminal::tui_surface_bg;
+use crate::ui::terminal::{pane_grid, tui_surface_bg};
 
 pub use state::State;
 pub(crate) use ui::terminal::font;
@@ -65,7 +65,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .filter(|pane| pane.group == s.active_group())
         .nth(1)
         .is_some();
-    let strip = crate::ui::panes::pane_strip(s, &k, colors, pal, dark);
+    let pane_motion_instant = s.pane_motion_instant.get();
 
     let material = |root: El| {
         root.w_full()
@@ -94,7 +94,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     let horizontal = s.tab_layout() == TabLayout::Horizontal;
     let content = if split {
         if !horizontal && !s.config.sidebar {
-            col()
+            let mut content = col()
                 .key("split-terminal")
                 .w_full()
                 .grow(1.0)
@@ -102,9 +102,13 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .min_w(0.0)
                 .min_h(0.0)
                 .child(split_traffic_chrome(&pal, inset))
-                .child(strip)
+                .child(crate::ui::panes::pane_strip(s, &k, colors, pal, dark));
+            if pane_motion_instant {
+                content = content.transition(rune::Transition::none());
+            }
+            content
         } else {
-            strip
+            crate::ui::panes::pane_strip(s, &k, colors, pal, dark)
         }
     } else {
         let terminal = col()
@@ -115,10 +119,13 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             .min_w(0.0)
             .min_h(0.0)
             .padding(8.0)
-            .child(strip);
+            .child(pane_grid(s, s.active, &k, colors));
         let header_inset = (!horizontal && !s.config.sidebar).then_some(inset);
         let mut card = col()
             .key("card")
+            .matched(format!("pane-surface-{}", s.pane().motion_id))
+            .matched_crop()
+            .motion(rune::tok::motion::SNAPPY)
             .w_full()
             .grow(1.0)
             .shrink()
@@ -128,11 +135,23 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             .clip_rounded(10.0)
             .fill(effective_card_bg.alpha(opacity))
             .border(1.0, header_pal.card_border);
+        if pane_motion_instant {
+            card = card.transition(rune::Transition::none());
+        }
         if !horizontal {
             card = card.child(session_header(s, &header_pal, header_dark, header_inset));
         }
-        elevate_card(card.child(terminal), &k, dark)
+        crate::ui::panes::single_pane_strip(
+            s,
+            elevate_card(card.child(terminal), &k, dark).h_full(),
+        )
     };
+    let content = if pane_motion_instant {
+        content.instant_changes()
+    } else {
+        content
+    };
+    s.pane_motion_instant.set(false);
 
     // The window itself is a system material (a blurred backdrop); navigation and the terminal
     // card sit above it.
@@ -338,8 +357,11 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
     let requests: Vec<ipc::Request> = s.ipc.as_ref().map(ipc::Server::drain).unwrap_or_default();
     for request in requests {
-        let response = s.answer_ipc(&request.line);
+        let (response, animates_panes) = s.answer_ipc_with_motion(&request.line);
         let _ = request.reply.send(response);
+        if animates_panes {
+            tx.animated();
+        }
         changed = true;
     }
     if s.settings_query != s.settings_edit.text {
@@ -697,7 +719,6 @@ fn spec() -> AppSpec<State> {
                 s.split();
                 s.split();
                 s.split_below();
-                s.balance_panes();
                 s.focus(3);
                 let home = std::env::var("HOME").unwrap_or_else(|_| String::from("/Users/user"));
                 let project = |name: &str| format!("{home}/Documents/Developer/{name}");

@@ -291,6 +291,11 @@ fn set_ratio_rec(node: &mut Layout, offset: usize, boundary: usize, ratio: f32) 
 }
 
 impl Layout {
+    /// The number of leaf slots this subtree spans along `axis`, accounting for nested gaps.
+    pub(crate) fn span(&self, axis: Axis) -> f32 {
+        span(self, axis)
+    }
+
     pub(crate) fn len(&self) -> usize {
         match self {
             Self::Leaf => 1,

@@ -59,12 +59,13 @@ fn horizontal_tab(s: &State, group: usize, tab_count: usize, k: &Kit) -> El {
     let meta = s.tabs.get(&group);
     let unread = meta.is_some_and(|meta| meta.unread);
     let working = group_working(s, group);
-    let full_title = if panes > 1 {
-        format!("{} ({panes})", s.tab_display_title(group))
+    let display_title = s.tab_display_title(group);
+    let a11y_title = if panes > 1 {
+        format!("{display_title}, {panes} panes")
     } else {
-        s.tab_display_title(group)
+        display_title.clone()
     };
-    let title = compact_tab_title(&full_title).to_string();
+    let title = compact_tab_title(&display_title).to_string();
     let emphasized = active
         || unread
         || bell
@@ -112,8 +113,8 @@ fn horizontal_tab(s: &State, group: usize, tab_count: usize, k: &Kit) -> El {
             pal.row_hover
         })
         .press(pal.row_press)
-        .label(full_title.clone())
-        .help(full_title)
+        .label(a11y_title.clone())
+        .help(a11y_title)
         .on_press(move |s: &mut State, _tx: &mut rune::Tx| s.select_group(group))
         .on_hover_change(move |s: &mut State, inside, _tx: &mut rune::Tx| {
             if inside {

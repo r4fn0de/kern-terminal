@@ -87,6 +87,8 @@ pub(crate) struct Pane {
     pub(crate) plugin_cwd: Option<String>,
     /// Stable identity for delayed command-block actions while pane indexes shift.
     pub(crate) token: std::rc::Rc<()>,
+    /// Stable visual identity across pane insertion, removal and reparenting.
+    pub(crate) motion_id: u64,
     /// The command block whose prompt row is hovered.
     pub(crate) hovered_prompt: Option<usize>,
     /// Scrollback-wide command output selection: absolute [start, end) plus its captured text.
@@ -128,6 +130,12 @@ pub struct State {
     pub(crate) cell: [f32; 2],
     /// Next tab group id; groups keep their id when panes come and go.
     pub(crate) next_group: usize,
+    /// Next stable visual pane id; unlike pane indexes, ids are never reused.
+    pub(crate) next_pane_id: u64,
+    /// One-commit suppression of pane presence and travel during ordinary tab switches.
+    pub(crate) pane_motion_instant: std::cell::Cell<bool>,
+    /// The target width and height of the active pane strip, measured by its layout watcher.
+    pub(crate) pane_area: [f32; 2],
     /// Display scale, for the pixel size the pty and terminal are told.
     pub(crate) scale: f32,
     pub(crate) zoom: f32,
@@ -260,6 +268,7 @@ impl State {
             weight: 1.0,
             plugin_cwd: None,
             token: std::rc::Rc::new(()),
+            motion_id: 0,
             hovered_prompt: None,
             block_selection: None,
             viewport_top_cache: 0,
@@ -277,6 +286,9 @@ impl State {
             restore_ready: cfg!(test) || rune::is_headless(),
             cell: [config.font_size * 0.6, CELL_H],
             next_group: 1,
+            next_pane_id: 1,
+            pane_motion_instant: std::cell::Cell::new(false),
+            pane_area: [0.0, 0.0],
             scale: 2.0,
             zoom: config.zoom,
             caret_opacity: rune::Live::new(1.0),
@@ -441,15 +453,26 @@ impl State {
                 self.tab_meta_mut(group).pinned = pinned;
             }
             HostEffect::CloseTab(group) => self.close_group_or_confirm(group),
-            HostEffect::SplitPane => self.split(),
+            HostEffect::SplitPane => {
+                tx.animated();
+                self.split();
+            }
             HostEffect::ToggleZoom(pane) => {
+                tx.animated();
                 self.focus(pane);
                 self.toggle_zoom();
             }
-            HostEffect::ResizePane { pane, delta } => self.resize_pane(pane, delta),
-            HostEffect::BalancePanes => self.balance_panes(),
+            HostEffect::ResizePane { pane, delta } => {
+                tx.animated();
+                self.resize_pane(pane, delta);
+            }
+            HostEffect::BalancePanes => {
+                tx.animated();
+                self.balance_panes();
+            }
             HostEffect::ClosePane(index) => {
                 if index < self.panes.len() && self.panes.len() > 1 {
+                    tx.animated();
                     self.focus(index);
                     self.close_pane();
                 }
@@ -698,8 +721,9 @@ impl State {
         self.find_matches();
     }
 
-    /// Answers one JSON-line request from the control socket.
-    pub(crate) fn answer_ipc(&mut self, line: &str) -> String {
+    /// Answers IPC and reports whether the command should animate pane layout.
+    pub(crate) fn answer_ipc_with_motion(&mut self, line: &str) -> (String, bool) {
+        let mut animate = false;
         let response = match serde_json::from_str::<serde_json::Value>(line) {
             Ok(request) => {
                 let cmd = request
@@ -711,13 +735,21 @@ impl State {
                     .cloned()
                     .unwrap_or(serde_json::Value::Null);
                 match self.run_ipc_command(cmd, &args) {
-                    Ok(data) => serde_json::json!({ "ok": true, "data": data }),
+                    Ok(data) => {
+                        animate = matches!(cmd, "split" | "close" | "zoom" | "resize" | "balance");
+                        serde_json::json!({ "ok": true, "data": data })
+                    }
                     Err(err) => serde_json::json!({ "ok": false, "error": err }),
                 }
             }
             Err(err) => serde_json::json!({ "ok": false, "error": format!("bad request: {err}") }),
         };
-        response.to_string()
+        (response.to_string(), animate)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn answer_ipc(&mut self, line: &str) -> String {
+        self.answer_ipc_with_motion(line).0
     }
 
     /// A pane argument from the CLI: an explicit index, else the focused pane.
@@ -1170,6 +1202,9 @@ impl State {
         session.apply_cursor_prefs(self.config.cursor_style, self.config.cursor_blink);
         session.seed_cwd(cwd);
         let same_group = group == self.active_group();
+        if !fit || !same_group {
+            self.pane_motion_instant.set(true);
+        }
         let split_insert = if fit && same_group {
             self.group_ordinal(self.active).map(|ordinal| {
                 let before_weights: Vec<f32> = self
@@ -1219,10 +1254,12 @@ impl State {
             weight: 1.0,
             plugin_cwd: None,
             token: std::rc::Rc::new(()),
+            motion_id: self.next_pane_id,
             hovered_prompt: None,
             block_selection: None,
             viewport_top_cache: 0,
         };
+        self.next_pane_id = self.next_pane_id.wrapping_add(1);
         self.tab_meta_mut(group);
         if fit && self.window_focused {
             self.panes[self.active].session.send_focus(false);
@@ -1246,7 +1283,9 @@ impl State {
                 if !layout.valid(count) {
                     *layout = crate::pane_layout::Layout::legacy(&before_weights);
                 }
-                layout.split(ordinal, axis);
+                if layout.split(ordinal, axis) {
+                    self.balance_group(group);
+                }
             }
             self.fit_all();
         }
@@ -1509,10 +1548,12 @@ impl State {
             self.cancel_rename();
         }
         if group_indexes.is_empty() {
+            self.pane_motion_instant.set(true);
             if self.active >= self.panes.len() {
                 self.active = self.panes.len() - 1;
             }
         } else {
+            self.balance_group(closed_group);
             let ordinal = closed_ordinal.min(group_indexes.len() - 1);
             self.active = group_indexes[ordinal];
         }
@@ -1582,6 +1623,9 @@ impl State {
             self.panes[index].session.acknowledge_program_status();
             if index != self.active {
                 let previous = self.active;
+                if self.panes[previous].group != group {
+                    self.pane_motion_instant.set(true);
+                }
                 if self.window_focused {
                     self.panes[previous].session.send_focus(false);
                 }
@@ -1654,7 +1698,11 @@ impl State {
 
     /// Gives every pane in the tab an equal share within each matching-axis split span.
     pub(crate) fn balance_panes(&mut self) {
-        let group = self.active_group();
+        self.balance_group(self.active_group());
+    }
+
+    /// Balances one tab without disturbing explicit sizes in any other tab.
+    pub(crate) fn balance_group(&mut self, group: usize) {
         for pane in &mut self.panes {
             if pane.group == group {
                 pane.weight = 1.0;
@@ -1679,16 +1727,50 @@ impl State {
         out
     }
 
+    /// Caches the pane strip's target size for the flat absolute pane layout.
+    pub(crate) fn on_pane_area_layout(&mut self, rect: [f32; 4], tx: &mut Tx) {
+        let next = [rect[2].max(0.0), rect[3].max(0.0)];
+        let changed = (self.pane_area[0] - next[0]).abs() > 0.01
+            || (self.pane_area[1] - next[1]).abs() > 0.01;
+        if changed {
+            self.pane_area = next;
+        } else {
+            tx.live_only();
+        }
+    }
+
     /// A split card settled: cache its outer rect for divider hit math without repainting.
-    pub(crate) fn on_card_layout(&mut self, index: usize, rect: [f32; 4], tx: &mut Tx) {
-        if let Some(pane) = self.panes.get_mut(index) {
+    pub(crate) fn on_card_layout(
+        &mut self,
+        index: usize,
+        motion_id: u64,
+        rect: [f32; 4],
+        tx: &mut Tx,
+    ) {
+        if let Some(pane) = self.panes.get_mut(index)
+            && pane.motion_id == motion_id
+        {
             pane.card_rect = rect;
         }
         tx.live_only();
     }
 
     /// A pane's grid settled: remember its rect and refit it.
-    pub(crate) fn on_grid_layout(&mut self, index: usize, rect: [f32; 4], tx: &mut Tx) {
+    pub(crate) fn on_grid_layout(
+        &mut self,
+        index: usize,
+        motion_id: u64,
+        rect: [f32; 4],
+        tx: &mut Tx,
+    ) {
+        let current = self
+            .panes
+            .get(index)
+            .is_some_and(|pane| pane.motion_id == motion_id);
+        if !current {
+            tx.live_only();
+            return;
+        }
         let grid_changed = self.panes.get(index).is_some_and(|pane| pane.grid != rect);
         if let Some(pane) = self.panes.get_mut(index) {
             pane.grid = rect;

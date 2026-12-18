@@ -1,6 +1,6 @@
 //! One independently framed terminal pane in a split layout.
 
-use rune::{Color, El, LineCap, Shape, TextStyle, Tx, canvas, col, row, text};
+use rune::{Color, El, LineCap, Shape, Spring, TextStyle, Transition, Tx, canvas, col, row, text};
 use rune_kit::Kit;
 
 use crate::program_status::ProgramState;
@@ -113,6 +113,7 @@ fn action_button(
         .radius(6.0)
         .border(1.0, pal.card_border)
         .fill(Color::TRANSPARENT)
+        .transition(Transition::none())
         .hover(pal.row_hover)
         .press(pal.row_press)
         .role("button")
@@ -163,7 +164,12 @@ fn pane_header(s: &State, index: usize, dark: bool, header_pal: ChromePalette) -
                     .color(header_pal.text_muted),
             )
     } else {
-        app_icon(kind, &format!("pane-app-icon-{index}"), 16.0, dark)
+        app_icon(
+            kind,
+            &format!("pane-app-icon-{}", pane.motion_id),
+            16.0,
+            dark,
+        )
     };
 
     let mut title = row()
@@ -332,8 +338,18 @@ pub(crate) fn pane_card(
         .map(|[r, g, b]| (0.2126 * r as f32 + 0.7152 * g as f32 + 0.0722 * b as f32) < 128.0)
         .unwrap_or(dark);
     let header_pal = chrome_palette(header_dark);
+    let motion_id = pane.motion_id;
     let card = col()
-        .key(format!("pane-card-{index}"))
+        .key(format!("pane-card-{}", pane.motion_id))
+        .matched(format!("pane-surface-{}", pane.motion_id))
+        .matched_crop()
+        .motion(rune::tok::motion::SNAPPY)
+        .transition(if s.pane_motion_instant.get() {
+            Transition::none()
+        } else {
+            Transition::opacity().combined(Transition::scale(0.97))
+        })
+        .transition_motion(rune::tok::motion::SNAPPY, Spring::new(0.18, 0.0))
         .w_full()
         .h_full()
         .min_w(0.0)
@@ -342,7 +358,7 @@ pub(crate) fn pane_card(
         .clip_rounded(9.0)
         .fill(base_bg.alpha(opacity))
         .border(1.0, header_pal.card_border)
-        .on_layout_tx(move |s: &mut State, rect, tx| s.on_card_layout(index, rect, tx))
+        .on_layout_tx(move |s: &mut State, rect, tx| s.on_card_layout(index, motion_id, rect, tx))
         .child(pane_header(s, index, header_dark, header_pal))
         .child(
             col()
@@ -353,7 +369,7 @@ pub(crate) fn pane_card(
                 .min_h(0.0)
                 .px(8.0)
                 .pb(8.0)
-                .child(pane_grid(s, index, k, colors)),
+                .child(pane_grid(s, index, k, colors).opacity(if active { 1.0 } else { 0.65 })),
         );
     elevate_card(card, k, dark)
 }

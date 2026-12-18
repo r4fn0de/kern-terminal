@@ -1,4 +1,4 @@
-use rune::{Color, El, Icon, LineCap, Shadow, Shape, Spring, Transition, canvas, col, icon};
+use rune::{Color, El, Icon, LineCap, Shadow, Shape, Spring, Transition, canvas, col, el, icon};
 
 use crate::plugins::AppIconReg;
 use crate::theme::color;
@@ -641,6 +641,7 @@ pub(crate) fn custom_app_icon(reg: &AppIconReg, slot: &str, size: f32, dark: boo
         .w(size)
         .h(size)
         .center()
+        .animated_changes()
         .motion(icon_motion())
         .transition(icon_replace_transition())
         .transition_motion(icon_motion(), Spring::new(0.22, 0.0))
@@ -689,6 +690,7 @@ pub(crate) fn app_icon(kind: AppKind, slot: &str, size: f32, dark: bool) -> El {
         .w(size)
         .h(size)
         .center()
+        .animated_changes()
         .motion(icon_motion())
         .transition(icon_replace_transition())
         .transition_motion(icon_motion(), Spring::new(0.22, 0.0))
@@ -703,6 +705,56 @@ pub(crate) fn app_icon(kind: AppKind, slot: &str, size: f32, dark: bool) -> El {
     .motion(icon_motion())
     .a11y_hidden()
     .child(glyph_el)
+}
+
+/// A front app badge with up to two smaller blank badges peeking out behind it.
+///
+/// The front keeps its existing key and glyph transition across count changes; only the
+/// decorative backplates enter or leave as the pane count changes.
+pub(crate) fn stacked_icon(front: El, slot: &str, size: f32, count: usize, dark: bool) -> El {
+    let depth = count.saturating_sub(1).min(2);
+    let step = 5.0;
+    let mut stack = col()
+        .key(format!("{slot}-stack"))
+        .size(size + step * depth as f32, size);
+    for layer in (1..=depth).rev() {
+        let layer_size = size - 2.0 * layer as f32;
+        let tone = if dark {
+            42 + layer as u8 * 7
+        } else {
+            238 - layer as u8 * 7
+        };
+        let plate = badge_surface(
+            el().key(format!("{slot}-back-{layer}"))
+                .absolute((step + 2.0) * layer as f32, layer as f32)
+                .size(layer_size, layer_size)
+                .radius(5.0),
+            color([tone, tone, tone + 4]),
+            false,
+            false,
+            dark,
+        )
+        .motion(rune::tok::motion::SNAPPY)
+        .transition(Transition::opacity())
+        .a11y_hidden();
+        stack = stack.child(plate);
+    }
+
+    // Shell badges are intentionally translucent on their own. In a stack that would let the
+    // backplates show through the front glyph tile, so give every front badge an exact opaque
+    // backing without changing the badge's own surface treatment.
+    let underlay_tone = if dark { [29, 30, 35] } else { [247, 247, 248] };
+    if depth > 0 {
+        stack = stack.child(
+            el().key(format!("{slot}-front-underlay"))
+                .absolute(0.0, 0.0)
+                .size(size, size)
+                .radius(5.5)
+                .fill(color(underlay_tone))
+                .a11y_hidden(),
+        );
+    }
+    stack.child(front.absolute(0.0, 0.0))
 }
 
 #[cfg(test)]

@@ -10,7 +10,9 @@ use crate::config::{SIDEBAR_MAX_W, SIDEBAR_MIN_W};
 use crate::program_status::{ProgramState, ProgramSummary};
 use crate::state::{State, TAB_H};
 use crate::theme::{ChromePalette, chrome_palette, color as rgb, elevate_selected};
-use crate::ui::app_icon::{AppKind, app_icon, custom_app_icon, detect_app};
+use crate::ui::app_icon::{
+    AppKind, app_icon, custom_app_icon, detect_app, pane_app_kind, stacked_icon,
+};
 use crate::ui::icons::{plus_icon, settings_icon, sidebar_icon};
 
 pub(crate) fn format_age(elapsed: Duration) -> String {
@@ -242,8 +244,21 @@ fn badge_pill(
     pill
 }
 
-/// The session icon: a plugin-registered custom icon wins over the built-in detection.
-pub(crate) fn group_icon(s: &State, group: usize, slot: &str, size: f32, dark: bool) -> El {
+/// The session's front icon: a plugin-registered custom icon wins over built-in detection.
+pub(crate) fn group_front_icon(s: &State, group: usize, slot: &str, size: f32, dark: bool) -> El {
+    if group == s.active_group() && s.panes.iter().filter(|pane| pane.group == group).count() > 1 {
+        let pane = &s.panes[s.active];
+        let command = pane
+            .session
+            .foreground_command()
+            .map(str::to_string)
+            .or_else(|| pane.session.program_status().and_then(|status| status.app));
+        if let Some(reg) = s.plugins.matching_app_icon(command.as_deref(), &pane.title) {
+            return custom_app_icon(&reg, slot, size, dark);
+        }
+        return app_icon(pane_app_kind(pane), slot, size, dark);
+    }
+
     let command = s
         .panes
         .iter()
@@ -260,6 +275,13 @@ pub(crate) fn group_icon(s: &State, group: usize, slot: &str, size: f32, dark: b
         return custom_app_icon(&reg, slot, size, dark);
     }
     app_icon(group_app_kind(s, group), slot, size, dark)
+}
+
+/// The tab icon, stacked when the tab contains several panes.
+pub(crate) fn group_icon(s: &State, group: usize, slot: &str, size: f32, dark: bool) -> El {
+    let count = s.panes.iter().filter(|pane| pane.group == group).count();
+    let front = group_front_icon(s, group, slot, size, dark);
+    stacked_icon(front, slot, size, count, dark)
 }
 
 fn section_header(title: &'static str, count: usize, needs: usize, pal: &ChromePalette) -> El {
@@ -301,10 +323,11 @@ fn session_row(s: &State, group: usize, k: &Kit, pal: &ChromePalette) -> El {
     let age = meta
         .map(|meta| format_age(meta.last_activity.elapsed()))
         .unwrap_or_else(|| String::from("now"));
-    let title = if panes > 1 {
-        format!("{} ({panes})", s.tab_display_title(group))
+    let title = s.tab_display_title(group);
+    let a11y_title = if panes > 1 {
+        format!("{title}, {panes} panes")
     } else {
-        s.tab_display_title(group)
+        title.clone()
     };
     let emphasized = active
         || unread
@@ -410,6 +433,8 @@ fn session_row(s: &State, group: usize, k: &Kit, pal: &ChromePalette) -> El {
             pal.row_hover
         })
         .press(pal.row_press)
+        .label(a11y_title.clone())
+        .help(a11y_title)
         .on_press(move |s: &mut State, _tx: &mut rune::Tx| s.select_group(group))
         .on_hover_change(move |s: &mut State, inside, _tx: &mut rune::Tx| {
             if inside {
@@ -753,7 +778,7 @@ pub(crate) fn session_header(
         .min_w(0.0)
         .center_y()
         .gap(8.0)
-        .child(group_icon(s, group, "header-app-icon", 18.0, dark))
+        .child(group_front_icon(s, group, "header-app-icon", 18.0, dark))
         .child(
             text(s.tab_display_title(group))
                 .font(TextStyle::new(13.0, 600.0))
@@ -790,6 +815,7 @@ pub(crate) fn session_header(
 
     let mut header = row()
         .key("session-header")
+        .animated_changes()
         .w_full()
         .h(TAB_H)
         .center_y()

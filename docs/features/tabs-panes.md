@@ -13,14 +13,18 @@ columns. Every pane owns a shell session, a title, and a working directory.
   [CLI](../reference/cli.md) (focusing a pane focuses its tab); plugins can
   rename and pin tabs through `kern.tabs`.
 - `tab_layout = sidebar` (the default) shows tabs in the sidebar;
-  `tab_layout = horizontal` shows them in the titlebar strip.
+  `tab_layout = horizontal` shows them in the titlebar strip. A tab with
+  several panes stacks blank backplates behind its app icon instead of adding a
+  visible pane count to the title; the count remains in accessibility text.
 
 ## Splitting
 
 `⌘D` splits the focused pane to its right, and `⌘⇧D` splits it below. Splits
-can nest; drag their separators to resize them, or double-click a separator to
-reset that split. `⌘W` closes the focused pane. A tab is a group of panes;
-closing the last pane closes the tab.
+can nest. New splits and closes automatically balance the affected tab,
+accounting for the 6 pt separators so equally deep and nested panes land on the
+same size. Dragging a separator makes that split manual until the next split or
+close; double-click a separator to reset it. `⌘W` closes the focused pane. A
+tab is a group of panes; closing the last pane closes the tab.
 
 Nested splits store ratios in the workspace. Pane **weights** remain part of
 the CLI and plugin API for compatibility and are used to reconstruct older

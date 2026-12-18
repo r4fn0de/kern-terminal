@@ -284,6 +284,7 @@ pub(crate) fn pane_grid(s: &State, index: usize, k: &Kit, colors: Colors) -> El 
     let line_h = terminal_line_height(s.config.font_size, s.zoom, s.config.line_height);
     let grid = pane.grid;
 
+    let motion_id = pane.motion_id;
     let mut cell = col()
         .key(format!("grid-{index}"))
         .w_full()
@@ -292,7 +293,8 @@ pub(crate) fn pane_grid(s: &State, index: usize, k: &Kit, colors: Colors) -> El 
         .shrink()
         .min_w(0.0)
         .min_h(0.0)
-        .on_layout_tx(move |s: &mut State, rect, tx| s.on_grid_layout(index, rect, tx))
+        .instant_changes()
+        .on_layout_tx(move |s: &mut State, rect, tx| s.on_grid_layout(index, motion_id, rect, tx))
         .pointer_buttons([PointerButton::Secondary, PointerButton::Middle])
         .on_any_press(move |s: &mut State, button, ev, tx| s.on_press(index, button, ev, tx))
         .on_pressing_change(move |s: &mut State, pressing, tx| {
