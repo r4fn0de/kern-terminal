@@ -32,6 +32,7 @@ _kern_urlencode() {
 
 _kern_preexec() {
     local rc=$?
+    local LC_ALL=C
     if [[ $BASH_COMMAND == _kern_precmd ]]; then
         return "$rc"
     fi
@@ -56,11 +57,14 @@ _kern_precmd() {
     _kern_running=0
     _kern_urlencode "$PWD"
     builtin printf '\033]7;file://%s\007\033]133;A\007' "$KERN_URLENCODED"
+    _kern_prompt_rc=$rc
     return "$rc"
 }
 
 _kern_ready() {
+    local rc=${_kern_prompt_rc:-0}
     _kern_at_prompt=1
+    return "$rc"
 }
 
 if [[ -z $(builtin trap -p DEBUG) ]]; then

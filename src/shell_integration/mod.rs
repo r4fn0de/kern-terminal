@@ -91,7 +91,7 @@ mod tests {
         child: Box<dyn Child + Send + Sync>,
         rx: Receiver<Vec<u8>>,
         output: Vec<u8>,
-        root: TempDir,
+        _root: TempDir,
         cwd: PathBuf,
         integration_dir: Option<TempDir>,
     }
@@ -250,7 +250,7 @@ mod tests {
             child,
             rx,
             output: Vec::new(),
-            root,
+            _root: root,
             cwd,
             integration_dir: integration_dir.flatten(),
         }
@@ -290,10 +290,10 @@ mod tests {
         let c = contains(&output[before_false..], b"\x1b]133;C").map(|at| before_false + at);
         let d = contains(&output[before_false..], b"\x1b]133;D;1\x07").map(|at| before_false + at);
         let a = contains(&output[before_false..], b"\x1b]133;A\x07").map(|at| before_false + at);
-        assert!(
-            c < d && d < a,
-            "wrong false mark order: c={c:?} d={d:?} a={a:?}"
-        );
+        let (Some(c), Some(d), Some(a)) = (c, d, a) else {
+            panic!("missing false marks: c={c:?} d={d:?} a={a:?}");
+        };
+        assert!(c < d && d < a, "wrong false mark order");
 
         let before_echo = harness.output.len();
         harness.write_line("echo é% /");
@@ -334,13 +334,18 @@ mod tests {
             !harness.output_text().contains("KERN_ORIG"),
             "integration variables leaked into the shell environment"
         );
+        assert_eq!(count(&harness.output, b"\x1b]133;C"), 4);
+        assert_eq!(count(&harness.output, b"\x1b]133;D"), 4);
     }
 
     fn write_zsh_user_files(zdotdir: &Path) {
         for (name, marker) in [
             (".zshenv", "KERN_TEST_ZSHENV"),
             (".zprofile", "KERN_TEST_ZPROFILE"),
-            (".zshrc", "KERN_TEST_ZSHRC"),
+            (
+                ".zshrc",
+                "KERN_TEST_ZSHRC\n_kern_user_precmd() { print USER_RC:$? }\nautoload -Uz add-zsh-hook\nadd-zsh-hook precmd _kern_user_precmd",
+            ),
             (".zlogin", "KERN_TEST_ZLOGIN"),
         ] {
             std::fs::write(zdotdir.join(name), format!("print {marker}\n")).unwrap();
@@ -374,6 +379,79 @@ mod tests {
         }
         assert!(harness.integration_dir.is_some());
         assert_command_cycle(&mut harness);
+        assert!(
+            contains(&harness.output, b"USER_RC:1").is_some(),
+            "the integration precmd hook did not preserve the command status"
+        );
+        let shim = harness
+            .integration_dir
+            .as_ref()
+            .unwrap()
+            .path()
+            .to_string_lossy()
+            .into_owned();
+        assert!(
+            !harness.output_text().contains(&shim),
+            "temporary ZDOTDIR leaked into the shell environment"
+        );
+    }
+
+    #[test]
+    fn shell_integration_zsh_without_original_zdotdir_uses_home_files() {
+        if !available("/bin/zsh") {
+            return;
+        }
+        let root = TempDir::new().unwrap();
+        let home = root.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        write_zsh_user_files(&home);
+        let mut harness = spawn_test_shell(root, "/bin/zsh", true, None, None);
+        assert!(
+            harness.wait_for(b"\x1b]133;A\x07", Duration::from_secs(4)),
+            "zsh never reached an integrated prompt:\n{}",
+            harness.output_text()
+        );
+        harness.pump();
+        assert_eq!(count(&harness.output, b"KERN_TEST_ZSHENV"), 1);
+        assert_eq!(count(&harness.output, b"KERN_TEST_ZPROFILE"), 1);
+        assert_eq!(count(&harness.output, b"KERN_TEST_ZSHRC"), 1);
+        assert_eq!(count(&harness.output, b"KERN_TEST_ZLOGIN"), 1);
+    }
+
+    #[test]
+    fn shell_integration_zsh_follows_user_zdotdir_changes_between_startup_files() {
+        if !available("/bin/zsh") {
+            return;
+        }
+        let root = TempDir::new().unwrap();
+        let initial = root.path().join("initial-zdotdir");
+        let changed = root.path().join("changed-zdotdir");
+        std::fs::create_dir_all(&initial).unwrap();
+        std::fs::create_dir_all(&changed).unwrap();
+        std::fs::write(
+            initial.join(".zshenv"),
+            format!("print KERN_INITIAL_ZSHENV\nZDOTDIR={}\n", changed.display()),
+        )
+        .unwrap();
+        for (name, marker) in [
+            (".zprofile", "KERN_CHANGED_ZPROFILE"),
+            (".zshrc", "KERN_CHANGED_ZSHRC"),
+            (".zlogin", "KERN_CHANGED_ZLOGIN"),
+        ] {
+            std::fs::write(changed.join(name), format!("print {marker}\n")).unwrap();
+        }
+        let mut harness =
+            spawn_test_shell(root, "/bin/zsh", true, Some(initial.into_os_string()), None);
+        assert!(
+            harness.wait_for(b"\x1b]133;A\x07", Duration::from_secs(4)),
+            "zsh never reached an integrated prompt:\n{}",
+            harness.output_text()
+        );
+        harness.pump();
+        assert_eq!(count(&harness.output, b"KERN_INITIAL_ZSHENV"), 1);
+        assert_eq!(count(&harness.output, b"KERN_CHANGED_ZPROFILE"), 1);
+        assert_eq!(count(&harness.output, b"KERN_CHANGED_ZSHRC"), 1);
+        assert_eq!(count(&harness.output, b"KERN_CHANGED_ZLOGIN"), 1);
     }
 
     #[test]

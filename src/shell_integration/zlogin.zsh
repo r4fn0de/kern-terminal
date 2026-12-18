@@ -37,6 +37,7 @@ if [[ -o interactive ]]; then
     }
 
     function _kern_preexec() {
+        local LC_ALL=C
         _kern_running=1
         if (( ${#1} <= 2048 )); then
             _kern_urlencode "$1"

@@ -175,6 +175,7 @@ impl Session {
         cwd: Option<&std::path::Path>,
     ) -> std::io::Result<()> {
         self.pending_shell = None;
+        self.integration_dir = None;
         let Some(first) = argv.first() else {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
