@@ -93,6 +93,11 @@ pub struct State {
     pub(crate) keys: Keys,
     /// Kept from `setup` so a new tab can start its shell and wake the app.
     pub(crate) waker: Option<Waker>,
+    /// Whether deferred restored shells are being started one at a time.
+    pub(crate) restoring: bool,
+    /// Whether restoration may start in this host. Native startup waits for `on_ready`;
+    /// tests and headless captures, where that hook may never run, start through `poll`.
+    pub(crate) restore_ready: bool,
     /// Measured cell size in points; the width comes from the probe, the height from `CELL_H`
     /// and the zoom.
     pub(crate) cell: [f32; 2],
@@ -233,6 +238,8 @@ impl State {
             rename_edit: TextEdit::default(),
             keys: Keys::new().expect("a key encoder"),
             waker: None,
+            restoring: false,
+            restore_ready: cfg!(test) || rune::is_headless(),
             cell: [config.font_size * 0.6, CELL_H],
             next_group: 1,
             scale: 2.0,
@@ -1094,15 +1101,21 @@ impl State {
 
     /// Opens a pane whose shell starts in `cwd`, when one is given.
     pub(crate) fn open_pane_with_cwd(&mut self, group: usize, cwd: Option<&str>) {
-        self.open_pane_spawn(group, cwd, None);
+        self.open_pane_spawn(group, cwd, None, true);
     }
 
     /// Opens a pane that runs `argv` as its first process in `cwd`.
     pub(crate) fn open_program_pane(&mut self, group: usize, argv: &[String], cwd: Option<&str>) {
-        self.open_pane_spawn(group, cwd, Some(argv));
+        self.open_pane_spawn(group, cwd, Some(argv), true);
     }
 
-    fn open_pane_spawn(&mut self, group: usize, cwd: Option<&str>, argv: Option<&[String]>) {
+    fn open_pane_spawn(
+        &mut self,
+        group: usize,
+        cwd: Option<&str>,
+        argv: Option<&[String]>,
+        fit: bool,
+    ) {
         let mut session =
             Session::new(self.cols().max(20), self.rows().max(5)).expect("a terminal");
         if let Some(dark) = self.applied_dark.or(self.observed_dark.get()) {
@@ -1146,8 +1159,19 @@ impl State {
         };
         self.tab_meta_mut(group);
         self.panes.insert(at, pane);
+        if self.restoring {
+            self.reindex_pending_shells();
+        }
         self.active = at;
-        self.fit_all();
+        if fit {
+            self.fit_all();
+        }
+    }
+
+    fn reindex_pending_shells(&mut self) {
+        for (index, pane) in self.panes.iter_mut().enumerate() {
+            pane.session.set_pending_index(index);
+        }
     }
 
     /// Starts (or restarts) one pane's shell, optionally in `cwd`.
@@ -1168,17 +1192,19 @@ impl State {
     /// Rebuilds the saved tabs, panes, widths and focus. The first pane reuses the one
     /// `State::new` made, so the layout always has somewhere to land.
     pub(crate) fn restore_workspace(&mut self, workspace: crate::workspace::Workspace) {
+        let mut seen = std::collections::HashSet::new();
         let tabs: Vec<crate::workspace::SavedTab> = workspace
             .tabs
             .into_iter()
-            .filter(|tab| !tab.panes.is_empty())
+            .filter(|tab| !tab.panes.is_empty() && seen.insert(tab.id))
             .collect();
         let Some(first) = tabs.first() else {
+            self.start_pane_shell(0, None);
             return;
         };
+        let waker = self.waker.take();
         self.panes[0].group = first.id;
         self.panes[0].weight = first.panes[0].weight.clamp(0.2, 8.0);
-        self.start_pane_shell(0, first.panes[0].cwd.as_deref());
         self.panes[0]
             .session
             .set_resume(first.panes[0].resume.clone());
@@ -1187,7 +1213,7 @@ impl State {
                 if tab.id == first.id && position == 0 {
                     continue;
                 }
-                self.open_pane_with_cwd(tab.id, pane.cwd.as_deref());
+                self.open_pane_spawn(tab.id, pane.cwd.as_deref(), None, false);
                 self.panes[self.active].weight = pane.weight.clamp(0.2, 8.0);
                 self.panes[self.active]
                     .session
@@ -1201,6 +1227,43 @@ impl State {
         self.next_group = live.iter().copied().max().unwrap_or(0) + 1;
         self.active = workspace.active_pane.min(self.panes.len() - 1);
         self.zoomed = None;
+        self.fit_all();
+        self.waker = waker;
+        if let Some(waker) = &self.waker {
+            let shell = self.config.shell();
+            for (index, saved) in tabs.iter().flat_map(|tab| &tab.panes).enumerate() {
+                self.panes[index].session.defer_shell(
+                    waker.clone(),
+                    shell.clone(),
+                    index,
+                    saved.cwd.clone(),
+                );
+            }
+        }
+        self.panes[self.active].session.start_pending();
+        self.restoring = self.panes.iter().any(|pane| pane.session.shell_pending());
+    }
+
+    /// Starts one deferred restored shell, preferring the focused pane, then its visible
+    /// tab, then the remaining panes in layout order. Returns whether more remain.
+    pub(crate) fn restore_next(&mut self) -> bool {
+        let active_group = self.active_group();
+        let next = if self.panes[self.active].session.shell_pending() {
+            Some(self.active)
+        } else {
+            self.panes
+                .iter()
+                .position(|pane| pane.group == active_group && pane.session.shell_pending())
+                .or_else(|| {
+                    self.panes
+                        .iter()
+                        .position(|pane| pane.session.shell_pending())
+                })
+        };
+        if let Some(index) = next {
+            self.panes[index].session.start_pending();
+        }
+        self.panes.iter().any(|pane| pane.session.shell_pending())
     }
 
     /// Writes the current layout for the next launch, when session restore is on.
@@ -1263,6 +1326,7 @@ impl State {
         }
         let closed_group = self.panes[self.active].group;
         self.panes.remove(self.active);
+        self.reindex_pending_shells();
         if !self.panes.iter().any(|pane| pane.group == closed_group) {
             self.pending_plugin_events.push((
                 String::from("tab_close"),

@@ -37,6 +37,13 @@ pub struct CommandBlock {
     pub exit_code: Option<i32>,
 }
 
+struct PendingShell {
+    waker: Waker,
+    shell: String,
+    index: usize,
+    cwd: Option<String>,
+}
+
 pub struct Session {
     term: Terminal,
     render: RenderState,
@@ -48,6 +55,7 @@ pub struct Session {
     writer: Option<Box<dyn Write + Send>>,
     child: Option<Box<dyn Child + Send + Sync>>,
     rx: Option<Receiver<Vec<u8>>>,
+    pending_shell: Option<PendingShell>,
 
     pub cols: u16,
     pub rows: u16,
@@ -105,6 +113,7 @@ impl Session {
             writer: None,
             child: None,
             rx: None,
+            pending_shell: None,
             cols,
             rows,
             cell_w: 8,
@@ -142,6 +151,7 @@ impl Session {
         pane: Option<usize>,
         cwd: Option<&std::path::Path>,
     ) -> std::io::Result<()> {
+        self.pending_shell = None;
         let mut cmd = CommandBuilder::new(shell);
         cmd.arg("-l");
         self.prepare_env(&mut cmd, pane, cwd);
@@ -155,6 +165,7 @@ impl Session {
         argv: &[String],
         cwd: Option<&std::path::Path>,
     ) -> std::io::Result<()> {
+        self.pending_shell = None;
         let Some(first) = argv.first() else {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
@@ -389,6 +400,11 @@ impl Session {
         self.term.vt_write(bytes);
     }
 
+    #[cfg(test)]
+    pub(crate) fn flush_events_for_test(&mut self) {
+        self.handle_events();
+    }
+
     /// Fills the screen with a sample session, for headless scenes and snapshots.
     pub fn feed_demo(&mut self) {
         self.term.vt_write(
@@ -401,7 +417,47 @@ impl Session {
         );
     }
 
+    pub(crate) fn defer_shell(
+        &mut self,
+        waker: Waker,
+        shell: String,
+        index: usize,
+        cwd: Option<String>,
+    ) {
+        self.cwd.clone_from(&cwd);
+        self.pending_shell = Some(PendingShell {
+            waker,
+            shell,
+            index,
+            cwd,
+        });
+    }
+
+    pub(crate) fn shell_pending(&self) -> bool {
+        self.pending_shell.is_some()
+    }
+
+    pub(crate) fn set_pending_index(&mut self, index: usize) {
+        if let Some(pending) = &mut self.pending_shell {
+            pending.index = index;
+        }
+    }
+
+    pub(crate) fn start_pending(&mut self) {
+        if let Some(pending) = self.pending_shell.take()
+            && let Err(err) = self.start_shell(
+                pending.waker,
+                &pending.shell,
+                Some(pending.index),
+                pending.cwd.as_deref().map(std::path::Path::new),
+            )
+        {
+            eprintln!("kern: could not start the shell: {err}");
+        }
+    }
+
     pub fn write(&mut self, bytes: &[u8]) {
+        self.start_pending();
         #[cfg(test)]
         self.written.push(bytes.to_vec());
         if let Some(writer) = &mut self.writer {
@@ -575,6 +631,10 @@ impl Session {
     /// Drains custom private-range OSC payloads for plugin `osc_custom` events.
     pub fn take_custom_osc(&mut self) -> Vec<(u32, String)> {
         self.custom_osc.drain(..).collect()
+    }
+
+    pub fn prompt_started(&self) -> bool {
+        self.prompt_started
     }
 
     /// Takes the prompt-start flag set by OSC 133;A.

@@ -787,6 +787,50 @@ fn settings_appearance_tab_layout_switches_to_horizontal() {
 }
 
 #[test]
+fn bell_on_active_tab_is_not_unread_but_background_bell_counts() {
+    let mut rt = configured_runtime();
+    rt.update(|s, _| {
+        s.pane_mut().session.feed(b"\x07");
+        s.pane_mut().session.flush_events_for_test();
+        s.refresh();
+    });
+    rt.frame(0.0);
+
+    assert!(!rt.state.pane().bell);
+    assert!(
+        !rt.elements()
+            .iter()
+            .any(|element| element.text.as_deref() == Some("Needs you")
+                || element.text.as_deref() == Some("1 needs you"))
+    );
+
+    rt.update(|s, _| {
+        s.new_tab();
+        s.panes[0].session.feed(b"\x07");
+        s.panes[0].session.flush_events_for_test();
+        s.refresh();
+    });
+    rt.frame(1.0 / 60.0);
+
+    assert!(rt.state.panes[0].bell);
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|element| element.text.as_deref() == Some("1 needs you"))
+    );
+
+    rt.update(|s, _| s.select_group(0));
+    rt.frame(2.0 / 60.0);
+    assert!(!rt.state.panes[0].bell);
+    assert!(
+        !rt.elements()
+            .iter()
+            .any(|element| element.text.as_deref() == Some("Needs you")
+                || element.text.as_deref() == Some("1 needs you"))
+    );
+}
+
+#[test]
 fn clicking_sidebar_row_selects_group_and_clears_attention() {
     let mut rt = configured_runtime();
     rt.update(|s, _| {
@@ -1081,6 +1125,46 @@ fn workspace_saves_and_restores_layout() {
             .map(crate::resume::ResumeRecord::program),
         Some("nvim")
     );
+}
+
+#[test]
+fn restore_defers_background_shells_and_immediate_input_starts_them() {
+    use std::sync::Arc;
+
+    let mut state = State::new();
+    state.waker = Some(Arc::new(|| {}));
+    state.config.shell = Some(String::from("/bin/sh"));
+    let tab = |id: usize, cwd: &str| crate::workspace::SavedTab {
+        id,
+        panes: vec![crate::workspace::SavedPane {
+            cwd: Some(cwd.to_string()),
+            weight: 1.0,
+            resume: None,
+        }],
+    };
+    state.restore_workspace(crate::workspace::Workspace {
+        tabs: vec![tab(0, "/tmp"), tab(1, "/var"), tab(2, "/"), tab(0, "/")],
+        active_pane: 2,
+    });
+
+    assert_eq!(state.panes.len(), 3);
+    assert_eq!(state.active, 2);
+    assert!(!state.panes[2].session.shell_pending());
+    assert!(state.panes[0].session.shell_pending());
+    assert!(state.panes[1].session.shell_pending());
+    let saved = crate::workspace::Workspace::from_state(&state);
+    assert_eq!(saved.tabs[0].panes[0].cwd.as_deref(), Some("/tmp"));
+    assert_eq!(saved.tabs[1].panes[0].cwd.as_deref(), Some("/var"));
+    assert_eq!(saved.tabs[2].panes[0].cwd.as_deref(), Some("/"));
+
+    state.panes[0].session.write(b"echo immediate\n");
+    assert!(!state.panes[0].session.shell_pending());
+    assert!(state.panes[1].session.shell_pending());
+
+    assert!(!state.restore_next());
+    assert!(state.panes.iter().all(|pane| !pane.session.shell_pending()));
+    state.panes[1].session.start_pending();
+    assert!(state.panes.iter().all(|pane| !pane.session.shell_pending()));
 }
 
 #[test]

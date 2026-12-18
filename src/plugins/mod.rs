@@ -758,8 +758,8 @@ const MAX_LOG_ENTRIES: usize = 100;
 const MAX_CONSECUTIVE_FAILURES: u32 = 5;
 
 pub struct PluginManager {
-    pub sandbox: runtime::Sandbox,
-    pub registry: PluginRegistry,
+    pub sandbox: std::cell::LazyCell<runtime::Sandbox>,
+    pub registry: std::cell::LazyCell<PluginRegistry>,
     pub plugins: HashMap<PluginId, LoadedPlugin>,
     pub shared: Rc<RefCell<PluginShared>>,
     pub snapshot: Rc<RefCell<ContextSnapshot>>,
@@ -776,8 +776,8 @@ impl PluginManager {
     pub fn new() -> Self {
         let (async_tx, async_rx) = channel();
         Self {
-            sandbox: runtime::Sandbox::new().expect("a Lua 5.4 VM"),
-            registry: PluginRegistry::load(),
+            sandbox: std::cell::LazyCell::new(|| runtime::Sandbox::new().expect("a Lua 5.4 VM")),
+            registry: std::cell::LazyCell::new(PluginRegistry::load),
             plugins: HashMap::new(),
             shared: Rc::new(RefCell::new(PluginShared::default())),
             snapshot: Rc::new(RefCell::new(ContextSnapshot::default())),
@@ -829,6 +829,9 @@ impl PluginManager {
 
     /// Starts the hot-reload watcher for the plugins directory.
     pub fn start_watcher(&mut self) {
+        if self.watcher.is_some() {
+            return;
+        }
         #[cfg(test)]
         return;
         #[cfg(not(test))]

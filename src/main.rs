@@ -281,8 +281,9 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
 }
 
 fn setup(s: &mut State, waker: Waker) {
+    startup_mark("setup");
     // Startup IO belongs here rather than in `init`, which must stay instant.
-    apply_config(s, Config::load());
+    apply_config(s, LAUNCH_CONFIG.get().cloned().unwrap_or_else(Config::load));
     if let Some(dark) = s.applied_dark.or(s.observed_dark.get()) {
         s.sync_theme(dark);
     }
@@ -300,13 +301,12 @@ fn setup(s: &mut State, waker: Waker) {
         Some(workspace) => s.restore_workspace(workspace),
         None => s.start_pane_shell(0, None),
     }
+    startup_mark("workspace");
     if s.config.plugins_enabled {
         s.plugins.init(waker.clone());
-        if s.config.plugin_hot_reload {
-            s.plugins.start_watcher();
-        }
         // Startup effects are applied on the first `poll`, where a `Tx` exists.
     }
+    startup_mark("setup_done");
 }
 
 fn notify_status(summary: &ProgramSummary) {
@@ -332,6 +332,12 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         s.settings_query = s.settings_edit.text.clone();
         changed = true;
     }
+    if s.restore_ready && s.restoring {
+        s.restoring = s.restore_next();
+        if s.restoring {
+            tx.wake_after(std::time::Duration::from_millis(16));
+        }
+    }
     if !s.transparent {
         // A transparent window is what lets the system material behind it blur.
         tx.set_window_transparent(true);
@@ -353,6 +359,12 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         }
         changed |= s.panes[i].session.refresh_foreground_command();
         if s.panes[i].session.drain() {
+            if i == s.active && STARTUP.get().is_some() {
+                FIRST_OUTPUT.call_once(|| startup_mark("output"));
+                if s.panes[i].session.prompt_started() {
+                    FIRST_PROMPT.call_once(|| startup_mark("prompt"));
+                }
+            }
             changed = true;
             let inactive = group != active_group;
             let now = std::time::Instant::now();
@@ -391,15 +403,18 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                 ));
             }
         }
-        if s.panes[i].session.take_bell() && !s.panes[i].bell {
-            s.panes[i].bell = true;
+        let rang = s.panes[i].session.take_bell();
+        // A bell is only unread outside the visible tab. Explicit blocked statuses are independent.
+        let unread_bell = group != active_group && (s.panes[i].bell || rang);
+        if s.panes[i].bell != unread_bell {
+            s.panes[i].bell = unread_bell;
             changed = true;
-            if plugins_enabled {
-                s.pending_plugin_events.push((
-                    String::from("bell"),
-                    serde_json::json!({ "pane": i, "tab": group }),
-                ));
-            }
+        }
+        if rang && plugins_enabled {
+            s.pending_plugin_events.push((
+                String::from("bell"),
+                serde_json::json!({ "pane": i, "tab": group }),
+            ));
         }
         if crate::ui::app_icon::pane_app_kind(&s.panes[i]) != icon_before {
             icon_changed = true;
@@ -733,13 +748,42 @@ fn menu_toggle_tab_layout(s: &mut State, tx: &mut Tx) {
     s.toggle_tab_layout(tx);
 }
 
+static LAUNCH_CONFIG: std::sync::OnceLock<Config> = std::sync::OnceLock::new();
+static STARTUP: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+static FIRST_OUTPUT: std::sync::Once = std::sync::Once::new();
+static FIRST_PROMPT: std::sync::Once = std::sync::Once::new();
+
+fn startup_mark(stage: &str) {
+    if let Some(start) = STARTUP.get() {
+        eprintln!("kern-startup {stage} {}", start.elapsed().as_micros());
+    }
+}
+
 fn main() {
+    if std::env::var_os("KERN_STARTUP_TRACE").is_some() {
+        STARTUP.get_or_init(std::time::Instant::now);
+    }
     if let Some(code) = ipc::maybe_run_cli() {
         std::process::exit(code);
     }
     rune::prewarm_gpu();
-    let saved_window = Config::load().window;
-    let mut app = rune::App::new(spec())
+    let saved_window = LAUNCH_CONFIG.get_or_init(Config::load).window;
+    let app = rune::App::new(spec());
+    let handle = app.handle();
+    let mut app = app
+        .on_window(|_| startup_mark("window"))
+        .on_ready(move |_| {
+            startup_mark("frame");
+            handle.update(|s, tx| {
+                s.restore_ready = true;
+                if s.restoring {
+                    tx.wake_after(std::time::Duration::from_millis(1));
+                }
+                if s.config.plugins_enabled && s.config.plugin_hot_reload {
+                    s.plugins.start_watcher();
+                }
+            });
+        })
         .titlebar(rune::Titlebar::new(46.0).traffic_lights(14.0, 19.0))
         .on_key_capture(on_key_capture)
         .on_ime(on_ime)
