@@ -710,7 +710,7 @@ fn command_shift_b_switches_between_sidebar_and_horizontal_layouts() {
     assert!(rt.find("tab-0").is_some());
     assert!(rt.find("tab-1").is_some());
     assert!(rt.find("tab-new").is_some());
-    assert!(rt.find("tab-layout-toggle").is_some());
+    assert!(rt.find("tab-layout-toggle").is_none());
     assert!(rt.find("tab-settings").is_some());
 
     rt.key(chord());
@@ -735,30 +735,19 @@ fn horizontal_layout_places_tabs_in_a_full_width_top_bar() {
     assert!(rt.find("sidebar").is_none());
     assert!(rt.find("session-header").is_none());
     assert!(rt.find("horizontal-tab-bar").is_some());
-    assert_eq!(element_rect(&rt, "horizontal-tab-bar")[3], 46.0);
+    assert_eq!(element_rect(&rt, "horizontal-tab-bar")[3], 52.0);
     assert_eq!(element_rect(&rt, "traffic-space")[2], 82.0);
     assert_eq!(element_rect(&rt, "card")[0], 6.0);
-    assert!(element_rect(&rt, "card")[1] >= 46.0);
-    for key in [
-        "tab-0",
-        "tab-1",
-        "tab-new",
-        "tab-layout-toggle",
-        "tab-settings",
-    ] {
+    assert!(element_rect(&rt, "card")[1] >= 52.0);
+    let tab_rect = element_rect(&rt, "tab-0");
+    assert_eq!(tab_rect[1], 52.0 - (tab_rect[1] + tab_rect[3]));
+    for key in ["tab-0", "tab-1", "tab-new", "tab-settings"] {
         assert!(
             rt.find(key).is_some(),
             "missing horizontal chrome key {key}"
         );
     }
-
-    let (x, y) = rt.find("tab-layout-toggle").expect("layout toggle");
-    rt.pointer_down(x, y);
-    rt.pointer_up(x, y);
-    rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.config.tab_layout, TabLayout::Sidebar);
-    assert!(rt.find("sidebar").is_some());
-    assert!(rt.find("horizontal-tab-bar").is_none());
+    assert!(rt.find("tab-layout-toggle").is_none());
 }
 
 #[test]

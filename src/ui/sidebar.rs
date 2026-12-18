@@ -41,7 +41,12 @@ fn circle_path(x: f32, y: f32, radius: f32) -> Path {
     Path::arc([x, y], radius, 0.0, std::f32::consts::TAU)
 }
 
-pub(crate) fn status_icon(bell: bool, working: bool, unread: bool, pal: &ChromePalette) -> El {
+pub(crate) fn status_icon(
+    bell: bool,
+    working: bool,
+    unread: bool,
+    pal: &ChromePalette,
+) -> Option<El> {
     let shape = if bell {
         let amber = pal.attention;
         Shape::new()
@@ -64,20 +69,17 @@ pub(crate) fn status_icon(bell: bool, working: bool, unread: bool, pal: &ChromeP
                 pal.card_bg,
             )
     } else {
-        Shape::new().stroke_svg(
-            "M3.8 7.2 L6.1 9.4 L10.4 4.7",
-            1.35,
-            LineCap::Round,
-            pal.text_faint,
-        )
+        return None;
     };
-    canvas(shape.view_box(14.0, 14.0))
-        .w(14.0)
-        .h(14.0)
-        .a11y_hidden()
+    Some(
+        canvas(shape.view_box(14.0, 14.0))
+            .w(14.0)
+            .h(14.0)
+            .a11y_hidden(),
+    )
 }
 
-pub(crate) fn program_status_icon(status: &ProgramSummary, pal: &ChromePalette) -> El {
+pub(crate) fn program_status_icon(status: &ProgramSummary, pal: &ChromePalette) -> Option<El> {
     let shape = match status.state {
         ProgramState::Blocked => {
             let amber = pal.attention;
@@ -107,17 +109,14 @@ pub(crate) fn program_status_icon(status: &ProgramSummary, pal: &ChromePalette) 
                 LineCap::Round,
                 pal.card_bg,
             ),
-        ProgramState::Idle => Shape::new().stroke_svg(
-            "M3.8 7.2 L6.1 9.4 L10.4 4.7",
-            1.35,
-            LineCap::Round,
-            pal.text_faint,
-        ),
+        ProgramState::Idle => return None,
     };
-    canvas(shape.view_box(14.0, 14.0))
-        .w(14.0)
-        .h(14.0)
-        .a11y_hidden()
+    Some(
+        canvas(shape.view_box(14.0, 14.0))
+            .w(14.0)
+            .h(14.0)
+            .a11y_hidden(),
+    )
 }
 
 fn status_priority(state: ProgramState) -> u8 {
@@ -336,7 +335,7 @@ fn session_row(s: &State, group: usize, k: &Kit, pal: &ChromePalette) -> El {
             .grow(1.0)
             .min_w(0.0)
     } else {
-        row()
+        let mut content_row = row()
             .grow(1.0)
             .shrink()
             .min_w(0.0)
@@ -376,8 +375,9 @@ fn session_row(s: &State, group: usize, k: &Kit, pal: &ChromePalette) -> El {
                 text(age)
                     .font(TextStyle::new(11.0, 430.0))
                     .color(pal.text_faint),
-            )
-            .child(if s.hovered_tab == Some(group) && s.panes.len() > 1 {
+            );
+        let trailing = if s.hovered_tab == Some(group) && s.panes.len() > 1 {
+            Some(
                 row()
                     .key(format!("sidebar-tab-close-{group}"))
                     .w(16.0)
@@ -393,12 +393,17 @@ fn session_row(s: &State, group: usize, k: &Kit, pal: &ChromePalette) -> El {
                         text("×")
                             .font(TextStyle::new(13.0, 500.0))
                             .color(pal.text_muted),
-                    )
-            } else if let Some(status) = &program {
-                program_status_icon(status, pal)
-            } else {
-                status_icon(bell, working, unread, pal)
-            })
+                    ),
+            )
+        } else if let Some(status) = &program {
+            program_status_icon(status, pal)
+        } else {
+            status_icon(bell, working, unread, pal)
+        };
+        if let Some(trailing) = trailing {
+            content_row = content_row.child(trailing);
+        }
+        content_row
     };
 
     let row_el = row()

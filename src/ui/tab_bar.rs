@@ -5,8 +5,7 @@ use crate::program_status::ProgramState;
 use crate::state::State;
 use crate::theme::{chrome_palette, elevate_selected};
 use crate::ui::sidebar::{
-    group_icon, group_program_status, group_working, program_status_icon, sidebar_glyph,
-    status_icon,
+    group_icon, group_program_status, group_working, program_status_icon, status_icon,
 };
 
 pub(crate) fn compact_tab_title(raw: &str) -> &str {
@@ -73,20 +72,22 @@ fn horizontal_tab(s: &State, group: usize, tab_count: usize, k: &Kit) -> El {
         });
 
     let trailing = if s.hovered_tab == Some(group) && tab_count > 1 {
-        row()
-            .key(format!("tab-close-{group}"))
-            .w(16.0)
-            .h(16.0)
-            .center()
-            .radius(4.0)
-            .hover(pal.row_press)
-            .on_press(move |s: &mut State, _tx: &mut rune::Tx| s.close_group_or_confirm(group))
-            .help("Close tab (⌘W)")
-            .child(
-                text("×")
-                    .font(TextStyle::new(13.0, 500.0))
-                    .color(pal.text_muted),
-            )
+        Some(
+            row()
+                .key(format!("tab-close-{group}"))
+                .w(16.0)
+                .h(16.0)
+                .center()
+                .radius(4.0)
+                .hover(pal.row_press)
+                .on_press(move |s: &mut State, _tx: &mut rune::Tx| s.close_group_or_confirm(group))
+                .help("Close tab (⌘W)")
+                .child(
+                    text("×")
+                        .font(TextStyle::new(13.0, 500.0))
+                        .color(pal.text_muted),
+                ),
+        )
     } else if let Some(status) = &program {
         program_status_icon(status, &pal)
     } else {
@@ -138,8 +139,12 @@ fn horizontal_tab(s: &State, group: usize, tab_count: usize, k: &Kit) -> El {
                 .truncate()
                 .grow(1.0)
                 .min_w(0.0),
-        )
-        .child(trailing);
+        );
+    let tab = if let Some(trailing) = trailing {
+        tab.child(trailing)
+    } else {
+        tab
+    };
     let tab = tab.border(
         1.0,
         if active {
@@ -195,8 +200,9 @@ pub(crate) fn horizontal_tab_bar(s: &State, k: &Kit, dark: bool, traffic_inset: 
     col()
         .key("horizontal-tab-bar")
         .w_full()
-        .h(46.0)
+        .h(52.0)
         .pt(11.0)
+        .pb(11.0)
         .window_drag()
         .child(
             row()
@@ -222,13 +228,6 @@ pub(crate) fn horizontal_tab_bar(s: &State, k: &Kit, dark: bool, traffic_inset: 
                                 s.new_tab();
                                 s.notify_action("New tab", tx);
                             },
-                            &pal,
-                        ))
-                        .child(bar_button(
-                            "tab-layout-toggle",
-                            "Switch to sidebar layout (⌘⇧B)",
-                            sidebar_glyph(pal.text_muted),
-                            |s: &mut State, tx: &mut rune::Tx| s.toggle_tab_layout(tx),
                             &pal,
                         ))
                         .child(bar_button(
