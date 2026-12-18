@@ -557,6 +557,39 @@ fn badge_sheen(shell: bool, light_surface: bool, dark: bool) -> [(f32, Color); 3
     }
 }
 
+pub(crate) fn badge_surface(
+    base: El,
+    background: Color,
+    shell: bool,
+    light_surface: bool,
+    dark: bool,
+) -> El {
+    let border_top = if (shell && !dark) || light_surface {
+        Color::WHITE.alpha(0.35)
+    } else {
+        Color::WHITE.alpha(0.24)
+    };
+    let border_bottom = if (shell && !dark) || light_surface {
+        Color::BLACK.alpha(0.12)
+    } else {
+        Color::BLACK.alpha(0.22)
+    };
+    base.fill(background)
+        .linear_gradient(
+            std::f32::consts::PI,
+            badge_sheen(shell, light_surface, dark),
+        )
+        .border_gradient(1.0, border_top, border_bottom)
+        .box_shadow(Shadow {
+            x: 0.0,
+            y: 1.0,
+            blur: 2.0,
+            spread: 0.0,
+            color: Color::BLACK.alpha(if dark { 0.24 } else { 0.10 }),
+            inset: false,
+        })
+}
+
 pub(crate) fn pane_app_kind(pane: &crate::state::Pane) -> AppKind {
     let osc_app = pane.session.program_status().and_then(|status| status.app);
     detect_app(
@@ -650,16 +683,6 @@ pub(crate) fn app_icon(kind: AppKind, slot: &str, size: f32, dark: bool) -> El {
             | AppKind::Bun
             | AppKind::Zig
     );
-    let border_top = if (shell && !dark) || light_surface {
-        Color::WHITE.alpha(0.35)
-    } else {
-        Color::WHITE.alpha(0.24)
-    };
-    let border_bottom = if (shell && !dark) || light_surface {
-        Color::BLACK.alpha(0.12)
-    } else {
-        Color::BLACK.alpha(0.22)
-    };
     let glyph_el = col()
         .key(format!("{slot}-glyph-{}", kind.key()))
         .absolute(0.0, 0.0)
@@ -670,29 +693,16 @@ pub(crate) fn app_icon(kind: AppKind, slot: &str, size: f32, dark: bool) -> El {
         .transition(icon_replace_transition())
         .transition_motion(icon_motion(), Spring::new(0.22, 0.0))
         .child(icon(icon_for(kind), 11.5).color(glyph));
-    col()
-        .key(slot)
-        .w(size)
-        .h(size)
-        .center()
-        .radius(5.5)
-        .fill(background)
-        .linear_gradient(
-            std::f32::consts::PI,
-            badge_sheen(shell, light_surface, dark),
-        )
-        .border_gradient(1.0, border_top, border_bottom)
-        .box_shadow(Shadow {
-            x: 0.0,
-            y: 1.0,
-            blur: 2.0,
-            spread: 0.0,
-            color: Color::BLACK.alpha(if dark { 0.24 } else { 0.10 }),
-            inset: false,
-        })
-        .motion(icon_motion())
-        .a11y_hidden()
-        .child(glyph_el)
+    badge_surface(
+        col().key(slot).w(size).h(size).center().radius(5.5),
+        background,
+        shell,
+        light_surface,
+        dark,
+    )
+    .motion(icon_motion())
+    .a11y_hidden()
+    .child(glyph_el)
 }
 
 #[cfg(test)]

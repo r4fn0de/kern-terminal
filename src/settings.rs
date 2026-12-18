@@ -8,6 +8,8 @@ use rune_kit::{Button, ControlSize, Kit, SegmentedControl, Switch, TextInput};
 
 use crate::State;
 use crate::config::{Config, CursorShape, TabLayout, ThemeMode};
+use crate::theme::color;
+use crate::ui::app_icon::badge_surface;
 use crate::ui::icons::{
     bell_icon, command_icon, palette_icon, puzzle_icon, sliders_icon, terminal_icon, text_icon,
 };
@@ -235,34 +237,40 @@ fn section_matches(section: SettingsSection, query: &str) -> bool {
             .any(|spec| spec.section == section && row_matches(spec, query))
 }
 
-fn badge(section: SettingsSection, k: &Kit) -> El {
+fn badge(section: SettingsSection, dark: bool) -> El {
     let (fill, ink) = match section {
-        SettingsSection::General | SettingsSection::Shortcuts => (k.c.layer_03, k.c.text_base),
-        SettingsSection::Appearance => (k.c.info.bg, k.c.info.fg),
-        SettingsSection::Typography => (k.c.bg_accent, k.c.submit_fg),
-        SettingsSection::Terminal => (k.c.success.bg, k.c.success.fg),
-        SettingsSection::Notifications => (k.c.warning.bg, k.c.warning.fg),
-        SettingsSection::Plugins => (k.c.danger.bg, k.c.danger.fg),
+        SettingsSection::General => (color([90, 98, 112]), Color::WHITE),
+        SettingsSection::Appearance => (color([48, 106, 219]), Color::WHITE),
+        SettingsSection::Typography => (color([242, 241, 237]), color([20, 20, 22])),
+        SettingsSection::Terminal => (color([29, 131, 87]), Color::WHITE),
+        SettingsSection::Shortcuts => (color([39, 41, 48]), Color::WHITE),
+        SettingsSection::Notifications => (color([245, 168, 48]), color([35, 23, 10])),
+        SettingsSection::Plugins => (color([198, 71, 65]), Color::WHITE),
     };
-    row()
-        .key("badge")
-        .size(22.0, 22.0)
-        .center()
-        .radius(6.0)
-        .fill(fill)
-        .child(match section {
-            SettingsSection::General => sliders_icon(12.5, ink),
-            SettingsSection::Appearance => palette_icon(12.5, ink),
-            SettingsSection::Typography => text_icon(12.5, ink),
-            SettingsSection::Terminal => terminal_icon(12.5, ink),
-            SettingsSection::Notifications => bell_icon(12.5, ink),
-            SettingsSection::Shortcuts => command_icon(12.5, ink),
-            SettingsSection::Plugins => puzzle_icon(12.5, ink),
-        })
-        .a11y_hidden()
+    let light = matches!(
+        section,
+        SettingsSection::Typography | SettingsSection::Notifications
+    );
+    badge_surface(
+        row().key("badge").size(22.0, 22.0).center().radius(6.5),
+        fill,
+        false,
+        light,
+        dark,
+    )
+    .child(match section {
+        SettingsSection::General => sliders_icon(12.5, ink),
+        SettingsSection::Appearance => palette_icon(12.5, ink),
+        SettingsSection::Typography => text_icon(12.5, ink),
+        SettingsSection::Terminal => terminal_icon(12.5, ink),
+        SettingsSection::Notifications => bell_icon(12.5, ink),
+        SettingsSection::Shortcuts => command_icon(12.5, ink),
+        SettingsSection::Plugins => puzzle_icon(12.5, ink),
+    })
+    .a11y_hidden()
 }
 
-fn nav_row(section: SettingsSection, s: &State, k: &Kit, query: &str) -> El {
+fn nav_row(section: SettingsSection, s: &State, k: &Kit, query: &str, dark: bool) -> El {
     let active = query.is_empty() && s.settings_section == section;
     let matches = section_matches(section, query);
     row()
@@ -288,7 +296,7 @@ fn nav_row(section: SettingsSection, s: &State, k: &Kit, query: &str) -> El {
                 s.settings_query.clear();
             }
         })
-        .child(badge(section, k))
+        .child(badge(section, dark))
         .child(
             text(section.title())
                 .font(TextStyle::new(
@@ -323,7 +331,7 @@ fn sidebar(s: &State, k: &Kit, dark: bool) -> El {
         col().w_full().gap(2.0).children(
             sections
                 .iter()
-                .map(|section| nav_row(*section, s, k, &query)),
+                .map(|section| nav_row(*section, s, k, &query, dark)),
         )
     };
 
