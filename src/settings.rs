@@ -8,6 +8,9 @@ use rune_kit::{Button, ControlSize, Kit, SegmentedControl, Switch, TextInput};
 
 use crate::State;
 use crate::config::{Config, CursorShape, TabLayout, ThemeMode};
+use crate::ui::icons::{
+    bell_icon, command_icon, palette_icon, puzzle_icon, sliders_icon, terminal_icon, text_icon,
+};
 
 /// The top-level pages in Settings.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -54,18 +57,6 @@ impl SettingsSection {
             Self::Notifications => "notifications",
             Self::Shortcuts => "shortcuts",
             Self::Plugins => "plugins",
-        }
-    }
-
-    fn badge(self) -> &'static str {
-        match self {
-            Self::General => "⚙",
-            Self::Appearance => "◐",
-            Self::Typography => "Aa",
-            Self::Terminal => ">_",
-            Self::Notifications => "●",
-            Self::Shortcuts => "⌘",
-            Self::Plugins => "⊕",
         }
     }
 }
@@ -253,25 +244,21 @@ fn badge(section: SettingsSection, k: &Kit) -> El {
         SettingsSection::Notifications => (k.c.warning.bg, k.c.warning.fg),
         SettingsSection::Plugins => (k.c.danger.bg, k.c.danger.fg),
     };
-    let size = if matches!(
-        section,
-        SettingsSection::Typography | SettingsSection::Terminal
-    ) {
-        9.5
-    } else {
-        11.0
-    };
     row()
         .key("badge")
         .size(22.0, 22.0)
         .center()
         .radius(6.0)
         .fill(fill)
-        .child(
-            text(section.badge())
-                .font(TextStyle::new(size, 650.0).family(Family::SystemMono))
-                .color(ink),
-        )
+        .child(match section {
+            SettingsSection::General => sliders_icon(12.5, ink),
+            SettingsSection::Appearance => palette_icon(12.5, ink),
+            SettingsSection::Typography => text_icon(12.5, ink),
+            SettingsSection::Terminal => terminal_icon(12.5, ink),
+            SettingsSection::Notifications => bell_icon(12.5, ink),
+            SettingsSection::Shortcuts => command_icon(12.5, ink),
+            SettingsSection::Plugins => puzzle_icon(12.5, ink),
+        })
         .a11y_hidden()
 }
 

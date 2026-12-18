@@ -4,6 +4,7 @@ use rune_kit::Kit;
 use crate::program_status::ProgramState;
 use crate::state::State;
 use crate::theme::{chrome_palette, elevate_selected};
+use crate::ui::icons::{close_icon, plus_icon, settings_icon};
 use crate::ui::sidebar::{
     group_icon, group_program_status, group_working, program_status_icon, status_icon,
 };
@@ -82,11 +83,7 @@ fn horizontal_tab(s: &State, group: usize, tab_count: usize, k: &Kit) -> El {
                 .hover(pal.row_press)
                 .on_press(move |s: &mut State, _tx: &mut rune::Tx| s.close_group_or_confirm(group))
                 .help("Close tab (⌘W)")
-                .child(
-                    text("×")
-                        .font(TextStyle::new(13.0, 500.0))
-                        .color(pal.text_muted),
-                ),
+                .child(close_icon(11.0, pal.text_muted)),
         )
     } else if let Some(status) = &program {
         program_status_icon(status, &pal)
@@ -221,9 +218,7 @@ pub(crate) fn horizontal_tab_bar(s: &State, k: &Kit, dark: bool, traffic_inset: 
                         .child(bar_button(
                             "tab-new",
                             "New tab (⌘T)",
-                            text("+")
-                                .font(TextStyle::new(13.0, 500.0))
-                                .color(pal.text_muted),
+                            plus_icon(13.5, pal.text_muted),
                             |s: &mut State, tx: &mut rune::Tx| {
                                 s.new_tab();
                                 s.notify_action("New tab", tx);
@@ -233,9 +228,7 @@ pub(crate) fn horizontal_tab_bar(s: &State, k: &Kit, dark: bool, traffic_inset: 
                         .child(bar_button(
                             "tab-settings",
                             "Settings (⌘,)",
-                            text("⚙")
-                                .font(TextStyle::new(13.0, 400.0))
-                                .color(pal.text_muted),
+                            settings_icon(14.0, pal.text_muted),
                             |s: &mut State, tx: &mut rune::Tx| s.open_settings(tx),
                             &pal,
                         )),

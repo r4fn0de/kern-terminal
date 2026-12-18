@@ -11,6 +11,7 @@ use crate::program_status::{ProgramState, ProgramSummary};
 use crate::state::{State, TAB_H};
 use crate::theme::{ChromePalette, chrome_palette, color as rgb, elevate_selected};
 use crate::ui::app_icon::{AppKind, app_icon, custom_app_icon, detect_app};
+use crate::ui::icons::{plus_icon, settings_icon, sidebar_icon};
 
 pub(crate) fn format_age(elapsed: Duration) -> String {
     let secs = elapsed.as_secs();
@@ -23,18 +24,6 @@ pub(crate) fn format_age(elapsed: Duration) -> String {
     } else {
         format!("{}d", secs / 86400)
     }
-}
-
-pub(crate) fn sidebar_glyph(color: Color) -> El {
-    let shape = Shape::new()
-        .stroke_svg(
-            "M1.5 0.75 H12.5 Q13.25 0.75 13.25 1.5 V9.5 Q13.25 10.25 12.5 10.25 H1.5 Q0.75 10.25 0.75 9.5 V1.5 Q0.75 0.75 1.5 0.75 Z M4.75 0.75 V10.25",
-            1.15,
-            LineCap::Round,
-            color,
-        )
-        .view_box(14.0, 11.0);
-    canvas(shape).w(14.0).h(11.0).a11y_hidden()
 }
 
 fn circle_path(x: f32, y: f32, radius: f32) -> Path {
@@ -389,11 +378,7 @@ fn session_row(s: &State, group: usize, k: &Kit, pal: &ChromePalette) -> El {
                         s.close_group_or_confirm(group)
                     })
                     .help("Close tab (⌘W)")
-                    .child(
-                        text("×")
-                            .font(TextStyle::new(13.0, 500.0))
-                            .color(pal.text_muted),
-                    ),
+                    .child(crate::ui::icons::close_icon(11.0, pal.text_muted)),
             )
         } else if let Some(status) = &program {
             program_status_icon(status, pal)
@@ -591,7 +576,7 @@ pub(crate) fn sidebar(s: &State, k: &Kit, dark: bool, inset: f32) -> El {
                                 .press(pal.row_press)
                                 .on_press(|s: &mut State, tx: &mut rune::Tx| s.toggle_sidebar(tx))
                                 .help("Hide sidebar (⌘B)")
-                                .child(sidebar_glyph(pal.text_muted)),
+                                .child(sidebar_icon(14.5, pal.text_muted)),
                         )
                         .child(
                             row()
@@ -607,11 +592,7 @@ pub(crate) fn sidebar(s: &State, k: &Kit, dark: bool, inset: f32) -> El {
                                     s.notify_action("New tab", tx);
                                 })
                                 .help("New tab (⌘T)")
-                                .child(
-                                    text("+")
-                                        .font(TextStyle::new(13.0, 500.0))
-                                        .color(pal.text_muted),
-                                ),
+                                .child(plus_icon(13.5, pal.text_muted)),
                         ),
                 ),
         )
@@ -645,11 +626,7 @@ pub(crate) fn sidebar(s: &State, k: &Kit, dark: bool, inset: f32) -> El {
                         .press(pal.row_press)
                         .on_press(|s: &mut State, tx: &mut rune::Tx| s.open_settings(tx))
                         .help("Settings (⌘,)")
-                        .child(
-                            text("⚙")
-                                .font(TextStyle::new(13.0, 400.0))
-                                .color(pal.text_muted),
-                        ),
+                        .child(settings_icon(14.0, pal.text_muted)),
                 ),
         )
 }
@@ -669,14 +646,14 @@ pub(crate) fn session_header(
         .map(|meta| format_age(meta.last_activity.elapsed()))
         .unwrap_or_else(|| String::from("now"));
     let working = group_working(s, group);
-    let status = if let Some(program) = program {
+    let status: Option<(String, Color)> = if let Some(program) = program {
         let label = match program.state {
             ProgramState::Working => program
                 .progress
                 .map(|progress| format!("Working · {progress}%"))
                 .unwrap_or_else(|| format!("Working · {age}")),
             ProgramState::Done => format!("Done · {age}"),
-            ProgramState::Idle => format!("Idle · {age}"),
+            ProgramState::Idle => String::new(),
             ProgramState::Blocked | ProgramState::Error => {
                 let label = program.label();
                 program
@@ -686,18 +663,22 @@ pub(crate) fn session_header(
                     .unwrap_or(label)
             }
         };
-        let color = match program.state {
-            ProgramState::Blocked => pal.attention,
-            ProgramState::Error => pal.danger,
-            _ => pal.text_muted,
-        };
-        (label, color)
+        if program.state == ProgramState::Idle {
+            None
+        } else {
+            let color = match program.state {
+                ProgramState::Blocked => pal.attention,
+                ProgramState::Error => pal.danger,
+                _ => pal.text_muted,
+            };
+            Some((label, color))
+        }
     } else if bell {
-        (String::from("Needs you"), pal.attention)
+        Some((String::from("Needs you"), pal.attention))
     } else if working {
-        (format!("Working · {age}"), pal.text_muted)
+        Some((format!("Working · {age}"), pal.text_muted))
     } else {
-        (format!("Active · {age}"), pal.text_muted)
+        None
     };
 
     let mut left = row()
@@ -776,7 +757,7 @@ pub(crate) fn session_header(
                         .press(pal.row_press)
                         .on_press(|s: &mut State, tx: &mut rune::Tx| s.toggle_sidebar(tx))
                         .help("Show sidebar (⌘B)")
-                        .child(sidebar_glyph(pal.text_muted)),
+                        .child(sidebar_icon(14.5, pal.text_muted)),
                 )
                 .child(
                     row()
@@ -792,20 +773,15 @@ pub(crate) fn session_header(
                             s.notify_action("New tab", tx);
                         })
                         .help("New tab (⌘T)")
-                        .child(
-                            text("+")
-                                .font(TextStyle::new(13.0, 500.0))
-                                .color(pal.text_muted),
-                        ),
+                        .child(plus_icon(13.5, pal.text_muted)),
                 ),
         );
     }
 
-    header = header.child(left).child(
-        text(status.0)
-            .font(TextStyle::new(11.5, 480.0))
-            .color(status.1),
-    );
+    header = header.child(left);
+    if let Some((label, color)) = status {
+        header = header.child(text(label).font(TextStyle::new(11.5, 480.0)).color(color));
+    }
     for (badge_id, badge) in s.plugins.header_badges() {
         let id = badge_id.clone();
         let clickable = badge.on_click.is_some();
@@ -841,11 +817,7 @@ pub(crate) fn session_header(
                 .press(pal.row_press)
                 .on_press(|s: &mut State, tx: &mut rune::Tx| s.open_settings(tx))
                 .help("Settings (⌘,)")
-                .child(
-                    text("⚙")
-                        .font(TextStyle::new(13.0, 400.0))
-                        .color(pal.text_muted),
-                ),
+                .child(settings_icon(14.0, pal.text_muted)),
         );
     }
     header
