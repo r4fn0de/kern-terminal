@@ -50,11 +50,8 @@ impl Workspace {
         let Some(path) = Self::path() else {
             return Ok(());
         };
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
         let text = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
-        std::fs::write(path, text)
+        crate::fsutil::write_private_file(&path, text)
     }
 
     pub fn from_state(s: &State) -> Workspace {

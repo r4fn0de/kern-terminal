@@ -837,10 +837,12 @@ impl State {
                         json!({
                             "id": block.id,
                             "cwd": block.cwd,
+                            "prompt": block.prompt,
                             "start": block.start,
                             "end": block.end,
+                            "command": block.command,
                             "exit": block.exit_code,
-                            "running": block.end.is_none(),
+                            "running": block.started && block.end.is_none(),
                         })
                     })
                     .collect();
@@ -1094,11 +1096,6 @@ impl State {
         is_path(title).then(|| title.to_string())
     }
 
-    /// Opens a pane in tab `group`, right after the focused pane when it is that tab.
-    pub(crate) fn open_pane(&mut self, group: usize) {
-        self.open_pane_with_cwd(group, None);
-    }
-
     /// Opens a pane whose shell starts in `cwd`, when one is given.
     pub(crate) fn open_pane_with_cwd(&mut self, group: usize, cwd: Option<&str>) {
         self.open_pane_spawn(group, cwd, None, true);
@@ -1123,6 +1120,7 @@ impl State {
             session.apply_theme(dark, fg, bg, cursor, ansi);
         }
         session.apply_cursor_prefs(self.config.cursor_style, self.config.cursor_blink);
+        session.seed_cwd(cwd);
         let at = if group == self.active_group() {
             self.active + 1
         } else {
@@ -1309,10 +1307,61 @@ impl State {
         Ok(self.active)
     }
 
+    /// Moves the focused pane's viewport between shell prompt rows.
+    pub(crate) fn jump_prompt(&mut self, dir: isize) -> bool {
+        if self.panes[self.active].session.alt_screen() {
+            return false;
+        }
+        let rows = self.panes[self.active].session.prompt_rows();
+        if rows.is_empty() {
+            return false;
+        }
+        let top = self.panes[self.active].session.viewport_top();
+        let target = if dir < 0 {
+            rows.iter().copied().rfind(|row| *row < top)
+        } else {
+            rows.iter().copied().find(|row| *row > top)
+        };
+        match target {
+            Some(row) => self.panes[self.active].session.scroll_to(row),
+            None if dir > 0 => self.panes[self.active].session.scroll_to(usize::MAX),
+            None => {}
+        }
+        self.refresh();
+        true
+    }
+
+    /// The output text of the newest finished command block.
+    pub(crate) fn last_command_output(&mut self) -> Option<String> {
+        let id = self.panes[self.active]
+            .session
+            .iter_blocks()
+            .rev()
+            .find(|block| block.end.is_some())?
+            .id;
+        self.panes[self.active].session.block_text(id)
+    }
+
+    /// The command text of the newest command block that carries one.
+    pub(crate) fn last_command_text(&self) -> Option<String> {
+        self.panes[self.active]
+            .session
+            .iter_blocks()
+            .rev()
+            .find(|block| block.started)?
+            .command
+            .clone()
+    }
+
     pub(crate) fn new_tab(&mut self) {
         let group = self.next_group;
         self.next_group += 1;
-        self.open_pane(group);
+        let cwd = self
+            .panes
+            .get(self.active)
+            .and_then(|pane| pane.session.cwd())
+            .map(str::to_owned);
+        self.open_pane_with_cwd(group, cwd.as_deref());
         self.pending_plugin_events
             .push((String::from("tab_open"), serde_json::json!({ "id": group })));
     }
@@ -1320,7 +1369,12 @@ impl State {
     /// Splits the focused pane: a new pane beside it in the same tab.
     pub(crate) fn split(&mut self) {
         let group = self.active_group();
-        self.open_pane(group);
+        let cwd = self
+            .panes
+            .get(self.active)
+            .and_then(|pane| pane.session.cwd())
+            .map(str::to_owned);
+        self.open_pane_with_cwd(group, cwd.as_deref());
     }
 
     pub(crate) fn close_pane(&mut self) {

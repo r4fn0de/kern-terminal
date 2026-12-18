@@ -174,9 +174,8 @@ fn read_store(data_dir: &std::path::Path) -> serde_json::Map<String, serde_json:
 }
 
 fn write_store(data_dir: &std::path::Path, store: serde_json::Map<String, serde_json::Value>) {
-    let _ = std::fs::create_dir_all(data_dir);
-    let _ = std::fs::write(
-        data_dir.join("store.json"),
+    let _ = crate::fsutil::write_private_file(
+        &data_dir.join("store.json"),
         serde_json::to_string(&serde_json::Value::Object(store)).unwrap_or_default(),
     );
 }

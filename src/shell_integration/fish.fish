@@ -7,7 +7,7 @@ end
 function _kern_preexec --on-event fish_preexec
     set -g _kern_running 1
     set -l cmd $argv[1]
-    set -l byte_count (printf '%s' "$cmd" | wc -c | string trim)
+    set -l byte_count (string escape --style=url -- "$cmd" | string replace -ra '%[0-9A-Fa-f]{2}' x | string length)
     if test -n "$byte_count"; and test "$byte_count" -le 2048
         printf '\033]133;C;cmdline_url=%s\007' (_kern_urlencode "$cmd")
     else

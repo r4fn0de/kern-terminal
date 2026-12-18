@@ -33,11 +33,12 @@ if [[ -o interactive ]]; then
                     ;;
             esac
         done
-        typeset -g REPLY=$out
+        REPLY=$out
     }
 
     function _kern_preexec() {
         local LC_ALL=C
+        local REPLY
         _kern_running=1
         if (( ${#1} <= 2048 )); then
             _kern_urlencode "$1"
@@ -49,6 +50,7 @@ if [[ -o interactive ]]; then
 
     function _kern_precmd() {
         local rc=$?
+        local REPLY
         if (( ${_kern_running:-0} )); then
             builtin printf '\033]133;D;%d\007' "$rc"
         fi

@@ -16,7 +16,9 @@ use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system}
 use rune::Waker;
 
 use crate::config::CursorShape;
-use crate::program_status::{OscAction, OscScanner, ProgramStatusStore, ProgramSummary};
+use crate::program_status::{
+    OscAction, OscScanner, ProgramStatusStore, ProgramSummary, percent_decode,
+};
 use crate::screen::{Caret, Line, RowStyle, Run, Screen};
 
 /// Rows of scrollback kept by the terminal, in bytes of line storage.
@@ -32,9 +34,12 @@ const MAX_BLOCKS: usize = 128;
 pub struct CommandBlock {
     pub id: usize,
     pub cwd: Option<String>,
+    pub prompt: usize,
     pub start: usize,
+    pub started: bool,
     pub end: Option<usize>,
     pub exit_code: Option<i32>,
+    pub command: Option<String>,
 }
 
 struct PendingShell {
@@ -207,8 +212,8 @@ impl Session {
             cmd.env("KERN_SOCKET", socket);
         }
         match cwd {
-            Some(cwd) => cmd.cwd(cwd),
-            None => {
+            Some(cwd) if cwd.is_dir() => cmd.cwd(cwd),
+            _ => {
                 if let Ok(cwd) = std::env::current_dir() {
                     cmd.cwd(cwd);
                 }
@@ -272,7 +277,6 @@ impl Session {
         }
         let got = !chunks.is_empty();
         for chunk in chunks {
-            self.scan_osc(&chunk);
             if self.capture_plugin_output {
                 const MAX_PLUGIN_OUTPUT: usize = 64 * 1024;
                 if self.plugin_output.len() < MAX_PLUGIN_OUTPUT {
@@ -281,7 +285,7 @@ impl Session {
                         .extend_from_slice(&chunk[..chunk.len().min(room)]);
                 }
             }
-            self.term.vt_write(&chunk);
+            self.ingest(&chunk);
         }
         if got {
             self.handle_events();
@@ -289,52 +293,74 @@ impl Session {
         got
     }
 
-    fn scan_osc(&mut self, bytes: &[u8]) {
-        for action in self.osc_scanner.scan(bytes) {
-            let before = self.program_status.summary().map(|summary| summary.state);
-            match action {
-                OscAction::Query7501 => self.write(ProgramStatusStore::FEATURE_REPLY),
-                OscAction::Report7501(body) => self.program_status.apply(&body),
-                OscAction::PromptStart => {
-                    self.program_status.on_prompt_start();
-                    self.prompt_started = true;
-                    self.start_block();
-                }
-                OscAction::OutputStart => {
-                    let row = self.absolute_row();
-                    if let Some(block) = &mut self.current_block {
-                        block.start = row;
-                    }
-                }
-                OscAction::CommandDone(exit) => self.finish_block(exit),
-                OscAction::FullReset => self.program_status.on_full_reset(),
-                OscAction::CustomOsc { code, body } => {
-                    if code == 7577 {
-                        crate::resume::handle_report(
-                            &body,
-                            self.resume_token.as_str(),
-                            crate::resume::now(),
-                            &mut self.resume,
-                        );
-                    }
-                    const MAX_CUSTOM_OSC_QUEUE: usize = 32;
-                    if self.custom_osc.len() < MAX_CUSTOM_OSC_QUEUE {
-                        self.custom_osc.push_back((code, body));
+    /// Feeds terminal bytes and applies scanner actions at their exact positions, so row
+    /// marks and same-chunk OSC 7 reports describe the terminal state they arrived with.
+    fn ingest(&mut self, bytes: &[u8]) {
+        let actions = self.osc_scanner.scan_at(bytes);
+        let mut written = 0;
+        for (end, action) in actions {
+            if end > written {
+                self.term.vt_write(&bytes[written..end]);
+                written = end;
+                // An OSC 7 immediately before a prompt mark must already be in `cwd` when
+                // the mark starts its block. Other events are safe to answer here too.
+                self.handle_events();
+            }
+            self.apply_action(action);
+        }
+        if written < bytes.len() {
+            self.term.vt_write(&bytes[written..]);
+        }
+    }
+
+    fn apply_action(&mut self, action: OscAction) {
+        let before = self.program_status.summary().map(|summary| summary.state);
+        match action {
+            OscAction::Query7501 => self.write(ProgramStatusStore::FEATURE_REPLY),
+            OscAction::Report7501(body) => self.program_status.apply(&body),
+            OscAction::PromptStart => {
+                self.program_status.on_prompt_start();
+                self.prompt_started = true;
+                self.start_block();
+            }
+            OscAction::OutputStart(command) => {
+                let row = self.absolute_row();
+                if let Some(block) = &mut self.current_block {
+                    block.start = row;
+                    block.started = true;
+                    if let Some(command) = command {
+                        block.command = Some(command);
                     }
                 }
             }
-            let after = self.program_status.summary();
-            if let Some(summary) = after
-                && before != Some(summary.state)
-                && matches!(
-                    summary.state,
-                    crate::program_status::ProgramState::Blocked
-                        | crate::program_status::ProgramState::Done
-                        | crate::program_status::ProgramState::Error
-                )
-            {
-                self.pending_status_notify = Some(summary);
+            OscAction::CommandDone(exit) => self.finish_block(exit),
+            OscAction::FullReset => self.program_status.on_full_reset(),
+            OscAction::CustomOsc { code, body } => {
+                if code == 7577 {
+                    crate::resume::handle_report(
+                        &body,
+                        self.resume_token.as_str(),
+                        crate::resume::now(),
+                        &mut self.resume,
+                    );
+                }
+                const MAX_CUSTOM_OSC_QUEUE: usize = 32;
+                if self.custom_osc.len() < MAX_CUSTOM_OSC_QUEUE {
+                    self.custom_osc.push_back((code, body));
+                }
             }
+        }
+        let after = self.program_status.summary();
+        if let Some(summary) = after
+            && before != Some(summary.state)
+            && matches!(
+                summary.state,
+                crate::program_status::ProgramState::Blocked
+                    | crate::program_status::ProgramState::Done
+                    | crate::program_status::ProgramState::Error
+            )
+        {
+            self.pending_status_notify = Some(summary);
         }
     }
 
@@ -356,7 +382,11 @@ impl Session {
                 }
                 Event::DesktopNotification { title, body } => self.notify = Some((title, body)),
                 Event::TitleChanged(title) => self.title = title,
-                Event::PwdChanged(pwd) => self.cwd = Some(pwd),
+                Event::PwdChanged(pwd) => {
+                    if let Some(path) = path_from_osc7(&pwd) {
+                        self.cwd = Some(path);
+                    }
+                }
                 Event::ProgressReport { .. } | Event::RenderHold(_) => {}
             }
         }
@@ -406,8 +436,7 @@ impl Session {
 
     /// Writes bytes as if the shell had printed them, without a shell.
     pub fn feed(&mut self, bytes: &[u8]) {
-        self.scan_osc(bytes);
-        self.term.vt_write(bytes);
+        self.ingest(bytes);
     }
 
     #[cfg(test)]
@@ -631,6 +660,18 @@ impl Session {
         self.cwd.as_deref()
     }
 
+    /// Records the directory a pane was launched in before the shell's first OSC 7.
+    pub(crate) fn seed_cwd(&mut self, cwd: Option<&str>) {
+        if let Some(cwd) = cwd {
+            self.cwd = Some(cwd.to_string());
+        }
+    }
+
+    /// Prompt rows in absolute history rows, oldest first.
+    pub fn prompt_rows(&self) -> Vec<usize> {
+        self.iter_blocks().map(|block| block.prompt).collect()
+    }
+
     /// The last accepted OSC 7577 resume record.
     pub fn resume(&self) -> Option<&crate::resume::ResumeRecord> {
         self.resume.as_ref()
@@ -656,25 +697,29 @@ impl Session {
     }
 
     /// The viewport's top row in absolute history rows.
-    fn viewport_top(&self) -> usize {
+    pub fn viewport_top(&self) -> usize {
         self.history_rows().saturating_sub(self.scrolled_back())
     }
 
     fn absolute_row(&self) -> usize {
-        self.viewport_top() + self.term.cursor_y().unwrap_or(0) as usize
+        self.history_rows() + self.term.cursor_y().unwrap_or(0) as usize
     }
 
     fn start_block(&mut self) {
-        if self.current_block.is_some() {
+        if self.current_block.as_ref().is_some_and(|b| b.started) {
             self.finish_block(None);
         }
         self.block_seq += 1;
+        let row = self.absolute_row();
         self.current_block = Some(CommandBlock {
             id: self.block_seq,
             cwd: self.cwd.clone(),
-            start: self.absolute_row(),
+            prompt: row,
+            start: row,
+            started: false,
             end: None,
             exit_code: None,
+            command: None,
         });
     }
 
@@ -691,15 +736,16 @@ impl Session {
 
     /// Finished blocks plus the running one, oldest first.
     pub fn blocks(&self) -> Vec<CommandBlock> {
-        let mut out: Vec<CommandBlock> = self.blocks.iter().cloned().collect();
-        if let Some(block) = &self.current_block {
-            out.push(block.clone());
-        }
-        out
+        self.iter_blocks().cloned().collect()
+    }
+
+    /// Finished blocks plus the running one by reference, oldest first.
+    pub fn iter_blocks(&self) -> impl DoubleEndedIterator<Item = &CommandBlock> {
+        self.blocks.iter().chain(self.current_block.iter())
     }
 
     pub fn block(&self, id: usize) -> Option<CommandBlock> {
-        self.blocks().into_iter().find(|block| block.id == id)
+        self.iter_blocks().find(|block| block.id == id).cloned()
     }
 
     /// The text a block's output range covers, read from the scrollback.
@@ -720,11 +766,17 @@ impl Session {
         while row < end {
             self.scroll_to(row);
             let screen = self.snapshot();
-            for line in screen.lines.iter().take((end - row).min(rows)) {
+            let skip = row.saturating_sub(self.viewport_top());
+            let mut taken = 0;
+            for line in screen.lines.iter().skip(skip).take((end - row).min(rows)) {
                 out.push_str(line.text.trim_end());
                 out.push('\n');
+                taken += 1;
             }
-            row += rows;
+            if taken == 0 {
+                break;
+            }
+            row += taken;
         }
         self.scroll_to(self.history_rows().saturating_sub(back));
         out
@@ -990,6 +1042,46 @@ impl Drop for Session {
         self.writer = None;
         self.master = None;
     }
+}
+
+/// Converts the local-machine forms of OSC 7 into a filesystem path. Remote hosts and
+/// malformed percent encoding are rejected instead of being treated as launch directories.
+fn path_from_osc7(raw: &str) -> Option<String> {
+    if raw.starts_with('/') {
+        return Some(raw.to_string());
+    }
+    let rest = raw.strip_prefix("file://")?;
+    let slash = rest.find('/')?;
+    let host = &rest[..slash];
+    let encoded_path = &rest[slash..];
+    let local = local_hostname();
+    let host_matches = host.is_empty()
+        || host.eq_ignore_ascii_case("localhost")
+        || local.as_deref().is_some_and(|local| {
+            host.eq_ignore_ascii_case(local)
+                || local
+                    .split('.')
+                    .next()
+                    .is_some_and(|first| host.eq_ignore_ascii_case(first))
+        });
+    if !host_matches {
+        return None;
+    }
+    let path = percent_decode(encoded_path)?;
+    path.starts_with('/').then_some(path)
+}
+
+fn local_hostname() -> Option<String> {
+    let mut buf = [0 as libc::c_char; 256];
+    // SAFETY: `buf` is valid writable storage of the length passed to gethostname.
+    if unsafe { libc::gethostname(buf.as_mut_ptr(), buf.len()) } != 0 {
+        return None;
+    }
+    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    // SAFETY: the bytes up to the first NUL (or the full buffer) were initialized by the
+    // successful gethostname call above.
+    let bytes = unsafe { std::slice::from_raw_parts(buf.as_ptr() as *const u8, len) };
+    String::from_utf8(bytes.to_vec()).ok()
 }
 
 #[cfg(test)]
@@ -1316,17 +1408,39 @@ mod tests {
     #[test]
     fn osc_133_marks_become_command_blocks() {
         let mut session = Session::new(80, 24).unwrap();
-        session.feed(b"\x1b]133;A\x1b\\");
-        session.feed(b"$ echo hi\r\n");
-        session.feed(b"\x1b]133;C\x1b\\");
-        session.feed(b"hi\r\n");
-        session.feed(b"\x1b]133;D;0\x1b\\");
+        session.feed(
+            b"\x1b]133;A\x1b\\$ echo hi\r\n\x1b]133;C;cmdline_url=echo%20hi\x07hi\r\n\x1b]133;D;0\x07\x1b]133;A\x07",
+        );
         let blocks = session.blocks();
-        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[0].prompt, 0);
+        assert_eq!(blocks[0].start, 1);
+        assert_eq!(blocks[0].end, Some(2));
         assert_eq!(blocks[0].exit_code, Some(0));
-        assert!(blocks[0].end.unwrap() > blocks[0].start);
+        assert_eq!(blocks[0].command.as_deref(), Some("echo hi"));
         let text = session.block_text(blocks[0].id).unwrap();
-        assert!(text.contains("hi"), "{text:?}");
+        assert_eq!(text, "hi\n");
+    }
+
+    #[test]
+    fn osc7_file_uris_decode_only_local_paths() {
+        assert_eq!(
+            path_from_osc7("file:///tmp/a%20b/%C3%A9").as_deref(),
+            Some("/tmp/a b/é")
+        );
+        assert_eq!(
+            path_from_osc7("file://localhost/tmp").as_deref(),
+            Some("/tmp")
+        );
+        assert_eq!(path_from_osc7("file://some-other-host.example/tmp"), None);
+        assert_eq!(path_from_osc7("/tmp").as_deref(), Some("/tmp"));
+        assert_eq!(path_from_osc7("nonsense"), None);
+        assert_eq!(path_from_osc7("file:///tmp/%ZZ"), None);
+
+        let mut session = Session::new(80, 24).unwrap();
+        session.feed(b"\x1b]7;file:///tmp\x07");
+        session.flush_events_for_test();
+        assert_eq!(session.cwd(), Some("/tmp"));
     }
 
     #[test]

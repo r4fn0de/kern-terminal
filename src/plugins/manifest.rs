@@ -207,11 +207,8 @@ impl PluginRegistry {
             let Some(path) = Self::path() else {
                 return Ok(());
             };
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
             let text = toml::to_string_pretty(self).map_err(std::io::Error::other)?;
-            std::fs::write(path, text)
+            crate::fsutil::write_private_file(&path, text)
         }
     }
 }

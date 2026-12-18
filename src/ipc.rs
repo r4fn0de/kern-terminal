@@ -39,7 +39,7 @@ impl Server {
 
     fn start_at(path: PathBuf, waker: Waker) -> std::io::Result<Server> {
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
+            crate::fsutil::ensure_private_dir(parent)?;
         }
         // A crashed app leaves its socket behind. Reclaim it only when nothing answers:
         // a live app keeps the socket and this instance runs without one.
@@ -47,6 +47,12 @@ impl Server {
             let _ = std::fs::remove_file(&path);
         }
         let listener = UnixListener::bind(&path)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            // The socket accepts writes to the user's shell: owner-only.
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+        }
         let (tx, rx) = channel();
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {

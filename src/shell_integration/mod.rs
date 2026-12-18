@@ -503,6 +503,69 @@ mod tests {
         assert_command_cycle(&mut harness);
     }
 
+    fn exercise_integrated_shell(shell: &str) {
+        let root = TempDir::new().unwrap();
+        let mut harness = spawn_test_shell(root, shell, true, None, None);
+        assert!(
+            harness.wait_for(b"\x1b]133;A\x07", Duration::from_secs(4)),
+            "{shell} never reached an integrated prompt:\n{}",
+            harness.output_text()
+        );
+        let inner = harness.cwd.join("inner dir-é");
+        std::fs::create_dir_all(&inner).unwrap();
+        let before_cd = harness.output.len();
+        harness.write_line("cd 'inner dir-é'");
+        assert!(
+            harness.wait_after(before_cd, b"\x1b]133;D;0\x07", Duration::from_secs(4)),
+            "{shell} cd never finished:\n{}",
+            harness.output_text()
+        );
+        let before_echo = harness.output.len();
+        harness.write_line("echo hi");
+        assert!(
+            harness.wait_after(before_echo, b"\x1b]133;D;0\x07", Duration::from_secs(4)),
+            "{shell} echo never finished:\n{}",
+            harness.output_text()
+        );
+        harness.pump();
+
+        let raw = harness.output.clone();
+        let expected_cwd = inner.canonicalize().unwrap();
+        let mut session = crate::session::Session::new(100, 24).unwrap();
+        for chunk in raw.chunks(7) {
+            session.feed(chunk);
+        }
+        session.flush_events_for_test();
+        assert_eq!(
+            session.cwd(),
+            Some(expected_cwd.to_string_lossy().as_ref()),
+            "{shell} cwd was not decoded from the real byte stream"
+        );
+        let block = session
+            .blocks()
+            .into_iter()
+            .rev()
+            .find(|block| block.end.is_some() && block.command.as_deref() == Some("echo hi"))
+            .unwrap_or_else(|| panic!("{shell} produced no finished echo hi block"));
+        assert_eq!(block.exit_code, Some(0));
+        let text = session.block_text(block.id).unwrap();
+        assert!(text.contains("hi"), "{shell} block text was {text:?}");
+    }
+
+    #[test]
+    fn real_zsh_integration_bytes_build_cwd_and_command_blocks() {
+        if available("/bin/zsh") {
+            exercise_integrated_shell("/bin/zsh");
+        }
+    }
+
+    #[test]
+    fn real_bash_integration_bytes_build_cwd_and_command_blocks() {
+        if available("/bin/bash") {
+            exercise_integrated_shell("/bin/bash");
+        }
+    }
+
     #[test]
     fn shell_integration_disabled_and_unsupported_shells_stay_plain() {
         if available("/bin/zsh") {

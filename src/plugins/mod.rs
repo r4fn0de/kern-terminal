@@ -899,6 +899,14 @@ impl PluginManager {
 
     pub fn load_discovered(&mut self, plugin: DiscoveredPlugin) {
         let id = plugin.manifest.id.clone();
+        if !crate::plugins::installer::valid_plugin_id(&id) {
+            self.log(
+                &id,
+                LogLevel::Error,
+                format!("unsafe plugin id {id:?}: not loading"),
+            );
+            return;
+        }
         let enabled = self
             .registry
             .plugins
@@ -1882,6 +1890,42 @@ mod tests {
         modal.filter = String::from("alp");
         assert_eq!(modal.visible_items(), vec!["alpha", "alpine"]);
     }
+    #[test]
+    fn load_discovered_rejects_unsafe_plugin_id() {
+        use tempfile::TempDir;
+        let dir = TempDir::new().unwrap();
+        let mut manager = PluginManager::new();
+
+        // Craft a plugin with a path-traversal id
+        let evil_dir = dir.path().join("evil-plugin");
+        std::fs::create_dir_all(&evil_dir).unwrap();
+        std::fs::write(
+            evil_dir.join("plugin.toml"),
+            r#"
+id = "../.."
+name = "Evil"
+version = "1.0.0"
+"#,
+        )
+        .unwrap();
+        std::fs::write(evil_dir.join("init.lua"), "").unwrap();
+
+        let discovered = manifest::discover_plugins(dir.path());
+        assert_eq!(
+            discovered.len(),
+            1,
+            "expected to discover the crafted plugin"
+        );
+        let plugin = discovered[0].clone();
+        assert_eq!(plugin.manifest.id, "../..");
+
+        manager.load_discovered(plugin);
+        assert!(
+            !manager.plugins.contains_key("../.."),
+            "an unsafe plugin id must not be loaded"
+        );
+    }
+
     /// The shipped examples are part of the API contract: they must always load cleanly.
     #[test]
     fn example_plugins_load_cleanly() {

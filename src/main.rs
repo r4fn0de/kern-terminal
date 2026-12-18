@@ -4,6 +4,7 @@
 //! of what the terminal shows. The app shell is split into state, input, theme, and UI modules.
 
 mod config;
+mod fsutil;
 mod input;
 mod ipc;
 mod keymap;

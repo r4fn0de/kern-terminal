@@ -30,6 +30,10 @@ pub(crate) enum NativeAction {
     ResizePaneLeft,
     ResizePaneRight,
     ResumeProgram,
+    JumpPrevPrompt,
+    JumpNextPrompt,
+    CopyLastOutput,
+    CopyLastCommand,
 }
 
 const NATIVE_COMMANDS: &[(&str, NativeAction)] = &[
@@ -45,6 +49,10 @@ const NATIVE_COMMANDS: &[(&str, NativeAction)] = &[
     ("Shrink Pane", NativeAction::ResizePaneLeft),
     ("Grow Pane", NativeAction::ResizePaneRight),
     ("Resume Saved Program", NativeAction::ResumeProgram),
+    ("Jump to Previous Command", NativeAction::JumpPrevPrompt),
+    ("Jump to Next Command", NativeAction::JumpNextPrompt),
+    ("Copy Last Command Output", NativeAction::CopyLastOutput),
+    ("Copy Last Command", NativeAction::CopyLastCommand),
 ];
 
 /// The palette rows surviving the query: native commands first, then plugin commands.
@@ -140,6 +148,32 @@ pub(crate) fn run_palette_entry(s: &mut State, index: usize, tx: &mut Tx) {
             Ok(pane) => s.notify_action(format!("Resumed in pane {pane}"), tx),
             Err(err) => s.notify_action(err, tx),
         },
+        Todo::Native(NativeAction::JumpPrevPrompt) => {
+            if s.jump_prompt(-1) {
+                s.notify_action("Previous command", tx);
+            }
+        }
+        Todo::Native(NativeAction::JumpNextPrompt) => {
+            if s.jump_prompt(1) {
+                s.notify_action("Next command", tx);
+            }
+        }
+        Todo::Native(NativeAction::CopyLastOutput) => {
+            if let Some(text) = s.last_command_output() {
+                tx.copy(text);
+                s.notify_action("Output copied", tx);
+            } else {
+                s.notify_action("No finished command yet", tx);
+            }
+        }
+        Todo::Native(NativeAction::CopyLastCommand) => {
+            if let Some(text) = s.last_command_text() {
+                tx.copy(text);
+                s.notify_action("Command copied", tx);
+            } else {
+                s.notify_action("No finished command yet", tx);
+            }
+        }
         Todo::Plugin(id) => {
             s.refresh_plugin_snapshot();
             s.plugins.run_command(&id, None);
@@ -414,12 +448,26 @@ pub(crate) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
                     write_active(s, b"\x15");
                     return true;
                 }
-                Key::Up | Key::Home => {
+                Key::Up => {
+                    if !s.jump_prompt(-1) {
+                        s.pane_mut().session.scroll_to(0);
+                        s.refresh();
+                    }
+                    return true;
+                }
+                Key::Home => {
                     s.pane_mut().session.scroll_to(0);
                     s.refresh();
                     return true;
                 }
-                Key::Down | Key::End => {
+                Key::Down => {
+                    if !s.jump_prompt(1) {
+                        s.pane_mut().session.scroll_to(usize::MAX);
+                        s.refresh();
+                    }
+                    return true;
+                }
+                Key::End => {
                     s.pane_mut().session.scroll_to(usize::MAX);
                     s.refresh();
                     return true;

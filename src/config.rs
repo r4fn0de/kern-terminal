@@ -429,10 +429,7 @@ impl Config {
         let Some(path) = Self::path() else {
             return Ok(());
         };
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(path, self.format())
+        crate::fsutil::write_private_file(&path, self.format())
     }
 
     /// The shell to run: the configured one, else `$SHELL`, else `/bin/sh`.

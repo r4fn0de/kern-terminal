@@ -74,11 +74,26 @@ cargo run -- --scene settings --window settings --chrome --snap target/kern-sett
 | `⌘←` / `⌘→` / `⌘⌫` | Start of line / end of line / kill to start of line |
 | `⌥←` / `⌥→` / `⌥⌫` / `⌥⌦` | Word navigation & deletion (`ESC b`/`f`/`DEL`/`d` in legacy mode) |
 | `⇧PageUp` / `⇧PageDown` | Scroll history by page |
-| `⌘↑` / `⌘↓` / `⇧Home` / `⇧End` | Jump to top / bottom of history |
+| `⌘↑` / `⌘↓` | Jump to the previous / next command prompt |
+| `⇧Home` / `⇧End` | Jump to top / bottom of history |
 | `⌘`-click | Open the link under the pointer |
 
 Drag to select, double-click for a word, triple-click for a line. The scrollbar thumb drags,
 and the wheel scrolls history (or forwards mouse events to programs with mouse tracking enabled).
+
+## Shell integration
+
+Kern automatically enables shell integration for new interactive Zsh, Bash, and Fish sessions.
+It uses temporary startup environment and shell hooks; nothing is written to your dotfiles.
+The integration reports command boundaries, command text, exit codes, and the working directory.
+
+That metadata powers command blocks in scrollback, accurate working-directory inheritance for
+new tabs and splits, workspace restore, `⌘↑` / `⌘↓` prompt navigation, and the Command Palette
+actions for copying the last command or its output. Set this in the configuration to turn it off:
+
+```conf
+shell_integration = false
+```
 
 ## Plugins
 
@@ -111,6 +126,7 @@ opacity = 0.95           # 0.60..1.00
 cursor_style = block     # block | bar | underline
 cursor_blink = true
 smooth_scrolling = true
+shell_integration = true
 copy_on_select = false
 notifications = true
 restore_session = true

@@ -22,6 +22,9 @@ fn native_shortcut(action: NativeAction) -> Option<&'static str> {
         NativeAction::ResizePaneLeft => Some("⌘⌥←"),
         NativeAction::ResizePaneRight => Some("⌘⌥→"),
         NativeAction::ResumeProgram => None,
+        NativeAction::JumpPrevPrompt => Some("⌘↑"),
+        NativeAction::JumpNextPrompt => Some("⌘↓"),
+        NativeAction::CopyLastOutput | NativeAction::CopyLastCommand => None,
     }
 }
 

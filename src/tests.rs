@@ -1168,6 +1168,127 @@ fn restore_defers_background_shells_and_immediate_input_starts_them() {
 }
 
 #[test]
+fn new_tabs_and_splits_inherit_the_reported_working_directory() {
+    let temp = tempfile::tempdir().unwrap();
+    let cwd = temp.path().join("dir with space-é");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let cwd = cwd.canonicalize().unwrap();
+    let mut encoded = String::new();
+    for byte in cwd.to_string_lossy().as_bytes() {
+        match byte {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'.' | b'_' | b'~' | b'/' | b'-' => {
+                encoded.push(*byte as char);
+            }
+            _ => encoded.push_str(&format!("%{byte:02X}")),
+        }
+    }
+
+    let mut state = State::new();
+    state.panes[0]
+        .session
+        .feed(format!("\x1b]7;file://{encoded}\x07").as_bytes());
+    state.panes[0].session.flush_events_for_test();
+    state.new_tab();
+    assert_eq!(
+        state.panes[state.active].session.cwd(),
+        Some(cwd.to_string_lossy().as_ref())
+    );
+    state.split();
+    assert_eq!(
+        state.panes[state.active].session.cwd(),
+        Some(cwd.to_string_lossy().as_ref())
+    );
+}
+
+fn feed_command_blocks(session: &mut crate::session::Session, commands: usize, lines: usize) {
+    session.feed(b"\x1b]133;A\x07");
+    for command in 0..commands {
+        let mut bytes =
+            format!("$ cmd{command}\r\n\x1b]133;C;cmdline_url=cmd{command}\x07").into_bytes();
+        for line in 0..lines {
+            bytes.extend_from_slice(format!("out-{command}-{line}\r\n").as_bytes());
+        }
+        bytes.extend_from_slice(b"\x1b]133;D;0\x07\x1b]133;A\x07");
+        session.feed(&bytes);
+    }
+}
+
+#[test]
+fn jump_prompt_moves_between_command_prompts_and_copy_helpers_read_blocks() {
+    let mut state = State::new();
+    feed_command_blocks(&mut state.panes[0].session, 3, 40);
+    state.refresh();
+    let rows = state.panes[0].session.prompt_rows();
+    assert!(rows.len() >= 4, "missing prompt rows: {rows:?}");
+    let third = rows[2];
+    let second = rows[1];
+
+    assert!(state.jump_prompt(-1));
+    assert_eq!(state.panes[0].session.viewport_top(), third);
+    assert!(state.jump_prompt(-1));
+    assert_eq!(state.panes[0].session.viewport_top(), second);
+    assert!(state.jump_prompt(1));
+    assert_eq!(state.panes[0].session.viewport_top(), third);
+    assert!(state.jump_prompt(1));
+    let forward = state.panes[0].session.viewport_top();
+    assert!(forward > third, "forward jump did not advance: {forward}");
+    assert!(state.jump_prompt(1));
+    let bottom = state.panes[0].session.viewport_top();
+    assert!(bottom >= forward);
+
+    assert_eq!(state.last_command_text().as_deref(), Some("cmd2"));
+    let output = state.last_command_output().unwrap();
+    assert!(
+        output.contains("out-2-0"),
+        "missing first output line: {output:?}"
+    );
+    assert!(
+        output.contains("out-2-39"),
+        "missing last output line: {output:?}"
+    );
+}
+
+#[test]
+fn prompt_redraw_does_not_replace_last_output() {
+    let mut state = State::new();
+    feed_command_blocks(&mut state.panes[0].session, 1, 1);
+    assert_eq!(state.last_command_output().as_deref(), Some("out-0-0\n"));
+
+    state.panes[0]
+        .session
+        .feed(b"$\r\n\x1b]133;A\x07\x1b]133;A\x07");
+    assert_eq!(state.panes[0].session.blocks().len(), 2);
+    assert_eq!(state.last_command_output().as_deref(), Some("out-0-0\n"));
+
+    state.panes[0].session.feed(b"\x1b]133;C\x07");
+    assert_eq!(state.last_command_text(), None);
+}
+
+#[test]
+fn command_up_without_prompt_blocks_falls_back_to_history_top() {
+    let mut rt = configured_runtime();
+    rt.update(|s, _| {
+        for line in 0..60 {
+            s.pane_mut()
+                .session
+                .feed(format!("line-{line}\r\n").as_bytes());
+        }
+        s.pane_mut().session.scroll_to(usize::MAX);
+        s.refresh();
+    });
+    rt.key(KeyEvent {
+        key: Key::Up,
+        mods: Mods {
+            cmd: true,
+            ..Mods::default()
+        },
+    });
+    rt.invalidate();
+    rt.frame(0.0);
+    assert_eq!(rt.state.panes[0].session.viewport_top(), 0);
+}
+
+#[test]
 fn ipc_lists_command_blocks() {
     fn answer(state: &mut State, line: &str) -> serde_json::Value {
         serde_json::from_str(&state.answer_ipc(line)).unwrap()

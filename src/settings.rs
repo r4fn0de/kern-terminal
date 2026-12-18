@@ -877,6 +877,7 @@ fn shortcuts_content(k: &Kit) -> Vec<El> {
             "Navigation & Search",
             vec![
                 shortcut_row("find", "Find in scrollback", "⌘F", k),
+                shortcut_row("jump-command", "Previous / next command", "⌘↑ / ⌘↓", k),
                 shortcut_row("zoom", "Zoom", "⌘+ / ⌘- / ⌘0", k),
                 shortcut_row("settings", "Open Settings", "⌘,", k),
             ],

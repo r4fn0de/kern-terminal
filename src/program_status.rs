@@ -64,8 +64,9 @@ pub enum OscAction {
     Query7501,
     Report7501(String),
     PromptStart,
-    /// OSC 133;C: the command is running and its output starts here.
-    OutputStart,
+    /// OSC 133;C: the command is running and its output starts here. The value is the
+    /// decoded `cmdline_url` field when the shell supplied a valid one.
+    OutputStart(Option<String>),
     /// OSC 133;D: the command finished, with its exit code when the shell reported one.
     CommandDone(Option<i32>),
     FullReset,
@@ -102,9 +103,21 @@ impl Default for OscScanner {
 }
 
 impl OscScanner {
+    #[cfg(test)]
     pub fn scan(&mut self, bytes: &[u8]) -> Vec<OscAction> {
+        self.scan_at(bytes)
+            .into_iter()
+            .map(|(_, action)| action)
+            .collect()
+    }
+
+    /// Scans one input chunk, returning each action with the offset just past the byte
+    /// that completed it. The offsets let consumers interleave terminal input and actions
+    /// exactly as they arrived.
+    pub fn scan_at(&mut self, bytes: &[u8]) -> Vec<(usize, OscAction)> {
         let mut actions = Vec::new();
-        for &byte in bytes {
+        for (index, &byte) in bytes.iter().enumerate() {
+            let end = index + 1;
             match self.state {
                 ScanState::Ground => {
                     if byte == 0x1b {
@@ -119,7 +132,7 @@ impl OscScanner {
                     }
                     b'c' => {
                         self.state = ScanState::Ground;
-                        actions.push(OscAction::FullReset);
+                        actions.push((end, OscAction::FullReset));
                     }
                     0x1b => {}
                     _ => self.state = ScanState::Ground,
@@ -127,7 +140,7 @@ impl OscScanner {
                 ScanState::Osc => match byte {
                     0x07 => {
                         if let Some(action) = self.finish_osc() {
-                            actions.push(action);
+                            actions.push((end, action));
                         }
                         self.state = ScanState::Ground;
                     }
@@ -143,7 +156,7 @@ impl OscScanner {
                 ScanState::OscEscape => match byte {
                     b'\\' => {
                         if let Some(action) = self.finish_osc() {
-                            actions.push(action);
+                            actions.push((end, action));
                         }
                         self.state = ScanState::Ground;
                     }
@@ -176,7 +189,12 @@ impl OscScanner {
                 Some(OscAction::PromptStart)
             }
             "133" if body == "C" || body.strip_prefix("C;").is_some() => {
-                Some(OscAction::OutputStart)
+                let command = body.strip_prefix("C;").and_then(|fields| {
+                    fields.split(';').find_map(|field| {
+                        field.strip_prefix("cmdline_url=").and_then(percent_decode)
+                    })
+                });
+                Some(OscAction::OutputStart(command))
             }
             "133" if body == "D" || body.strip_prefix("D;").is_some() => {
                 let exit = body
@@ -201,6 +219,29 @@ impl OscScanner {
             }
         }
     }
+}
+
+pub(crate) fn percent_decode(input: &str) -> Option<String> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            if index + 2 >= bytes.len() {
+                return None;
+            }
+            let hex = std::str::from_utf8(&bytes[index + 1..index + 3]).ok()?;
+            if !hex.as_bytes().iter().all(u8::is_ascii_hexdigit) {
+                return None;
+            }
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            index += 3;
+        } else {
+            out.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(out).ok()
 }
 
 /// OSC 7501 records keyed by hierarchical id; `None` is the root record.
@@ -512,6 +553,43 @@ mod tests {
                 OscAction::Report7501(String::from("state=working")),
                 OscAction::PromptStart
             ]
+        );
+    }
+
+    #[test]
+    fn scan_at_reports_offsets_in_each_input_chunk() {
+        let mut scanner = OscScanner::default();
+        let actions = scanner.scan_at(b"ab\x1b]133;A\x07cd\x1b]133;C\x07");
+        assert_eq!(
+            actions,
+            vec![
+                (10, OscAction::PromptStart),
+                (20, OscAction::OutputStart(None))
+            ]
+        );
+
+        let mut scanner = OscScanner::default();
+        assert!(scanner.scan_at(b"x\x1b]133;").is_empty());
+        assert_eq!(
+            scanner.scan_at(b"A\x07tail"),
+            vec![(2, OscAction::PromptStart)]
+        );
+    }
+
+    #[test]
+    fn output_start_decodes_command_line_fields() {
+        let actions = scanned(&[b"\x1b]133;C;cmdline_url=echo%20hi\x07"]);
+        assert_eq!(
+            actions,
+            vec![OscAction::OutputStart(Some(String::from("echo hi")))]
+        );
+        assert_eq!(
+            scanned(&[b"\x1b]133;C\x07"]),
+            vec![OscAction::OutputStart(None)]
+        );
+        assert_eq!(
+            scanned(&[b"\x1b]133;C;cmdline_url=bad%ZZ\x07"]),
+            vec![OscAction::OutputStart(None)]
         );
     }
 
