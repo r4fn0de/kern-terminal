@@ -1639,6 +1639,7 @@ dependencies = [
 name = "kern-terminal"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "ghostty-vt",
  "libc",
  "mlua",
@@ -1648,6 +1649,7 @@ dependencies = [
  "rune-kit",
  "serde",
  "serde_json",
+ "sha2",
  "toml",
  "ureq 2.12.1",
 ]

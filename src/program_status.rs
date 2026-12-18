@@ -64,6 +64,10 @@ pub enum OscAction {
     Query7501,
     Report7501(String),
     PromptStart,
+    /// OSC 133;C: the command is running and its output starts here.
+    OutputStart,
+    /// OSC 133;D: the command finished, with its exit code when the shell reported one.
+    CommandDone(Option<i32>),
     FullReset,
     /// A private-range OSC plugins can subscribe to (OSC 7502 and other `7xxx` payloads).
     CustomOsc {
@@ -170,6 +174,16 @@ impl OscScanner {
             }
             "133" if body == "A" || body.strip_prefix("A;").is_some() => {
                 Some(OscAction::PromptStart)
+            }
+            "133" if body == "C" || body.strip_prefix("C;").is_some() => {
+                Some(OscAction::OutputStart)
+            }
+            "133" if body == "D" || body.strip_prefix("D;").is_some() => {
+                let exit = body
+                    .strip_prefix("D;")
+                    .and_then(|value| value.split(';').next())
+                    .and_then(|value| value.trim().parse::<i32>().ok());
+                Some(OscAction::CommandDone(exit))
             }
             other => {
                 // Private-use OSC codes (7000+) are forwarded to plugins; everything else

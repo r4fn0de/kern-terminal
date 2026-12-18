@@ -60,6 +60,12 @@ pub enum HostEffect {
     CloseTab(usize),
     SplitPane,
     ClosePane(usize),
+    ToggleZoom(usize),
+    ResizePane {
+        pane: usize,
+        delta: f32,
+    },
+    BalancePanes,
     SendText {
         pane: usize,
         text: String,
@@ -116,10 +122,16 @@ pub struct PluginModalState {
 
 impl PluginModalState {
     pub fn new(spec: ModalSpec) -> Self {
+        // An input modal's `body` is its initial value; other kinds render it as text.
+        let input = if spec.kind == "input" {
+            spec.body.clone()
+        } else {
+            String::new()
+        };
         Self {
             spec,
             filter: String::new(),
-            input: String::new(),
+            input,
             selected: 0,
         }
     }
@@ -175,6 +187,10 @@ pub struct PaneInfo {
     pub tab: usize,
     pub title: String,
     pub active: bool,
+    /// Share of the tab's width when several panes sit side by side.
+    pub weight: f32,
+    /// Whether this pane fills its tab.
+    pub zoomed: bool,
     pub cwd: Option<String>,
     /// Viewport text; populated for the active pane only, and only when a plugin run
     /// is in flight, since copying the grid every frame would be wasteful.
@@ -264,31 +280,38 @@ impl KeyChord {
         Some(chord)
     }
 
-    pub fn matches(&self, ev: &rune::KeyEvent) -> bool {
-        if ev.mods.cmd != self.cmd
-            || ev.mods.shift != self.shift
-            || ev.mods.alt != self.alt
-            || ev.mods.ctrl != self.ctrl
-        {
-            return false;
-        }
-        match &ev.key {
-            rune::Key::Text(text) => text.to_ascii_lowercase() == self.key,
-            rune::Key::Command(c) => c.to_string() == self.key,
-            rune::Key::Enter => self.key == "enter" || self.key == "return",
-            rune::Key::Escape => self.key == "escape" || self.key == "esc",
-            rune::Key::Tab => self.key == "tab",
-            rune::Key::Backspace => self.key == "backspace",
-            rune::Key::Delete => self.key == "delete",
-            rune::Key::Left => self.key == "left",
-            rune::Key::Right => self.key == "right",
-            rune::Key::Up => self.key == "up",
-            rune::Key::Down => self.key == "down",
-            rune::Key::Home => self.key == "home",
-            rune::Key::End => self.key == "end",
-            rune::Key::PageUp => self.key == "pageup",
-            rune::Key::PageDown => self.key == "pagedown",
-            _ => false,
+    /// The chord for a key event, so bindings and live keys compare in one vocabulary.
+    pub fn from_event(ev: &rune::KeyEvent) -> KeyChord {
+        let key = match &ev.key {
+            rune::Key::Text(text) => {
+                let lower = text.to_ascii_lowercase();
+                match unshifted(&lower) {
+                    Some(plain) if ev.mods.shift => String::from(plain),
+                    _ => lower,
+                }
+            }
+            rune::Key::Command(c) => c.to_string(),
+            rune::Key::Enter => String::from("enter"),
+            rune::Key::Escape => String::from("escape"),
+            rune::Key::Tab => String::from("tab"),
+            rune::Key::Backspace => String::from("backspace"),
+            rune::Key::Delete => String::from("delete"),
+            rune::Key::Left => String::from("left"),
+            rune::Key::Right => String::from("right"),
+            rune::Key::Up => String::from("up"),
+            rune::Key::Down => String::from("down"),
+            rune::Key::Home => String::from("home"),
+            rune::Key::End => String::from("end"),
+            rune::Key::PageUp => String::from("pageup"),
+            rune::Key::PageDown => String::from("pagedown"),
+            _ => String::new(),
+        };
+        KeyChord {
+            cmd: ev.mods.cmd,
+            shift: ev.mods.shift,
+            alt: ev.mods.alt,
+            ctrl: ev.mods.ctrl,
+            key,
         }
     }
 }
@@ -302,8 +325,122 @@ pub enum KeymapTarget {
 
 pub struct PluginKeymap {
     pub plugin: PluginId,
-    pub chord: KeyChord,
+    /// The mode this binding lives in, or `None` for the global keymap.
+    pub mode: Option<String>,
+    pub sequence: Vec<KeyChord>,
     pub target: KeymapTarget,
+}
+
+/// The US-layout character a shifted key produces, mapped back to the key written in a binding.
+fn unshifted(text: &str) -> Option<&'static str> {
+    Some(match text {
+        "!" => "1",
+        "@" => "2",
+        "#" => "3",
+        "$" => "4",
+        "%" => "5",
+        "^" => "6",
+        "&" => "7",
+        "*" => "8",
+        "(" => "9",
+        ")" => "0",
+        "_" => "-",
+        "+" => "=",
+        "{" => "[",
+        "}" => "]",
+        "|" => "\\",
+        ":" => ";",
+        "\"" => "'",
+        "<" => ",",
+        ">" => ".",
+        "?" => "/",
+        _ => return None,
+    })
+}
+
+/// A full binding path: an optional mode and one or more chords, parsed from
+/// `ctrl+b>c` or `resize/left`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeyBinding {
+    pub mode: Option<String>,
+    pub sequence: Vec<KeyChord>,
+}
+
+impl KeyBinding {
+    pub fn parse(input: &str) -> Option<KeyBinding> {
+        let (mode, rest) = match input.split_once('/') {
+            Some((mode, rest)) => (Some(mode.to_string()), rest),
+            None => (None, input),
+        };
+        if let Some(mode) = &mode
+            && !valid_mode_name(mode)
+        {
+            return None;
+        }
+        let sequence: Vec<KeyChord> = rest
+            .split('>')
+            .map(KeyChord::parse)
+            .collect::<Option<_>>()?;
+        if sequence.is_empty() {
+            return None;
+        }
+        Some(KeyBinding { mode, sequence })
+    }
+
+    pub fn display(&self) -> String {
+        let keys = self
+            .sequence
+            .iter()
+            .map(KeyChord::display)
+            .collect::<Vec<_>>()
+            .join(">");
+        match &self.mode {
+            Some(mode) => format!("{mode}/{keys}"),
+            None => keys,
+        }
+    }
+}
+
+impl KeyChord {
+    pub fn display(&self) -> String {
+        let mut out = String::new();
+        for (held, name) in [
+            (self.cmd, "cmd"),
+            (self.ctrl, "ctrl"),
+            (self.alt, "alt"),
+            (self.shift, "shift"),
+        ] {
+            if held {
+                out.push_str(name);
+                out.push('+');
+            }
+        }
+        out.push_str(&self.key);
+        out
+    }
+}
+
+/// Mode names are lowercase letters, digits, underscores and hyphens.
+pub fn valid_mode_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
+}
+
+/// A declared key mode: its owner and whether unbound keys are swallowed.
+#[derive(Clone, Debug)]
+pub struct KeyModeReg {
+    pub plugin: PluginId,
+    pub exclusive: bool,
+}
+
+/// One entry on the mode stack.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModeEntry {
+    pub name: String,
+    /// Leave the mode after one shortcut runs.
+    pub once: bool,
 }
 
 pub struct PluginCommand {
@@ -372,6 +509,16 @@ pub struct LinkMatcher {
 pub struct PluginShared {
     pub commands: Vec<PluginCommand>,
     pub keymaps: Vec<PluginKeymap>,
+    /// Declared modes by name.
+    pub modes: HashMap<String, KeyModeReg>,
+    /// The mode stack, most recently entered last.
+    pub mode_stack: Vec<ModeEntry>,
+    /// Chords of a sequence in progress.
+    pub pending: Vec<KeyChord>,
+    /// The mode the pending sequence started in, if any.
+    pub pending_mode: Option<String>,
+    /// Keys that do nothing while their mode is active.
+    pub blocked: Vec<(String, KeyChord)>,
     pub events: Vec<EventSub>,
     pub timers: HashMap<u64, TimerEntry>,
     pub header_badges: HashMap<String, HeaderBadge>,
@@ -393,6 +540,190 @@ impl PluginShared {
     pub fn alloc_id(&mut self) -> u64 {
         self.next_id = self.next_id.wrapping_add(1).max(1);
         self.next_id
+    }
+
+    /// Declares (or updates) a mode. A mode also exists implicitly once a key is bound in it.
+    pub fn declare_mode(&mut self, plugin: &str, name: &str, exclusive: bool) {
+        self.modes.insert(
+            name.to_string(),
+            KeyModeReg {
+                plugin: plugin.to_string(),
+                exclusive,
+            },
+        );
+    }
+
+    pub fn mode_exclusive(&self, name: &str) -> bool {
+        self.modes.get(name).is_some_and(|mode| mode.exclusive)
+    }
+
+    pub fn enter_mode(&mut self, name: &str, once: bool) {
+        self.mode_stack.push(ModeEntry {
+            name: name.to_string(),
+            once,
+        });
+    }
+
+    pub fn exit_mode(&mut self) -> Option<ModeEntry> {
+        self.pending.clear();
+        self.pending_mode = None;
+        self.mode_stack.pop()
+    }
+
+    pub fn exit_all_modes(&mut self) {
+        self.pending.clear();
+        self.pending_mode = None;
+        self.mode_stack.clear();
+    }
+
+    /// Removes a mode with its bindings, blocked keys, and stack entries.
+    pub fn remove_mode(&mut self, name: &str) {
+        self.modes.remove(name);
+        self.keymaps
+            .retain(|keymap| keymap.mode.as_deref() != Some(name));
+        self.blocked.retain(|(mode, _)| mode != name);
+        self.mode_stack.retain(|entry| entry.name != name);
+        if self.pending_mode.as_deref() == Some(name) {
+            self.pending.clear();
+            self.pending_mode = None;
+        }
+    }
+
+    fn is_blocked(&self, mode: &str, chord: &KeyChord) -> bool {
+        self.blocked
+            .iter()
+            .any(|(blocked_mode, blocked)| blocked_mode == mode && blocked == chord)
+    }
+
+    /// The newest binding in `mode` whose sequence starts with `prefix`.
+    fn newest_binding(&self, mode: Option<&str>, prefix: &[KeyChord]) -> Option<KeymapHit> {
+        self.keymaps
+            .iter()
+            .rev()
+            .find(|keymap| {
+                keymap.mode.as_deref() == mode
+                    && keymap.sequence.len() >= prefix.len()
+                    && keymap.sequence[..prefix.len()] == *prefix
+            })
+            .map(|keymap| KeymapHit {
+                plugin: keymap.plugin.clone(),
+                target: keymap.target.clone(),
+                len: keymap.sequence.len(),
+                mode: keymap.mode.clone(),
+            })
+    }
+}
+
+/// What a chord did to the keymap state machine.
+pub enum KeyStep {
+    /// A binding completed: run it.
+    Run {
+        plugin: PluginId,
+        target: KeymapTarget,
+    },
+    /// The chord is a prefix of a longer sequence; wait for the next one.
+    Pending,
+    /// The key was swallowed (a blocked key, an exclusive mode, Escape).
+    Consumed,
+    /// Nothing in the plugin keymaps claimed it.
+    Pass,
+}
+
+struct KeymapHit {
+    plugin: PluginId,
+    target: KeymapTarget,
+    len: usize,
+    mode: Option<String>,
+}
+
+/// Advances sequences and modes by one chord, without running any Lua.
+///
+/// Resolution order: a pending sequence, then each active mode newest first, then the global
+/// keymap. Within a scope the newest binding wins: an exact match runs, a longer prefix waits.
+pub fn step_keymap(shared: &mut PluginShared, chord: &KeyChord) -> KeyStep {
+    let escape = chord.key == "escape";
+
+    if !shared.pending.is_empty() {
+        let mode = shared.pending_mode.clone();
+        let mut candidate = shared.pending.clone();
+        candidate.push(chord.clone());
+        match shared.newest_binding(mode.as_deref(), &candidate) {
+            Some(hit) if hit.len == candidate.len() => {
+                shared.pending.clear();
+                shared.pending_mode = None;
+                return finish_hit(shared, hit);
+            }
+            Some(_) => {
+                shared.pending = candidate;
+                return KeyStep::Pending;
+            }
+            None => {
+                shared.pending.clear();
+                shared.pending_mode = None;
+                // The prefix is cancelled: Escape stops here, anything else falls through so
+                // the last key still reaches the terminal.
+                if escape {
+                    return KeyStep::Consumed;
+                }
+                if mode
+                    .as_deref()
+                    .is_some_and(|mode| shared.mode_exclusive(mode))
+                {
+                    return KeyStep::Consumed;
+                }
+            }
+        }
+    }
+
+    let modes: Vec<String> = shared
+        .mode_stack
+        .iter()
+        .rev()
+        .map(|entry| entry.name.clone())
+        .collect();
+    for mode in &modes {
+        if shared.is_blocked(mode, chord) {
+            return KeyStep::Consumed;
+        }
+        match shared.newest_binding(Some(mode), std::slice::from_ref(chord)) {
+            Some(hit) if hit.len == 1 => return finish_hit(shared, hit),
+            Some(_) => {
+                shared.pending = vec![chord.clone()];
+                shared.pending_mode = Some(mode.clone());
+                return KeyStep::Pending;
+            }
+            None if shared.mode_exclusive(mode) => return KeyStep::Consumed,
+            None => {}
+        }
+    }
+
+    match shared.newest_binding(None, std::slice::from_ref(chord)) {
+        Some(hit) if hit.len == 1 => finish_hit(shared, hit),
+        Some(_) => {
+            shared.pending = vec![chord.clone()];
+            shared.pending_mode = None;
+            KeyStep::Pending
+        }
+        None if escape && !shared.mode_stack.is_empty() => {
+            shared.mode_stack.pop();
+            KeyStep::Consumed
+        }
+        None => KeyStep::Pass,
+    }
+}
+
+fn finish_hit(shared: &mut PluginShared, hit: KeymapHit) -> KeyStep {
+    if let Some(mode) = &hit.mode
+        && let Some(position) = shared
+            .mode_stack
+            .iter()
+            .rposition(|entry| &entry.name == mode && entry.once)
+    {
+        shared.mode_stack.remove(position);
+    }
+    KeyStep::Run {
+        plugin: hit.plugin,
+        target: hit.target,
     }
 }
 
@@ -759,26 +1090,37 @@ impl PluginManager {
         })
     }
 
-    /// A custom keystroke: runs the bound command or function. Returns whether it matched.
-    pub fn match_keymap(&mut self, ev: &rune::KeyEvent) -> bool {
-        let hit = {
-            let shared = self.shared.borrow();
-            shared
+    /// Whether a chord must be routed through the keymap before native shortcuts: a pending
+    /// sequence, an active mode, or the first chord of a multi-key binding.
+    pub fn keymap_wants_first(&self, ev: &rune::KeyEvent) -> bool {
+        let chord = KeyChord::from_event(ev);
+        let shared = self.shared.borrow();
+        !shared.pending.is_empty()
+            || !shared.mode_stack.is_empty()
+            || shared
                 .keymaps
                 .iter()
-                .find(|keymap| keymap.chord.matches(ev))
-                .map(|keymap| (keymap.plugin.clone(), keymap.target.clone()))
-        };
-        let Some((plugin, target)) = hit else {
-            return false;
-        };
-        match target {
-            KeymapTarget::Function(callback) => {
-                self.invoke_callback(&plugin, callback, mlua::Value::Nil)
+                .any(|keymap| keymap.sequence.len() > 1 && keymap.sequence[0] == chord)
+    }
+
+    /// A keystroke through sequences and modes: runs the bound command or function.
+    /// Returns whether the key was consumed.
+    pub fn handle_keymap(&mut self, ev: &rune::KeyEvent) -> bool {
+        let chord = KeyChord::from_event(ev);
+        let step = step_keymap(&mut self.shared.borrow_mut(), &chord);
+        match step {
+            KeyStep::Run { plugin, target } => {
+                match target {
+                    KeymapTarget::Function(callback) => {
+                        self.invoke_callback(&plugin, callback, mlua::Value::Nil)
+                    }
+                    KeymapTarget::Command(id) => self.run_command(&id, None),
+                }
+                true
             }
-            KeymapTarget::Command(id) => self.run_command(&id, None),
+            KeyStep::Pending | KeyStep::Consumed => true,
+            KeyStep::Pass => false,
         }
-        true
     }
 
     /// Executes a registered plugin command by id.
@@ -984,6 +1326,15 @@ impl PluginManager {
             self.sandbox.clear_function(callback);
         }
         let mut shared = self.shared.borrow_mut();
+        let removed_modes: Vec<String> = shared
+            .modes
+            .iter()
+            .filter(|(_, mode)| mode.plugin == id)
+            .map(|(name, _)| name.clone())
+            .collect();
+        for mode in removed_modes {
+            shared.remove_mode(&mode);
+        }
         shared.commands.retain(|command| command.plugin != id);
         shared.keymaps.retain(|keymap| keymap.plugin != id);
         shared.events.retain(|sub| sub.plugin != id);
@@ -1354,7 +1705,7 @@ mod tests {
                 logo: false,
             },
         };
-        assert!(chord.matches(&ev));
+        assert_eq!(KeyChord::from_event(&ev), chord);
         let plain = rune::KeyEvent {
             key: rune::Key::Text(String::from("p")),
             mods: rune::Mods {
@@ -1365,7 +1716,152 @@ mod tests {
                 logo: false,
             },
         };
-        assert!(!chord.matches(&plain));
+        assert_ne!(KeyChord::from_event(&plain), chord);
+    }
+
+    #[test]
+    fn keybinding_parsing() {
+        let binding = KeyBinding::parse("resize/ctrl+b>left").unwrap();
+        assert_eq!(binding.mode.as_deref(), Some("resize"));
+        assert_eq!(binding.sequence.len(), 2);
+        assert_eq!(binding.display(), "resize/ctrl+b>left");
+        assert!(
+            KeyBinding::parse("Resize/left").is_none(),
+            "mode names are lowercase"
+        );
+        assert!(KeyBinding::parse("ctrl+b>").is_none());
+    }
+
+    fn chord(input: &str) -> KeyChord {
+        KeyChord::parse(input).unwrap()
+    }
+
+    fn bind(shared: &mut PluginShared, spec: &str, command: &str) {
+        let binding = KeyBinding::parse(spec).unwrap();
+        shared.keymaps.push(PluginKeymap {
+            plugin: String::from("test"),
+            mode: binding.mode,
+            sequence: binding.sequence,
+            target: KeymapTarget::Command(String::from(command)),
+        });
+    }
+
+    #[test]
+    fn sequence_waits_then_runs() {
+        let mut shared = PluginShared::default();
+        bind(&mut shared, "ctrl+b>c", "new-tab");
+        assert!(matches!(
+            step_keymap(&mut shared, &chord("ctrl+b")),
+            KeyStep::Pending
+        ));
+        assert!(matches!(
+            step_keymap(&mut shared, &chord("c")),
+            KeyStep::Run { .. }
+        ));
+        assert!(shared.pending.is_empty());
+    }
+
+    #[test]
+    fn escape_cancels_sequence() {
+        let mut shared = PluginShared::default();
+        bind(&mut shared, "ctrl+b>c", "new-tab");
+        step_keymap(&mut shared, &chord("ctrl+b"));
+        assert!(matches!(
+            step_keymap(&mut shared, &chord("escape")),
+            KeyStep::Consumed
+        ));
+        assert!(shared.pending.is_empty());
+    }
+
+    #[test]
+    fn unmatched_key_after_prefix_falls_through() {
+        let mut shared = PluginShared::default();
+        bind(&mut shared, "ctrl+b>c", "new-tab");
+        step_keymap(&mut shared, &chord("ctrl+b"));
+        assert!(matches!(
+            step_keymap(&mut shared, &chord("x")),
+            KeyStep::Pass
+        ));
+    }
+
+    #[test]
+    fn newest_binding_wins_between_prefix_and_exact() {
+        let mut shared = PluginShared::default();
+        bind(&mut shared, "ctrl+b>c", "sequence");
+        bind(&mut shared, "ctrl+b", "exact");
+        assert!(matches!(
+            step_keymap(&mut shared, &chord("ctrl+b")),
+            KeyStep::Run { .. }
+        ));
+        let mut shared = PluginShared::default();
+        bind(&mut shared, "ctrl+b", "exact");
+        bind(&mut shared, "ctrl+b>c", "sequence");
+        assert!(matches!(
+            step_keymap(&mut shared, &chord("ctrl+b")),
+            KeyStep::Pending
+        ));
+    }
+
+    #[test]
+    fn exclusive_mode_swallows_unbound_keys() {
+        let mut shared = PluginShared::default();
+        shared.declare_mode("test", "resize", true);
+        shared.enter_mode("resize", false);
+        assert!(matches!(
+            step_keymap(&mut shared, &chord("left")),
+            KeyStep::Consumed
+        ));
+        bind(&mut shared, "resize/left", "shrink");
+        assert!(matches!(
+            step_keymap(&mut shared, &chord("left")),
+            KeyStep::Run { .. }
+        ));
+    }
+
+    #[test]
+    fn escape_leaves_mode_and_once_mode_leaves_after_a_shortcut() {
+        let mut shared = PluginShared::default();
+        shared.enter_mode("resize", true);
+        bind(&mut shared, "resize/left", "shrink");
+        step_keymap(&mut shared, &chord("left"));
+        assert!(
+            shared.mode_stack.is_empty(),
+            "once mode leaves after running"
+        );
+
+        shared.enter_mode("resize", false);
+        assert!(matches!(
+            step_keymap(&mut shared, &chord("escape")),
+            KeyStep::Consumed
+        ));
+        assert!(shared.mode_stack.is_empty());
+    }
+
+    #[test]
+    fn blocked_mode_key_does_not_fall_back_to_global() {
+        let mut shared = PluginShared::default();
+        bind(&mut shared, "ctrl+b", "global");
+        shared.enter_mode("resize", false);
+        shared
+            .blocked
+            .push((String::from("resize"), chord("ctrl+b")));
+        assert!(matches!(
+            step_keymap(&mut shared, &chord("ctrl+b")),
+            KeyStep::Consumed
+        ));
+    }
+
+    #[test]
+    fn shifted_digit_matches_its_unshifted_binding() {
+        let chord = KeyChord::parse("shift+5").unwrap();
+        let ev = rune::KeyEvent {
+            key: rune::Key::Text(String::from("%")),
+            mods: rune::Mods {
+                shift: true,
+                ..rune::Mods::default()
+            },
+        };
+        assert_eq!(KeyChord::from_event(&ev), chord);
     }
 
     #[test]

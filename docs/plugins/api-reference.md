@@ -34,13 +34,35 @@ through the host like a palette activation.
 ```lua
 kern.keymaps.bind("ctrl+g", "my.cmd")          -- a command id…
 kern.keymaps.bind("alt+j", function() end)     -- …or a function
+kern.keymaps.bind("ctrl+b>c", "my.cmd")       -- a sequence
+kern.keymaps.bind("resize/left", "my.shrink") -- inside a mode
 kern.keymaps.unbind("ctrl+g")
 ```
 
 Chords are `cmd`, `shift`, `alt`, `ctrl` modifiers joined with `+` plus a single
-key: `"cmd+shift+g"`, `"alt+j"`, `"ctrl+k"`. Invalid chords return `nil, err`.
-Plugin keybindings never override kern's own shortcuts (e.g. ⌘,).
+key: `"cmd+shift+g"`, `"alt+j"`, `"ctrl+k"`. Join chords with `>` for a
+sequence. Prefix a binding with `mode/` to put it in a named mode. Invalid
+chords return `nil, err`. Plugin keybindings never override kern's own
+shortcuts (e.g. ⌘,) unless they are part of a sequence or an active mode.
 Requires `keybindings`.
+
+```lua
+kern.keymaps.mode("resize", { exclusive = false })
+kern.keymaps.enter_mode("resize", { once = false })
+kern.keymaps.exit_mode()          -- pops one mode, returns its name
+kern.keymaps.exit_all_modes()
+kern.keymaps.active_modes()       -- { { name, once, exclusive }, … }
+kern.keymaps.remove_mode("resize")
+kern.keymaps.list()               -- { { binding, mode?, command? }, … }
+```
+
+Mode names use lowercase letters, digits, `_` and `-`. An exclusive mode
+swallows keys with no binding in it. `once` leaves the mode after one shortcut
+runs. `unbind("resize/left")` also blocks `left` in that mode, so it does not
+fall back to what it does elsewhere. Resolution is: pending sequence, then each
+active mode newest first, then the global keymap; inside a scope the newest
+binding wins. See [Keybindings](../customize/keybindings.md) for the full
+syntax.
 
 ## kern.tabs
 
@@ -63,9 +85,12 @@ kern.tabs.close(tab)
 ```lua
 local pane = kern.panes.active()           -- integer or nil
 local panes = kern.panes.list()
--- { { id = 0, tab = 0, title = "zsh", active = true }, … }
+-- { { id = 0, tab = 0, title = "zsh", active = true, weight = 1.0, zoomed = false }, … }
 kern.panes.split()                         -- commands
 kern.panes.close(pane)                     -- commands
+kern.panes.zoom(pane)                      -- commands; toggles
+kern.panes.resize(delta, pane)             -- commands; e.g. -0.15
+kern.panes.balance()                       -- commands
 kern.panes.send_text(pane, "ls\n")         -- pty.write
 kern.panes.paste(pane, "multi\nline")      -- pty.write
 local screen = kern.panes.screen_text(pane) -- pty.read → string or nil
@@ -108,7 +133,15 @@ kern.ui.clear_sidebar_badge(tab, "ci")
 kern.ui.open_palette()
 kern.ui.open_modal({ … })    -- see events-and-ui.md
 kern.ui.close_modal()
+
+-- Callback-shaped sugar over open_modal:
+kern.ui.input({ title = "Rename", value = "old" }, function(e) end) -- e.text
+kern.ui.pick({ title = "Pick", items = { "a", "b" } }, function(e) end) -- e.item
 ```
+
+`input` options: `id`, `title`, `placeholder`, `value`, `confirm_label`,
+`cancel_label`, `on_submit`, `on_cancel`. `pick` options: `id`, `title`,
+`items`, `on_select`, `on_cancel`.
 
 ## kern.themes
 

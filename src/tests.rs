@@ -1,7 +1,7 @@
 use super::*;
 use rune::{Key, KeyEvent, Mods};
 
-use crate::config::CursorShape;
+use crate::config::{CursorShape, TabLayout};
 use crate::input::{on_ime, on_key, on_key_capture};
 use crate::screen::Caret;
 use crate::settings::SettingsSection;
@@ -680,6 +680,124 @@ fn command_b_toggles_sidebar_without_a_top_tab_bar() {
 }
 
 #[test]
+fn command_shift_b_switches_between_sidebar_and_horizontal_layouts() {
+    let mut rt = configured_runtime();
+    rt.update(|s, _| {
+        s.new_tab();
+        s.select_group(0);
+    });
+    rt.frame(0.0);
+    assert_eq!(rt.state.config.tab_layout, TabLayout::Sidebar);
+    assert!(rt.find("sidebar").is_some());
+    assert!(rt.find("session-header").is_some());
+    assert!(rt.find("horizontal-tab-bar").is_none());
+
+    let chord = || KeyEvent {
+        key: Key::Text(String::from("B")),
+        mods: Mods {
+            cmd: true,
+            shift: true,
+            logo: true,
+            ..Mods::default()
+        },
+    };
+    rt.key(chord());
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.config.tab_layout, TabLayout::Horizontal);
+    assert!(rt.find("sidebar").is_none());
+    assert!(rt.find("session-header").is_none());
+    assert!(rt.find("horizontal-tab-bar").is_some());
+    assert!(rt.find("tab-0").is_some());
+    assert!(rt.find("tab-1").is_some());
+    assert!(rt.find("tab-new").is_some());
+    assert!(rt.find("tab-layout-toggle").is_some());
+    assert!(rt.find("tab-settings").is_some());
+
+    rt.key(chord());
+    rt.frame(2.0 / 60.0);
+    assert_eq!(rt.state.config.tab_layout, TabLayout::Sidebar);
+    assert!(rt.find("sidebar").is_some());
+    assert!(rt.find("session-header").is_some());
+    assert!(rt.find("horizontal-tab-bar").is_none());
+    assert!(rt.state.config.sidebar);
+}
+
+#[test]
+fn horizontal_layout_places_tabs_in_a_full_width_top_bar() {
+    let mut rt = configured_runtime();
+    rt.update(|s, tx| {
+        s.new_tab();
+        s.select_group(0);
+        s.set_tab_layout(TabLayout::Horizontal, tx);
+    });
+    rt.frame(0.0);
+
+    assert!(rt.find("sidebar").is_none());
+    assert!(rt.find("session-header").is_none());
+    assert!(rt.find("horizontal-tab-bar").is_some());
+    assert_eq!(element_rect(&rt, "horizontal-tab-bar")[3], 46.0);
+    assert_eq!(element_rect(&rt, "traffic-space")[2], 82.0);
+    assert_eq!(element_rect(&rt, "card")[0], 6.0);
+    assert!(element_rect(&rt, "card")[1] >= 46.0);
+    for key in [
+        "tab-0",
+        "tab-1",
+        "tab-new",
+        "tab-layout-toggle",
+        "tab-settings",
+    ] {
+        assert!(
+            rt.find(key).is_some(),
+            "missing horizontal chrome key {key}"
+        );
+    }
+
+    let (x, y) = rt.find("tab-layout-toggle").expect("layout toggle");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.config.tab_layout, TabLayout::Sidebar);
+    assert!(rt.find("sidebar").is_some());
+    assert!(rt.find("horizontal-tab-bar").is_none());
+}
+
+#[test]
+fn settings_appearance_tab_layout_switches_to_horizontal() {
+    let mut rt = configured_runtime();
+    rt.key(command_key(Key::Command(',')));
+    rt.frame(0.5 / 60.0);
+
+    rt.with_window("settings", |settings| {
+        settings.frame(1.0 / 60.0);
+        let (x, y) = settings
+            .find("settings-nav-appearance")
+            .expect("appearance nav row");
+        settings.pointer_down(x, y);
+        settings.pointer_up(x, y);
+        settings.frame(2.0 / 60.0);
+        assert_eq!(settings.state.settings_section, SettingsSection::Appearance);
+        assert!(settings.find("settings-row-tab-layout").is_some());
+
+        let horizontal = settings
+            .elements()
+            .into_iter()
+            .find(|element| element.text.as_deref() == Some("Horizontal"))
+            .expect("horizontal segmented-control label");
+        let x = horizontal.rect[0] + horizontal.rect[2] * 0.5;
+        let y = horizontal.rect[1] + horizontal.rect[3] * 0.5;
+        settings.pointer_down(x, y);
+        settings.pointer_up(x, y);
+        settings.frame(3.0 / 60.0);
+        assert_eq!(settings.state.config.tab_layout, TabLayout::Horizontal);
+    })
+    .expect("settings shared window");
+
+    rt.frame(4.0 / 60.0);
+    assert_eq!(rt.state.config.tab_layout, TabLayout::Horizontal);
+    assert!(rt.find("horizontal-tab-bar").is_some());
+}
+
+#[test]
 fn clicking_sidebar_row_selects_group_and_clears_attention() {
     let mut rt = configured_runtime();
     rt.update(|s, _| {
@@ -939,6 +1057,187 @@ fn dragging_sidebar_resize_handle_resizes_clamps_and_double_click_resets() {
         rt.frame(0.1);
     }
     assert_eq!(element_rect(&rt, "sidebar")[2], 224.0);
+}
+
+#[test]
+fn workspace_saves_and_restores_layout() {
+    let mut state = State::new();
+    state.split();
+    state.panes[1].weight = 1.5;
+    state.panes[1]
+        .session
+        .set_resume(Some(crate::resume::ResumeRecord {
+            argv: vec![String::from("nvim")],
+            cwd: Some(String::from("/tmp")),
+            pid: 7,
+            time: 1000,
+        }));
+    state.new_tab();
+    let saved = crate::workspace::Workspace::from_state(&state);
+    assert_eq!(saved.tabs.len(), 2);
+    assert_eq!(saved.active_pane, state.active);
+
+    let mut restored = State::new();
+    restored.restore_workspace(saved);
+    assert_eq!(restored.panes.len(), 3);
+    assert_eq!(restored.groups(), state.groups());
+    assert_eq!(restored.active, state.active);
+    assert_eq!(restored.panes[1].weight, 1.5);
+    assert_eq!(restored.panes[0].group, 0);
+    assert_eq!(restored.panes[2].group, 1);
+    assert_eq!(
+        restored.panes[1]
+            .session
+            .resume()
+            .map(crate::resume::ResumeRecord::program),
+        Some("nvim")
+    );
+}
+
+#[test]
+fn ipc_lists_command_blocks() {
+    fn answer(state: &mut State, line: &str) -> serde_json::Value {
+        serde_json::from_str(&state.answer_ipc(line)).unwrap()
+    }
+
+    let mut state = State::new();
+    state.panes[0]
+        .session
+        .feed(b"\x1b]133;A\x1b\\$ true\r\n\x1b]133;C\x1b\\\x1b]133;D;0\x1b\\");
+    let response = answer(&mut state, r#"{"cmd":"blocks","args":{}}"#);
+    assert_eq!(response["ok"], true);
+    assert_eq!(response["data"]["blocks"][0]["exit"], 0);
+    let id = response["data"]["blocks"][0]["id"].as_u64().unwrap();
+    let response = answer(
+        &mut state,
+        &format!(r#"{{"cmd":"block","args":{{"id":{id}}}}}"#),
+    );
+    assert_eq!(response["ok"], true);
+    assert!(response["data"]["text"].is_string());
+}
+
+#[test]
+fn resume_runs_only_a_trusted_program() {
+    use crate::resume::ResumeRecord;
+
+    let mut state = State::new();
+    state.panes[0].session.set_resume(Some(ResumeRecord {
+        argv: vec![String::from("nvim")],
+        cwd: Some(String::from("/definitely/not/here")),
+        pid: 7,
+        time: 1000,
+    }));
+    assert!(state.resume_pane(0).is_err(), "untrusted");
+    state.config.resume_trust.push(String::from("nvim"));
+    assert!(state.resume_pane(0).is_err(), "missing working directory");
+    state.panes[0].session.set_resume(Some(ResumeRecord {
+        argv: vec![String::from("nvim")],
+        cwd: None,
+        pid: 7,
+        time: 1000,
+    }));
+    let resumed = state.resume_pane(0).unwrap();
+    assert_eq!(resumed, 1);
+    assert_eq!(state.panes.len(), 2);
+    assert_ne!(state.panes[1].group, state.panes[0].group);
+}
+
+#[test]
+fn ipc_commands_drive_panes() {
+    fn answer(state: &mut State, line: &str) -> serde_json::Value {
+        serde_json::from_str(&state.answer_ipc(line)).unwrap()
+    }
+
+    let mut state = State::new();
+    let response = answer(&mut state, r#"{"cmd":"split","args":{}}"#);
+    assert_eq!(response["ok"], true);
+    assert_eq!(state.panes.len(), 2);
+    assert_eq!(state.active, 1);
+
+    answer(
+        &mut state,
+        r#"{"cmd":"resize","args":{"pane":1,"delta":0.5}}"#,
+    );
+    assert_eq!(state.panes[1].weight, 1.5);
+
+    let response = answer(&mut state, r#"{"cmd":"zoom","args":{"pane":1}}"#);
+    assert_eq!(response["data"]["zoomed"], true);
+    assert_eq!(state.zoomed, Some(1));
+
+    let response = answer(&mut state, r#"{"cmd":"capture","args":{"pane":0}}"#);
+    assert_eq!(response["ok"], true);
+    assert!(response["data"]["text"].is_string());
+
+    let response = answer(&mut state, r#"{"cmd":"focus","args":{"pane":0}}"#);
+    assert_eq!(response["ok"], true);
+    assert_eq!(state.active, 0);
+    assert_eq!(state.zoomed, None);
+
+    let response = answer(
+        &mut state,
+        r#"{"cmd":"close","args":{"pane":1,"force":true}}"#,
+    );
+    assert_eq!(response["ok"], true);
+    assert_eq!(state.panes.len(), 1);
+
+    let response = answer(&mut state, r#"{"cmd":"nope","args":{}}"#);
+    assert_eq!(response["ok"], false);
+}
+
+#[test]
+fn pane_weights_and_zoom_change_the_strip_layout() {
+    fn press(rt: &mut rune::Runtime<State>, key: Key, mods: Mods) {
+        rt.key(KeyEvent { key, mods });
+        rt.invalidate();
+        // Headless layout propagates incrementally through the tree, so give the
+        // frame a few passes to settle before reading rects.
+        for _ in 0..30 {
+            rt.frame(0.1);
+        }
+    }
+    let cmd_alt = Mods {
+        cmd: true,
+        alt: true,
+        ..Mods::default()
+    };
+    let cmd_shift = Mods {
+        cmd: true,
+        shift: true,
+        ..Mods::default()
+    };
+
+    let mut rt = configured_runtime();
+    press(
+        &mut rt,
+        Key::Command('d'),
+        Mods {
+            cmd: true,
+            ..Mods::default()
+        },
+    );
+    assert_eq!(rt.state.panes.len(), 2);
+
+    press(&mut rt, Key::Right, cmd_alt);
+    let first = element_rect(&rt, "grid-0")[2];
+    let second = element_rect(&rt, "grid-1")[2];
+    assert!(
+        second > first,
+        "the resized pane is wider: {first} vs {second}"
+    );
+
+    press(&mut rt, Key::Text(String::from("M")), cmd_shift);
+    assert!(rt.find("grid-0").is_none(), "zoom hides the other panes");
+    assert!(element_rect(&rt, "grid-1")[2] > second);
+
+    press(&mut rt, Key::Text(String::from("M")), cmd_shift);
+    assert!(rt.find("grid-0").is_some(), "unzoom shows the split again");
+
+    press(&mut rt, Key::Command('0'), cmd_alt);
+    assert_eq!(
+        element_rect(&rt, "grid-0")[2],
+        element_rect(&rt, "grid-1")[2],
+        "balance gives both panes the same width"
+    );
 }
 
 #[test]
@@ -1268,4 +1567,73 @@ fn settings_plugins_empty_state_shows_plugins_path() {
         assert!(settings.find("plugins-empty-state").is_some());
     })
     .expect("settings shared window");
+}
+
+#[test]
+fn app_icon_transitions_animate_on_tab_switch_and_poll_change() {
+    let mut rt = configured_runtime();
+    rt.update(|s, tx| {
+        s.config.sidebar = true;
+        s.pane_mut().title = String::from("kern-terminal");
+        s.pane_mut().session.title = String::from("kern-terminal");
+        s.new_tab();
+        s.pane_mut().title = String::from("claude");
+        s.pane_mut().session.title = String::from("claude");
+        s.select_group(0);
+        tx.settle();
+    });
+    // Settle past the initial frame so transitions are armed.
+    rt.frame(0.0);
+    rt.frame(0.1);
+
+    let element = |rt: &rune::Runtime<State>, key: &str| {
+        rt.elements()
+            .into_iter()
+            .find(|el| el.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("missing element {key}"))
+    };
+
+    // 1) Switching tabs animates the session-header icon smoothly mid-flight.
+    rt.update(|s, tx| {
+        s.select_group(1);
+        tx.animated();
+    });
+    rt.frame(0.15);
+    let mid_header = element(&rt, "header-app-icon-glyph-claude");
+    assert!(
+        mid_header.opacity > 0.0 && mid_header.opacity < 0.98,
+        "header icon should crossfade mid-flight, got opacity={}",
+        mid_header.opacity
+    );
+    assert!(
+        mid_header.scale < 0.99,
+        "header icon should scale in mid-flight, got scale={}",
+        mid_header.scale
+    );
+    // Advance until settled.
+    for step in 1..=30 {
+        rt.frame(0.15 + step as f64 / 60.0);
+    }
+    let settled_header = element(&rt, "header-app-icon-glyph-claude");
+    assert!(settled_header.opacity > 0.99 && settled_header.scale > 0.99);
+
+    // 2) A process/title change detected inside poll() also animates BOTH sidebar and header icons.
+    rt.update(|s, tx| {
+        s.pane_mut().session.title = String::from("opencode");
+        tx.live_only();
+    });
+    rt.frame(1.0 / 60.0);
+    rt.frame(0.05);
+    let mid_sidebar = element(&rt, "sidebar-app-icon-1-glyph-opencode");
+    let mid_header_poll = element(&rt, "header-app-icon-glyph-opencode");
+    assert!(
+        mid_sidebar.opacity > 0.0 && mid_sidebar.opacity < 0.98,
+        "sidebar icon should animate on poll() change, got opacity={}",
+        mid_sidebar.opacity
+    );
+    assert!(
+        mid_header_poll.opacity > 0.0 && mid_header_poll.opacity < 0.98,
+        "header icon should animate on poll() change, got opacity={}",
+        mid_header_poll.opacity
+    );
 }

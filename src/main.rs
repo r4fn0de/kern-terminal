@@ -5,10 +5,12 @@
 
 mod config;
 mod input;
+mod ipc;
 mod keymap;
 mod platform;
 mod plugins;
 mod program_status;
+mod resume;
 mod screen;
 mod session;
 mod settings;
@@ -17,12 +19,13 @@ mod state;
 mod tests;
 mod theme;
 mod ui;
+mod workspace;
 
 use rune::tok::TextStyle;
-use rune::{AppSpec, Cx, El, SystemMaterial, Tx, Waker, col, row, text};
+use rune::{AppSpec, Cx, El, MenuItem, SystemMaterial, Tx, Waker, col, row, text};
 use rune_kit::{Button, ControlSize, Kit, Toast, ToastRegion};
 
-use crate::config::{Config, SIDEBAR_MAX_W, SIDEBAR_MIN_W};
+use crate::config::{Config, SIDEBAR_MAX_W, SIDEBAR_MIN_W, TabLayout};
 use crate::input::{on_ime, on_key, on_key_capture};
 use crate::platform::notify;
 use crate::program_status::ProgramSummary;
@@ -33,6 +36,7 @@ use crate::theme::{
 use crate::ui::palette::command_palette;
 use crate::ui::plugin_modal::plugin_modal;
 use crate::ui::sidebar::{session_header, sidebar, sidebar_resize_handle};
+use crate::ui::tab_bar::horizontal_tab_bar;
 use crate::ui::terminal::{pane_grid, tui_surface_bg};
 
 pub use state::State;
@@ -53,7 +57,10 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     let pal = chrome_palette(dark);
 
     let mut strip = row().key("panes").w_full().grow(1.0).shrink().gap(8.0);
-    let pane_indexes = s.group_panes();
+    let pane_indexes = match s.zoomed {
+        Some(index) if index == s.active => vec![index],
+        _ => s.group_panes(),
+    };
     for (position, index) in pane_indexes.iter().copied().enumerate() {
         if position > 0 {
             strip = strip.child(
@@ -78,39 +85,63 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             })
     };
 
-    let tui_bg = if s.applied_dark == Some(dark) {
-        tui_surface_bg(s.pane(), color_to_srgb_u8(colors.bg)).map(color)
+    let tui_rgb = if s.applied_dark == Some(dark) {
+        tui_surface_bg(s.pane(), color_to_srgb_u8(colors.bg))
     } else {
         None
     };
     let opacity = s.config.opacity.clamp(0.60, 1.00);
-    let mut terminal = col()
+    let effective_card_bg = tui_rgb.map(color).unwrap_or(pal.card_bg);
+    let header_dark = tui_rgb
+        .map(|[r, g, b]| (0.2126 * r as f32 + 0.7152 * g as f32 + 0.0722 * b as f32) < 128.0)
+        .unwrap_or(dark);
+    let header_pal = chrome_palette(header_dark);
+    let terminal = col()
         .key("terminal-area")
         .w_full()
         .grow(1.0)
         .shrink()
         .padding(8.0)
         .child(strip);
-    if let Some(bg) = tui_bg {
-        terminal = terminal.fill(bg.alpha(opacity));
-    }
     let inset = cx.titlebar_inset();
-    let header_inset = (!s.config.sidebar).then_some(inset);
-    let card = col()
+    let horizontal = s.config.tab_layout == TabLayout::Horizontal;
+    let header_inset = (!horizontal && !s.config.sidebar).then_some(inset);
+    let mut card = col()
         .key("card")
         .w_full()
         .grow(1.0)
         .shrink()
         .radius(10.0)
-        .fill(pal.card_bg.alpha(opacity))
-        .border(1.0, pal.card_border)
-        .child(session_header(s, &pal, dark, header_inset))
-        .child(terminal);
-    let card = elevate_card(card, &k, dark);
+        .clip_rounded(10.0)
+        .fill(effective_card_bg.alpha(opacity))
+        .border(1.0, header_pal.card_border);
+    if !horizontal {
+        card = card.child(session_header(s, &header_pal, header_dark, header_inset));
+    }
+    let card = elevate_card(card.child(terminal), &k, dark);
 
     // The window itself is a system material (a blurred backdrop); navigation and the terminal
     // card sit above it.
-    let mut root = if s.config.sidebar {
+    let mut root = if horizontal {
+        material(
+            col()
+                .key("root")
+                .child(horizontal_tab_bar(s, &k, dark, inset))
+                .child(
+                    col()
+                        .key("body")
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
+                        .h_full()
+                        .pt(0.0)
+                        .pr(6.0)
+                        .pb(6.0)
+                        .pl(6.0)
+                        .child(card),
+                ),
+        )
+    } else if s.config.sidebar {
         let sidebar_w = s.config.sidebar_width.clamp(SIDEBAR_MIN_W, SIDEBAR_MAX_W);
         material(
             row()
@@ -256,9 +287,18 @@ fn setup(s: &mut State, waker: Waker) {
         s.sync_theme(dark);
     }
     s.waker = Some(waker.clone());
-    let shell = s.config.shell();
-    if let Err(err) = s.pane_mut().session.start_shell(waker.clone(), &shell) {
-        eprintln!("kern: could not start the shell: {err}");
+    match ipc::Server::start(waker.clone()) {
+        Ok(server) => s.ipc = Some(server),
+        Err(err) => eprintln!("kern: control socket unavailable: {err}"),
+    }
+    let workspace = if s.config.restore_session {
+        workspace::Workspace::load()
+    } else {
+        None
+    };
+    match workspace {
+        Some(workspace) => s.restore_workspace(workspace),
+        None => s.start_pane_shell(0, None),
     }
     if s.config.plugins_enabled {
         s.plugins.init(waker.clone());
@@ -282,6 +322,12 @@ fn notify_status(summary: &ProgramSummary) {
 
 fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
+    let requests: Vec<ipc::Request> = s.ipc.as_ref().map(ipc::Server::drain).unwrap_or_default();
+    for request in requests {
+        let response = s.answer_ipc(&request.line);
+        let _ = request.reply.send(response);
+        changed = true;
+    }
     if s.settings_query != s.settings_edit.text {
         s.settings_query = s.settings_edit.text.clone();
         changed = true;
@@ -298,8 +344,10 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     }
     let active_group = s.active_group();
     let plugins_enabled = s.config.plugins_enabled;
+    let mut icon_changed = false;
     for i in 0..s.panes.len() {
         let group = s.panes[i].group;
+        let icon_before = crate::ui::app_icon::pane_app_kind(&s.panes[i]);
         if plugins_enabled {
             s.panes[i].session.capture_plugin_output = s.plugins.wants_output_capture();
         }
@@ -319,7 +367,11 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                     unread: false,
                 });
             meta.last_activity = now;
-            meta.last_output = Some(now);
+            if s.panes[i].session.foreground_command().is_some() {
+                meta.last_output = Some(now);
+            } else {
+                meta.last_output = None;
+            }
             if inactive {
                 meta.unread = true;
             }
@@ -348,6 +400,9 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                     serde_json::json!({ "pane": i, "tab": group }),
                 ));
             }
+        }
+        if crate::ui::app_icon::pane_app_kind(&s.panes[i]) != icon_before {
+            icon_changed = true;
         }
         if plugins_enabled {
             let cwd = s.panes[i].session.cwd().map(str::to_string);
@@ -412,6 +467,21 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                 notify(&title, &body);
             }
         }
+    }
+    for (&group, meta) in &mut s.tabs {
+        if let Some(at) = meta.last_output {
+            let running = s
+                .panes
+                .iter()
+                .any(|pane| pane.group == group && pane.session.foreground_command().is_some());
+            if !running || at.elapsed() >= std::time::Duration::from_secs(4) {
+                meta.last_output = None;
+                changed = true;
+            }
+        }
+    }
+    if icon_changed {
+        tx.animated();
     }
     if s.config.cursor_blink && s.pane().screen.cursor.is_some() {
         s.caret_opacity
@@ -486,6 +556,42 @@ pub(crate) fn load_demo_plugins(s: &mut State) {
     );
 }
 
+fn sidebar_demo_scene(s: &mut State) {
+    s.pane_mut().session.feed_demo();
+    s.pane_mut().title = String::from("user@host:~/code/kern-terminal");
+    s.pane_mut().session.title = String::from("user@host:~/code/kern-terminal");
+    s.refresh();
+    s.tab_meta_mut(0).pinned = true;
+    s.tab_meta_mut(0).last_output = Some(std::time::Instant::now());
+
+    s.new_tab();
+    s.pane_mut().title = String::from("claude");
+    s.pane_mut().session.title = String::from("claude");
+
+    s.new_tab();
+    s.pane_mut().title = String::from("codex");
+    s.pane_mut().session.title = String::from("codex");
+
+    s.new_tab();
+    s.pane_mut().title = String::from("opencode");
+    s.pane_mut().session.title = String::from("opencode");
+
+    s.new_tab();
+    s.pane_mut().title = String::from("pi");
+    s.pane_mut().session.title = String::from("pi");
+    s.pane_mut().bell = true;
+    s.tab_meta_mut(4).unread = true;
+
+    s.new_tab();
+    s.pane_mut().title = String::from("devin");
+    s.pane_mut().session.title = String::from("devin");
+
+    s.new_tab();
+    s.pane_mut().title = String::from("cargo test");
+    s.pane_mut().session.title = String::from("cargo test");
+    s.select_group(0);
+}
+
 fn spec() -> AppSpec<State> {
     AppSpec::<State> {
         min_size: Some((320.0, 200.0)),
@@ -543,39 +649,11 @@ fn spec() -> AppSpec<State> {
                 s.refresh();
             }),
             ("sidebar", |s: &mut State| {
-                s.pane_mut().session.feed_demo();
-                s.pane_mut().title = String::from("user@host:~/code/kern-terminal");
-                s.pane_mut().session.title = String::from("user@host:~/code/kern-terminal");
-                s.refresh();
-                s.tab_meta_mut(0).pinned = true;
-                s.tab_meta_mut(0).last_output = Some(std::time::Instant::now());
-
-                s.new_tab();
-                s.pane_mut().title = String::from("claude");
-                s.pane_mut().session.title = String::from("claude");
-
-                s.new_tab();
-                s.pane_mut().title = String::from("codex");
-                s.pane_mut().session.title = String::from("codex");
-
-                s.new_tab();
-                s.pane_mut().title = String::from("opencode");
-                s.pane_mut().session.title = String::from("opencode");
-
-                s.new_tab();
-                s.pane_mut().title = String::from("pi");
-                s.pane_mut().session.title = String::from("pi");
-                s.pane_mut().bell = true;
-                s.tab_meta_mut(4).unread = true;
-
-                s.new_tab();
-                s.pane_mut().title = String::from("devin");
-                s.pane_mut().session.title = String::from("devin");
-
-                s.new_tab();
-                s.pane_mut().title = String::from("cargo test");
-                s.pane_mut().session.title = String::from("cargo test");
-                s.select_group(0);
+                sidebar_demo_scene(s);
+            }),
+            ("horizontal", |s: &mut State| {
+                sidebar_demo_scene(s);
+                s.config.tab_layout = TabLayout::Horizontal;
             }),
             ("settings", |s: &mut State| {
                 rune::scene_window(settings::window_spec());
@@ -639,14 +717,52 @@ fn spec() -> AppSpec<State> {
     }
 }
 
+fn menu_toggle_sidebar(s: &mut State, tx: &mut Tx) {
+    s.toggle_sidebar(tx);
+}
+
+fn menu_sidebar_layout(s: &mut State, tx: &mut Tx) {
+    s.set_tab_layout(TabLayout::Sidebar, tx);
+}
+
+fn menu_horizontal_layout(s: &mut State, tx: &mut Tx) {
+    s.set_tab_layout(TabLayout::Horizontal, tx);
+}
+
+fn menu_toggle_tab_layout(s: &mut State, tx: &mut Tx) {
+    s.toggle_tab_layout(tx);
+}
+
 fn main() {
+    if let Some(code) = ipc::maybe_run_cli() {
+        std::process::exit(code);
+    }
     rune::prewarm_gpu();
     let saved_window = Config::load().window;
     let mut app = rune::App::new(spec())
         .titlebar(rune::Titlebar::new(46.0).traffic_lights(14.0, 19.0))
         .on_key_capture(on_key_capture)
         .on_ime(on_ime)
-        .on_placement(state::remember_window_placement);
+        .on_placement(state::remember_window_placement)
+        .on_close(|s: &mut State, _tx: &mut Tx| s.save_workspace())
+        .menu_item(
+            MenuItem::new("Toggle Sidebar", menu_toggle_sidebar)
+                .menu("View")
+                .key_equivalent("mod+b".parse().unwrap()),
+        )
+        .menu_item(
+            MenuItem::submenu(
+                "Tab Layout",
+                [
+                    MenuItem::new("Sidebar", menu_sidebar_layout),
+                    MenuItem::new("Horizontal Tabs", menu_horizontal_layout),
+                    MenuItem::separator(),
+                    MenuItem::new("Switch Tab Layout", menu_toggle_tab_layout)
+                        .key_equivalent("mod+shift+b".parse().unwrap()),
+                ],
+            )
+            .menu("View"),
+        );
     if let Some(window) = saved_window {
         app = app.window_placement(state::saved_window_placement(window));
     }

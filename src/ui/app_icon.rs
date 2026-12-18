@@ -1,4 +1,4 @@
-use rune::{Color, El, Icon, LineCap, Shadow, Shape, canvas, col, icon};
+use rune::{Color, El, Icon, LineCap, Shadow, Shape, Spring, Transition, canvas, col, icon};
 
 use crate::plugins::AppIconReg;
 use crate::theme::color;
@@ -65,7 +65,7 @@ pub(crate) enum AppKind {
 impl AppKind {
     fn key(self) -> &'static str {
         match self {
-            Self::ClaudeCode => "claude-code",
+            Self::ClaudeCode => "claude",
             Self::Codex => "codex",
             Self::OpenCode => "opencode",
             Self::Devin => "devin",
@@ -557,9 +557,28 @@ fn badge_sheen(shell: bool, light_surface: bool, dark: bool) -> [(f32, Color); 3
     }
 }
 
+pub(crate) fn pane_app_kind(pane: &crate::state::Pane) -> AppKind {
+    let osc_app = pane.session.program_status().and_then(|status| status.app);
+    detect_app(
+        osc_app.as_deref(),
+        pane.session.foreground_command(),
+        &pane.title,
+    )
+}
+
+fn icon_motion() -> Spring {
+    Spring::new(0.32, 0.0)
+}
+
+fn icon_replace_transition() -> Transition {
+    Transition::scale(0.6)
+        .combined(Transition::blur(2.0))
+        .allow_small_scale()
+}
+
 /// A plugin-registered app icon: its svg path glyph on a tinted rounded badge, drawn in
 /// the same visual language as the built-in `app_icon`.
-pub(crate) fn custom_app_icon(reg: &AppIconReg, size: f32, dark: bool) -> El {
+pub(crate) fn custom_app_icon(reg: &AppIconReg, slot: &str, size: f32, dark: bool) -> El {
     let background = reg
         .bg
         .as_deref()
@@ -583,8 +602,18 @@ pub(crate) fn custom_app_icon(reg: &AppIconReg, size: f32, dark: bool) -> El {
     } else {
         Shape::new().stroke_svg(&reg.svg_path, 1.3, LineCap::Round, glyph)
     };
+    let glyph_el = col()
+        .key(format!("{slot}-glyph-plugin-{}-{}", reg.plugin, reg.id))
+        .absolute(0.0, 0.0)
+        .w(size)
+        .h(size)
+        .center()
+        .motion(icon_motion())
+        .transition(icon_replace_transition())
+        .transition_motion(icon_motion(), Spring::new(0.22, 0.0))
+        .child(canvas(shape.view_box(14.0, 14.0)).w(11.5).h(11.5));
     col()
-        .key(format!("plugin-icon-{}-{}", reg.plugin, reg.id))
+        .key(slot)
         .w(size)
         .h(size)
         .center()
@@ -603,11 +632,12 @@ pub(crate) fn custom_app_icon(reg: &AppIconReg, size: f32, dark: bool) -> El {
             color: Color::BLACK.alpha(if dark { 0.24 } else { 0.10 }),
             inset: false,
         })
+        .motion(icon_motion())
         .a11y_hidden()
-        .child(canvas(shape.view_box(14.0, 14.0)).w(11.5).h(11.5))
+        .child(glyph_el)
 }
 
-pub(crate) fn app_icon(kind: AppKind, size: f32, dark: bool) -> El {
+pub(crate) fn app_icon(kind: AppKind, slot: &str, size: f32, dark: bool) -> El {
     let (background, glyph) = badge_colors(kind, dark);
     let shell = kind == AppKind::Shell;
     let light_surface = matches!(
@@ -630,8 +660,18 @@ pub(crate) fn app_icon(kind: AppKind, size: f32, dark: bool) -> El {
     } else {
         Color::BLACK.alpha(0.22)
     };
+    let glyph_el = col()
+        .key(format!("{slot}-glyph-{}", kind.key()))
+        .absolute(0.0, 0.0)
+        .w(size)
+        .h(size)
+        .center()
+        .motion(icon_motion())
+        .transition(icon_replace_transition())
+        .transition_motion(icon_motion(), Spring::new(0.22, 0.0))
+        .child(icon(icon_for(kind), 11.5).color(glyph));
     col()
-        .key(format!("app-icon-{}", kind.key()))
+        .key(slot)
         .w(size)
         .h(size)
         .center()
@@ -650,8 +690,9 @@ pub(crate) fn app_icon(kind: AppKind, size: f32, dark: bool) -> El {
             color: Color::BLACK.alpha(if dark { 0.24 } else { 0.10 }),
             inset: false,
         })
+        .motion(icon_motion())
         .a11y_hidden()
-        .child(icon(icon_for(kind), 11.5).color(glyph))
+        .child(glyph_el)
 }
 
 #[cfg(test)]

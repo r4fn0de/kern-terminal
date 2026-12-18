@@ -7,7 +7,7 @@ use rune::{
 use rune_kit::{Button, ControlSize, Kit, SegmentedControl, Switch, TextInput};
 
 use crate::State;
-use crate::config::{Config, CursorShape, ThemeMode};
+use crate::config::{Config, CursorShape, TabLayout, ThemeMode};
 
 /// The top-level pages in Settings.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -76,6 +76,7 @@ enum ControlKind {
     Shell,
     Theme,
     Opacity,
+    TabLayout,
     Sidebar,
     FontFamily,
     FontSize,
@@ -130,6 +131,14 @@ const ROWS: &[RowSpec] = &[
         title: "Background opacity",
         description: "Translucency of the terminal surface",
         control: ControlKind::Opacity,
+    },
+    RowSpec {
+        section: SettingsSection::Appearance,
+        card: "Layout",
+        key: "tab-layout",
+        title: "Tab layout",
+        description: "Show tabs in a sidebar or a horizontal tab bar",
+        control: ControlKind::TabLayout,
     },
     RowSpec {
         section: SettingsSection::Appearance,
@@ -448,6 +457,23 @@ fn control_for(spec: &RowSpec, s: &State, k: &Kit) -> El {
                 ),
                 k,
             )
+        }
+        ControlKind::TabLayout => {
+            let index = match s.config.tab_layout {
+                TabLayout::Sidebar => 0,
+                TabLayout::Horizontal => 1,
+            };
+            SegmentedControl::new(&["Sidebar", "Horizontal"], Some(index))
+                .label("Tab layout")
+                .fit()
+                .on_pick(|s: &mut State, index, tx| {
+                    let layout = match index {
+                        1 => TabLayout::Horizontal,
+                        _ => TabLayout::Sidebar,
+                    };
+                    s.set_tab_layout(layout, tx);
+                })
+                .build(k)
         }
         ControlKind::Sidebar => switch_control(
             "Sidebar",
@@ -816,6 +842,7 @@ fn shortcuts_content(k: &Kit) -> Vec<El> {
                 shortcut_row("switch-tab", "Switch tab", "⌘⇧[ / ⌘⇧]", k),
                 shortcut_row("jump-tab", "Jump to tab", "⌘1–9", k),
                 shortcut_row("toggle-sidebar", "Toggle sidebar", "⌘B", k),
+                shortcut_row("toggle-tab-layout", "Switch tab layout", "⌘⇧B", k),
                 shortcut_row("rename-session", "Rename session", "⌘R", k),
             ],
             k,

@@ -18,6 +18,8 @@ serde_json = "1.0"
 toml = "0.8"
 regex = "1.11"
 ureq = "2.12"
+sha2 = "0.10"
+base64 = "0.22"
 
 [features]
 # Headless agent tooling (--snap, --tree, --script) in release builds; debug builds always have it.

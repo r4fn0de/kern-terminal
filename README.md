@@ -56,6 +56,9 @@ cargo run -- --scene settings --window settings --chrome --snap target/kern-sett
 | --- | --- |
 | `⌘T` / `⌘W` | New tab / close pane |
 | `⌘D` | Split the focused pane |
+| `⌘⇧M` | Zoom the focused pane / restore the split |
+| `⌘⌥←` / `⌘⌥→` | Shrink / grow the focused pane |
+| `⌘⌥0` | Balance pane widths |
 | `⌘1`…`⌘9` | Focus tab *n* |
 | `⌘⇧[` / `⌘⇧]` | Previous / next tab |
 | `⌘,` | Open or focus Settings window |
@@ -106,7 +109,12 @@ cursor_blink = true
 smooth_scrolling = true
 copy_on_select = false
 notifications = true
+restore_session = true
+resume_trust = claude,nvim   # programs allowed to resume
 ```
+
+Full documentation lives in [docs/](docs/README.md): features, configuration,
+keybindings, the CLI and control socket, escape sequences, and the plugin API.
 
 ## Project Structure
 

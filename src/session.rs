@@ -23,6 +23,19 @@ use crate::screen::{Caret, Line, RowStyle, Run, Screen};
 const SCROLLBACK_BYTES: usize = 8 * 1024 * 1024;
 /// How many scrollback rows a single search may read, to keep Enter responsive.
 const SCAN_ROWS: usize = 4000;
+/// How many finished command blocks a session keeps.
+const MAX_BLOCKS: usize = 128;
+
+/// One shell command, delimited by OSC 133 marks: where its output starts and ends and
+/// what it exited with. Rows are absolute history rows, so they survive scrolling.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CommandBlock {
+    pub id: usize,
+    pub cwd: Option<String>,
+    pub start: usize,
+    pub end: Option<usize>,
+    pub exit_code: Option<i32>,
+}
 
 pub struct Session {
     term: Terminal,
@@ -59,6 +72,15 @@ pub struct Session {
     custom_osc: std::collections::VecDeque<(u32, String)>,
     /// Set by OSC 133;A until the app takes it.
     prompt_started: bool,
+    /// The token OSC 7577 reports must prove they know.
+    resume_token: crate::resume::ResumeToken,
+    /// The last accepted resume report, if any.
+    resume: Option<crate::resume::ResumeRecord>,
+    /// Finished command blocks, oldest first.
+    blocks: std::collections::VecDeque<CommandBlock>,
+    /// The command block being filled by the current prompt.
+    current_block: Option<CommandBlock>,
+    block_seq: usize,
     /// When plugins subscribe to `output`, pty bytes accumulate here per drain cycle.
     pub capture_plugin_output: bool,
     plugin_output: Vec<u8>,
@@ -100,6 +122,11 @@ impl Session {
             cwd: None,
             custom_osc: std::collections::VecDeque::new(),
             prompt_started: false,
+            resume_token: crate::resume::ResumeToken::generate(),
+            resume: None,
+            blocks: std::collections::VecDeque::new(),
+            current_block: None,
+            block_seq: 0,
             capture_plugin_output: false,
             plugin_output: Vec::new(),
             #[cfg(test)]
@@ -108,7 +135,67 @@ impl Session {
     }
 
     /// Spawns `$SHELL` on a pty and starts the reader thread. Called once, from `setup`.
-    pub fn start_shell(&mut self, waker: Waker, shell: &str) -> std::io::Result<()> {
+    pub fn start_shell(
+        &mut self,
+        waker: Waker,
+        shell: &str,
+        pane: Option<usize>,
+        cwd: Option<&std::path::Path>,
+    ) -> std::io::Result<()> {
+        let mut cmd = CommandBuilder::new(shell);
+        cmd.arg("-l");
+        self.prepare_env(&mut cmd, pane, cwd);
+        self.spawn(cmd, waker)
+    }
+
+    /// Runs `argv` as the pane's first process, for a resumed program.
+    pub fn start_program(
+        &mut self,
+        waker: Waker,
+        argv: &[String],
+        cwd: Option<&std::path::Path>,
+    ) -> std::io::Result<()> {
+        let Some(first) = argv.first() else {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "empty command",
+            ));
+        };
+        let mut cmd = CommandBuilder::new(first);
+        for arg in &argv[1..] {
+            cmd.arg(arg);
+        }
+        self.prepare_env(&mut cmd, None, cwd);
+        self.spawn(cmd, waker)
+    }
+
+    fn prepare_env(
+        &self,
+        cmd: &mut CommandBuilder,
+        pane: Option<usize>,
+        cwd: Option<&std::path::Path>,
+    ) {
+        cmd.env("TERM", "xterm-256color");
+        cmd.env("COLORTERM", "truecolor");
+        cmd.env("TERM_PROGRAM", "kern-terminal");
+        cmd.env("OSC7577_TOKEN", self.resume_token.as_str());
+        if let Some(pane) = pane {
+            cmd.env("KERN_PANE", pane.to_string());
+        }
+        if let Some(socket) = crate::ipc::socket_path() {
+            cmd.env("KERN_SOCKET", socket);
+        }
+        match cwd {
+            Some(cwd) => cmd.cwd(cwd),
+            None => {
+                if let Ok(cwd) = std::env::current_dir() {
+                    cmd.cwd(cwd);
+                }
+            }
+        }
+    }
+
+    fn spawn(&mut self, cmd: CommandBuilder, waker: Waker) -> std::io::Result<()> {
         let pair = native_pty_system()
             .openpty(PtySize {
                 rows: self.rows,
@@ -117,15 +204,6 @@ impl Session {
                 pixel_height: 0,
             })
             .map_err(std::io::Error::other)?;
-
-        let mut cmd = CommandBuilder::new(shell);
-        cmd.arg("-l");
-        cmd.env("TERM", "xterm-256color");
-        cmd.env("COLORTERM", "truecolor");
-        cmd.env("TERM_PROGRAM", "kern-terminal");
-        if let Ok(cwd) = std::env::current_dir() {
-            cmd.cwd(cwd);
-        }
 
         let child = pair
             .slave
@@ -199,9 +277,25 @@ impl Session {
                 OscAction::PromptStart => {
                     self.program_status.on_prompt_start();
                     self.prompt_started = true;
+                    self.start_block();
                 }
+                OscAction::OutputStart => {
+                    let row = self.absolute_row();
+                    if let Some(block) = &mut self.current_block {
+                        block.start = row;
+                    }
+                }
+                OscAction::CommandDone(exit) => self.finish_block(exit),
                 OscAction::FullReset => self.program_status.on_full_reset(),
                 OscAction::CustomOsc { code, body } => {
+                    if code == 7577 {
+                        crate::resume::handle_report(
+                            &body,
+                            self.resume_token.as_str(),
+                            crate::resume::now(),
+                            &mut self.resume,
+                        );
+                    }
                     const MAX_CUSTOM_OSC_QUEUE: usize = 32;
                     if self.custom_osc.len() < MAX_CUSTOM_OSC_QUEUE {
                         self.custom_osc.push_back((code, body));
@@ -468,6 +562,16 @@ impl Session {
         self.cwd.as_deref()
     }
 
+    /// The last accepted OSC 7577 resume record.
+    pub fn resume(&self) -> Option<&crate::resume::ResumeRecord> {
+        self.resume.as_ref()
+    }
+
+    /// Puts a saved resume record back, for a pane restored from disk.
+    pub fn set_resume(&mut self, record: Option<crate::resume::ResumeRecord>) {
+        self.resume = record;
+    }
+
     /// Drains custom private-range OSC payloads for plugin `osc_custom` events.
     pub fn take_custom_osc(&mut self) -> Vec<(u32, String)> {
         self.custom_osc.drain(..).collect()
@@ -476,6 +580,81 @@ impl Session {
     /// Takes the prompt-start flag set by OSC 133;A.
     pub fn take_prompt_started(&mut self) -> bool {
         std::mem::take(&mut self.prompt_started)
+    }
+
+    /// The viewport's top row in absolute history rows.
+    fn viewport_top(&self) -> usize {
+        self.history_rows().saturating_sub(self.scrolled_back())
+    }
+
+    fn absolute_row(&self) -> usize {
+        self.viewport_top() + self.term.cursor_y().unwrap_or(0) as usize
+    }
+
+    fn start_block(&mut self) {
+        if self.current_block.is_some() {
+            self.finish_block(None);
+        }
+        self.block_seq += 1;
+        self.current_block = Some(CommandBlock {
+            id: self.block_seq,
+            cwd: self.cwd.clone(),
+            start: self.absolute_row(),
+            end: None,
+            exit_code: None,
+        });
+    }
+
+    fn finish_block(&mut self, exit: Option<i32>) {
+        if let Some(mut block) = self.current_block.take() {
+            block.end = Some(self.absolute_row());
+            block.exit_code = exit;
+            self.blocks.push_back(block);
+            while self.blocks.len() > MAX_BLOCKS {
+                self.blocks.pop_front();
+            }
+        }
+    }
+
+    /// Finished blocks plus the running one, oldest first.
+    pub fn blocks(&self) -> Vec<CommandBlock> {
+        let mut out: Vec<CommandBlock> = self.blocks.iter().cloned().collect();
+        if let Some(block) = &self.current_block {
+            out.push(block.clone());
+        }
+        out
+    }
+
+    pub fn block(&self, id: usize) -> Option<CommandBlock> {
+        self.blocks().into_iter().find(|block| block.id == id)
+    }
+
+    /// The text a block's output range covers, read from the scrollback.
+    pub fn block_text(&mut self, id: usize) -> Option<String> {
+        let block = self.block(id)?;
+        let end = block.end.unwrap_or_else(|| self.absolute_row());
+        Some(self.text_between(block.start, end))
+    }
+
+    fn text_between(&mut self, start: usize, end: usize) -> String {
+        if start >= end {
+            return String::new();
+        }
+        let back = self.scrolled_back();
+        let rows = self.rows as usize;
+        let mut out = String::new();
+        let mut row = start;
+        while row < end {
+            self.scroll_to(row);
+            let screen = self.snapshot();
+            for line in screen.lines.iter().take((end - row).min(rows)) {
+                out.push_str(line.text.trim_end());
+                out.push('\n');
+            }
+            row += rows;
+        }
+        self.scroll_to(self.history_rows().saturating_sub(back));
+        out
     }
 
     /// Takes the pty output captured for plugins since the last take. Only accumulates
@@ -754,7 +933,7 @@ mod tests {
         let waker: Waker = Arc::new(|| {});
         let mut s = Session::new(80, 24).unwrap();
         let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
-        s.start_shell(waker, &shell).unwrap();
+        s.start_shell(waker, &shell, None, None).unwrap();
 
         let text = |s: &mut Session| -> String {
             s.drain();
@@ -863,7 +1042,7 @@ mod tests {
         let waker: Waker = Arc::new(|| {});
         let mut s = Session::new(80, 24).unwrap();
         let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
-        s.start_shell(waker, &shell).unwrap();
+        s.start_shell(waker, &shell, None, None).unwrap();
 
         let wait = |s: &mut Session, secs: u64, f: &dyn Fn(&mut Session) -> bool| -> bool {
             let start = Instant::now();
@@ -1061,6 +1240,22 @@ mod tests {
             b"\x1b[<0;3;2m"
         );
     }
+    #[test]
+    fn osc_133_marks_become_command_blocks() {
+        let mut session = Session::new(80, 24).unwrap();
+        session.feed(b"\x1b]133;A\x1b\\");
+        session.feed(b"$ echo hi\r\n");
+        session.feed(b"\x1b]133;C\x1b\\");
+        session.feed(b"hi\r\n");
+        session.feed(b"\x1b]133;D;0\x1b\\");
+        let blocks = session.blocks();
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0].exit_code, Some(0));
+        assert!(blocks[0].end.unwrap() > blocks[0].start);
+        let text = session.block_text(blocks[0].id).unwrap();
+        assert!(text.contains("hi"), "{text:?}");
+    }
+
     #[test]
     fn osc_7501_query_replies_with_supported_features() {
         let mut session = Session::new(80, 24).unwrap();

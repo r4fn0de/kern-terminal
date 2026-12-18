@@ -17,6 +17,11 @@ fn native_shortcut(action: NativeAction) -> Option<&'static str> {
         NativeAction::OpenSettings => Some("⌘,"),
         NativeAction::ReloadPlugins => None,
         NativeAction::ClearTerminal => Some("⌘K"),
+        NativeAction::TogglePaneZoom => Some("⌘⇧M"),
+        NativeAction::BalancePanes => Some("⌘⌥0"),
+        NativeAction::ResizePaneLeft => Some("⌘⌥←"),
+        NativeAction::ResizePaneRight => Some("⌘⌥→"),
+        NativeAction::ResumeProgram => None,
     }
 }
 

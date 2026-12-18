@@ -4,7 +4,7 @@ use std::time::Instant;
 use rune::{Drag, Phase, PointerButton, PointerEvent, TextEdit, Tx, Waker, WheelEvent};
 
 use crate::config::{
-    Config, SIDEBAR_DEFAULT_W, SIDEBAR_MAX_W, SIDEBAR_MIN_W, ThemeMode, WindowFrame,
+    Config, SIDEBAR_DEFAULT_W, SIDEBAR_MAX_W, SIDEBAR_MIN_W, TabLayout, ThemeMode, WindowFrame,
 };
 use crate::input::{mouse_button, vt_mods};
 use crate::keymap::Keys;
@@ -78,6 +78,8 @@ pub(crate) struct Pane {
     pub(crate) group: usize,
     /// This pane's grid rect in window points, from its own layout handler.
     pub(crate) grid: [f32; 4],
+    /// Share of the tab's width when several panes sit side by side.
+    pub(crate) weight: f32,
     /// The working directory last emitted as a plugin `cwd_change`, for change detection.
     pub(crate) plugin_cwd: Option<String>,
 }
@@ -116,6 +118,8 @@ pub struct State {
     pub(crate) confirm_close: Option<usize>,
     /// The tab the pointer rests on, so its close button can show.
     pub(crate) hovered_tab: Option<usize>,
+    /// The pane filling its tab, if the user zoomed one.
+    pub(crate) zoomed: Option<usize>,
     /// Every occurrence of the query in the viewport, as (row, first column, last column + 1).
     pub(crate) matches: Vec<(u16, u16, u16)>,
     pub(crate) title: String,
@@ -149,6 +153,8 @@ pub struct State {
     pub(crate) applied_dark: Option<bool>,
     /// The Lua plugin subsystem: runtime, registrations, and the effect queue.
     pub(crate) plugins: PluginManager,
+    /// The local control socket the CLI talks to, when it could be started.
+    pub(crate) ipc: Option<crate::ipc::Server>,
     /// The open Command Palette (⌘⇧P), if any.
     pub(crate) palette: Option<CommandPaletteState>,
     /// The open plugin modal, if any.
@@ -216,6 +222,7 @@ impl State {
             bell: false,
             group: 0,
             grid: [0.0; 4],
+            weight: 1.0,
             plugin_cwd: None,
         };
         State {
@@ -237,6 +244,7 @@ impl State {
             search: None,
             confirm_close: None,
             hovered_tab: None,
+            zoomed: None,
             matches: Vec::new(),
             config,
             family,
@@ -256,6 +264,7 @@ impl State {
             observed_dark: std::cell::Cell::new(None),
             applied_dark: None,
             plugins: PluginManager::new(),
+            ipc: None,
             palette: None,
             plugin_modal: None,
             pending_theme_event: false,
@@ -319,6 +328,8 @@ impl State {
                     tab: pane.group,
                     title: pane.title.clone(),
                     active: index == self.active,
+                    weight: pane.weight,
+                    zoomed: self.zoomed == Some(index),
                     cwd: pane.session.cwd().map(str::to_string),
                     screen_text,
                     selection: if index == self.active {
@@ -387,6 +398,12 @@ impl State {
             }
             HostEffect::CloseTab(group) => self.close_group_or_confirm(group),
             HostEffect::SplitPane => self.split(),
+            HostEffect::ToggleZoom(pane) => {
+                self.focus(pane);
+                self.toggle_zoom();
+            }
+            HostEffect::ResizePane { pane, delta } => self.resize_pane(pane, delta),
+            HostEffect::BalancePanes => self.balance_panes(),
             HostEffect::ClosePane(index) => {
                 if index < self.panes.len() && self.panes.len() > 1 {
                     self.focus(index);
@@ -638,6 +655,206 @@ impl State {
         self.find_matches();
     }
 
+    /// Answers one JSON-line request from the control socket.
+    pub(crate) fn answer_ipc(&mut self, line: &str) -> String {
+        let response = match serde_json::from_str::<serde_json::Value>(line) {
+            Ok(request) => {
+                let cmd = request
+                    .get("cmd")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default();
+                let args = request
+                    .get("args")
+                    .cloned()
+                    .unwrap_or(serde_json::Value::Null);
+                match self.run_ipc_command(cmd, &args) {
+                    Ok(data) => serde_json::json!({ "ok": true, "data": data }),
+                    Err(err) => serde_json::json!({ "ok": false, "error": err }),
+                }
+            }
+            Err(err) => serde_json::json!({ "ok": false, "error": format!("bad request: {err}") }),
+        };
+        response.to_string()
+    }
+
+    /// A pane argument from the CLI: an explicit index, else the focused pane.
+    fn ipc_pane(&self, args: &serde_json::Value) -> Result<usize, String> {
+        match args.get("pane").and_then(serde_json::Value::as_u64) {
+            Some(pane) if (pane as usize) < self.panes.len() => Ok(pane as usize),
+            Some(pane) => Err(format!("no pane {pane}")),
+            None => Ok(self.active),
+        }
+    }
+
+    /// A pane's visible screen as plain text, for `capture`.
+    fn pane_text(&self, index: usize) -> String {
+        self.panes[index]
+            .screen
+            .lines
+            .iter()
+            .map(|line| line.text.trim_end())
+            .collect::<Vec<_>>()
+            .join("\n")
+            .trim_end()
+            .to_string()
+    }
+
+    fn run_ipc_command(
+        &mut self,
+        cmd: &str,
+        args: &serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        use serde_json::json;
+        match cmd {
+            "list" => {
+                let panes: Vec<serde_json::Value> = self
+                    .panes
+                    .iter()
+                    .enumerate()
+                    .map(|(id, pane)| {
+                        json!({
+                            "id": id,
+                            "tab": pane.group,
+                            "title": pane.title,
+                            "active": id == self.active,
+                            "weight": pane.weight,
+                            "zoomed": self.zoomed == Some(id),
+                            "cwd": pane.session.cwd(),
+                        })
+                    })
+                    .collect();
+                let tabs: Vec<serde_json::Value> = self
+                    .groups()
+                    .iter()
+                    .map(|group| {
+                        json!({
+                            "id": group,
+                            "title": self.tab_raw_title(*group),
+                            "active": *group == self.active_group(),
+                        })
+                    })
+                    .collect();
+                Ok(json!({
+                    "panes": panes,
+                    "tabs": tabs,
+                    "active": self.active,
+                    "zoomed": self.zoomed,
+                }))
+            }
+            "split" => {
+                self.split();
+                Ok(
+                    json!({ "active": self.active, "message": format!("split into pane {}", self.active) }),
+                )
+            }
+            "new_tab" => {
+                self.new_tab();
+                Ok(
+                    json!({ "active": self.active, "message": format!("opened tab {}", self.active_group()) }),
+                )
+            }
+            "close" => {
+                let pane = self.ipc_pane(args)?;
+                if self.panes.len() == 1 {
+                    return Err(String::from("the last pane cannot close"));
+                }
+                let force = args
+                    .get("force")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false);
+                if !force && self.panes[pane].session.foreground_job() {
+                    return Err(String::from("pane has a running command; pass --force"));
+                }
+                self.focus(pane);
+                self.close_pane();
+                Ok(json!({ "closed": pane, "message": format!("closed pane {pane}") }))
+            }
+            "focus" => {
+                let pane = self.ipc_pane(args)?;
+                self.select(pane);
+                Ok(json!({ "active": self.active, "message": format!("focused pane {pane}") }))
+            }
+            "send" => {
+                let pane = self.ipc_pane(args)?;
+                let text = args
+                    .get("text")
+                    .and_then(serde_json::Value::as_str)
+                    .ok_or("send needs text")?;
+                let session = &mut self.panes[pane].session;
+                session.acknowledge_program_status();
+                session.write(text.as_bytes());
+                Ok(json!({ "pane": pane, "bytes": text.len() }))
+            }
+            "capture" => {
+                let pane = self.ipc_pane(args)?;
+                Ok(json!({ "pane": pane, "text": self.pane_text(pane) }))
+            }
+            "zoom" => {
+                let pane = self.ipc_pane(args)?;
+                if self.active != pane {
+                    self.select(pane);
+                }
+                self.toggle_zoom();
+                let zoomed = self.zoomed == Some(pane);
+                Ok(json!({
+                    "pane": pane,
+                    "zoomed": zoomed,
+                    "message": if zoomed { format!("zoomed pane {pane}") } else { String::from("restored the split") },
+                }))
+            }
+            "resize" => {
+                let pane = self.ipc_pane(args)?;
+                let delta = args
+                    .get("delta")
+                    .and_then(serde_json::Value::as_f64)
+                    .ok_or("resize needs a delta")? as f32;
+                self.resize_pane(pane, delta);
+                Ok(json!({ "pane": pane, "weight": self.panes[pane].weight }))
+            }
+            "balance" => {
+                self.balance_panes();
+                Ok(json!({ "message": "panes balanced" }))
+            }
+            "resume" => {
+                let pane = self.ipc_pane(args)?;
+                let resumed = self.resume_pane(pane)?;
+                Ok(json!({ "pane": resumed, "message": format!("resumed in pane {resumed}") }))
+            }
+            "blocks" => {
+                let pane = self.ipc_pane(args)?;
+                let blocks: Vec<serde_json::Value> = self.panes[pane]
+                    .session
+                    .blocks()
+                    .into_iter()
+                    .map(|block| {
+                        json!({
+                            "id": block.id,
+                            "cwd": block.cwd,
+                            "start": block.start,
+                            "end": block.end,
+                            "exit": block.exit_code,
+                            "running": block.end.is_none(),
+                        })
+                    })
+                    .collect();
+                Ok(json!({ "pane": pane, "blocks": blocks }))
+            }
+            "block" => {
+                let pane = self.ipc_pane(args)?;
+                let id = args
+                    .get("id")
+                    .and_then(serde_json::Value::as_u64)
+                    .ok_or("block needs an id")? as usize;
+                let text = self.panes[pane]
+                    .session
+                    .block_text(id)
+                    .ok_or_else(|| format!("no block {id}"))?;
+                Ok(json!({ "pane": pane, "id": id, "text": text }))
+            }
+            other => Err(format!("unknown command: {other}")),
+        }
+    }
+
     /// Moves to the next (or previous) match. The first time for a query it scans the whole
     /// scrollback and parks the viewport on the newest hit; after that it walks the hits.
     pub(crate) fn next_match(&mut self, forward: bool) {
@@ -760,7 +977,42 @@ impl State {
         self.matches = found;
     }
 
+    pub(crate) fn set_tab_layout(&mut self, layout: TabLayout, tx: &mut Tx) {
+        if layout == TabLayout::Horizontal {
+            self.renaming_group = None;
+            self.rename_edit.focused = false;
+        }
+        self.update_config(|config| {
+            config.tab_layout = layout;
+            if layout == TabLayout::Sidebar {
+                config.sidebar = true;
+            }
+        });
+        tx.animated();
+        self.persist_config();
+    }
+
+    pub(crate) fn toggle_tab_layout(&mut self, tx: &mut Tx) {
+        let next = match self.config.tab_layout {
+            TabLayout::Sidebar => TabLayout::Horizontal,
+            TabLayout::Horizontal => TabLayout::Sidebar,
+        };
+        self.set_tab_layout(next, tx);
+        self.notify_action(
+            match next {
+                TabLayout::Sidebar => "Sidebar layout",
+                TabLayout::Horizontal => "Horizontal tabs",
+            },
+            tx,
+        );
+    }
+
     pub(crate) fn toggle_sidebar(&mut self, tx: &mut Tx) {
+        if self.config.tab_layout == TabLayout::Horizontal {
+            self.set_tab_layout(TabLayout::Sidebar, tx);
+            self.notify_action("Sidebar shown", tx);
+            return;
+        }
         self.update_config(|config| config.sidebar = !config.sidebar);
         self.notify_action(
             if self.config.sidebar {
@@ -837,6 +1089,20 @@ impl State {
 
     /// Opens a pane in tab `group`, right after the focused pane when it is that tab.
     pub(crate) fn open_pane(&mut self, group: usize) {
+        self.open_pane_with_cwd(group, None);
+    }
+
+    /// Opens a pane whose shell starts in `cwd`, when one is given.
+    pub(crate) fn open_pane_with_cwd(&mut self, group: usize, cwd: Option<&str>) {
+        self.open_pane_spawn(group, cwd, None);
+    }
+
+    /// Opens a pane that runs `argv` as its first process in `cwd`.
+    pub(crate) fn open_program_pane(&mut self, group: usize, argv: &[String], cwd: Option<&str>) {
+        self.open_pane_spawn(group, cwd, Some(argv));
+    }
+
+    fn open_pane_spawn(&mut self, group: usize, cwd: Option<&str>, argv: Option<&[String]>) {
         let mut session =
             Session::new(self.cols().max(20), self.rows().max(5)).expect("a terminal");
         if let Some(dark) = self.applied_dark.or(self.observed_dark.get()) {
@@ -844,19 +1110,29 @@ impl State {
             session.apply_theme(dark, fg, bg, cursor, ansi);
         }
         session.apply_cursor_prefs(self.config.cursor_style, self.config.cursor_blink);
-        let shell = self.config.shell();
-        if let Some(waker) = &self.waker
-            && let Err(err) = session.start_shell(waker.clone(), &shell)
-        {
-            eprintln!("kern: could not start the shell: {err}");
-        }
-        let title = session.title.clone();
-        let screen = session.snapshot();
         let at = if group == self.active_group() {
             self.active + 1
         } else {
             self.panes.len()
         };
+        if let Some(waker) = &self.waker {
+            let result = match argv {
+                Some(argv) => {
+                    session.start_program(waker.clone(), argv, cwd.map(std::path::Path::new))
+                }
+                None => session.start_shell(
+                    waker.clone(),
+                    &self.config.shell(),
+                    Some(at),
+                    cwd.map(std::path::Path::new),
+                ),
+            };
+            if let Err(err) = result {
+                eprintln!("kern: could not start the program: {err}");
+            }
+        }
+        let title = session.title.clone();
+        let screen = session.snapshot();
         let pane = Pane {
             screen,
             title,
@@ -865,12 +1141,106 @@ impl State {
             bell: false,
             group,
             grid: [0.0; 4],
+            weight: 1.0,
             plugin_cwd: None,
         };
         self.tab_meta_mut(group);
         self.panes.insert(at, pane);
         self.active = at;
         self.fit_all();
+    }
+
+    /// Starts (or restarts) one pane's shell, optionally in `cwd`.
+    pub(crate) fn start_pane_shell(&mut self, index: usize, cwd: Option<&str>) {
+        let shell = self.config.shell();
+        if let Some(waker) = &self.waker
+            && let Err(err) = self.panes[index].session.start_shell(
+                waker.clone(),
+                &shell,
+                Some(index),
+                cwd.map(std::path::Path::new),
+            )
+        {
+            eprintln!("kern: could not start the shell: {err}");
+        }
+    }
+
+    /// Rebuilds the saved tabs, panes, widths and focus. The first pane reuses the one
+    /// `State::new` made, so the layout always has somewhere to land.
+    pub(crate) fn restore_workspace(&mut self, workspace: crate::workspace::Workspace) {
+        let tabs: Vec<crate::workspace::SavedTab> = workspace
+            .tabs
+            .into_iter()
+            .filter(|tab| !tab.panes.is_empty())
+            .collect();
+        let Some(first) = tabs.first() else {
+            return;
+        };
+        self.panes[0].group = first.id;
+        self.panes[0].weight = first.panes[0].weight.clamp(0.2, 8.0);
+        self.start_pane_shell(0, first.panes[0].cwd.as_deref());
+        self.panes[0]
+            .session
+            .set_resume(first.panes[0].resume.clone());
+        for tab in &tabs {
+            for (position, pane) in tab.panes.iter().enumerate() {
+                if tab.id == first.id && position == 0 {
+                    continue;
+                }
+                self.open_pane_with_cwd(tab.id, pane.cwd.as_deref());
+                self.panes[self.active].weight = pane.weight.clamp(0.2, 8.0);
+                self.panes[self.active]
+                    .session
+                    .set_resume(pane.resume.clone());
+            }
+            self.tab_meta_mut(tab.id);
+        }
+        let live: std::collections::HashSet<usize> =
+            self.panes.iter().map(|pane| pane.group).collect();
+        self.tabs.retain(|group, _| live.contains(group));
+        self.next_group = live.iter().copied().max().unwrap_or(0) + 1;
+        self.active = workspace.active_pane.min(self.panes.len() - 1);
+        self.zoomed = None;
+    }
+
+    /// Writes the current layout for the next launch, when session restore is on.
+    pub(crate) fn save_workspace(&self) {
+        if !self.config.restore_session {
+            return;
+        }
+        let workspace = crate::workspace::Workspace::from_state(self);
+        if let Err(err) = workspace.save() {
+            eprintln!("kern: could not save the workspace: {err}");
+        }
+    }
+
+    /// Runs the focused pane's saved OSC 7577 command in a new tab, when it is trusted.
+    pub(crate) fn resume_pane(&mut self, index: usize) -> Result<usize, String> {
+        let record = self
+            .panes
+            .get(index)
+            .and_then(|pane| pane.session.resume().cloned())
+            .ok_or_else(|| String::from("nothing to resume in this pane"))?;
+        if !self
+            .config
+            .resume_trust
+            .iter()
+            .any(|name| name == record.program())
+        {
+            return Err(format!(
+                "{} is not trusted; add it to resume_trust",
+                record.program()
+            ));
+        }
+        if let Some(cwd) = &record.cwd
+            && !std::path::Path::new(cwd).is_dir()
+        {
+            return Err(format!("{cwd} no longer exists"));
+        }
+        let group = self.next_group;
+        self.next_group += 1;
+        self.open_program_pane(group, &record.argv, record.cwd.as_deref());
+        Ok(self.active)
     }
 
     pub(crate) fn new_tab(&mut self) {
@@ -900,6 +1270,7 @@ impl State {
             ));
         }
         self.hovered_tab = None;
+        self.zoomed = None;
         let live: std::collections::HashSet<usize> =
             self.panes.iter().map(|pane| pane.group).collect();
         self.tabs.retain(|group, _| live.contains(group));
@@ -949,6 +1320,7 @@ impl State {
     pub(crate) fn focus(&mut self, index: usize) {
         if index != self.active && index < self.panes.len() {
             self.active = index;
+            self.zoomed = None;
             self.refresh();
         }
     }
@@ -967,6 +1339,7 @@ impl State {
             self.panes[index].session.acknowledge_program_status();
             if index != self.active {
                 self.active = index;
+                self.zoomed = None;
                 self.refresh();
                 self.pending_plugin_events.push((
                     String::from("pane_focus"),
@@ -1001,6 +1374,49 @@ impl State {
 
     pub(crate) fn active_group(&self) -> usize {
         self.panes[self.active].group
+    }
+
+    /// A pane's share of its tab's width, as a fraction of the whole strip.
+    pub(crate) fn pane_fraction(&self, index: usize) -> f32 {
+        let group = self.panes[index].group;
+        let total: f32 = self
+            .panes
+            .iter()
+            .filter(|pane| pane.group == group)
+            .map(|pane| pane.weight)
+            .sum();
+        self.panes[index].weight / total.max(f32::EPSILON)
+    }
+
+    /// Maximizes the focused pane in its tab, or restores the split.
+    pub(crate) fn toggle_zoom(&mut self) {
+        self.zoomed = if self.zoomed == Some(self.active) {
+            None
+        } else {
+            Some(self.active)
+        };
+    }
+
+    /// Grows or shrinks one pane's share of the tab width.
+    pub(crate) fn resize_pane(&mut self, index: usize, delta: f32) {
+        if let Some(pane) = self.panes.get_mut(index) {
+            pane.weight = (pane.weight + delta).clamp(0.2, 8.0);
+        }
+    }
+
+    /// Grows or shrinks the focused pane's share of the tab width.
+    pub(crate) fn resize_active(&mut self, delta: f32) {
+        self.resize_pane(self.active, delta);
+    }
+
+    /// Gives every pane in the tab an equal share.
+    pub(crate) fn balance_panes(&mut self) {
+        let group = self.active_group();
+        for pane in &mut self.panes {
+            if pane.group == group {
+                pane.weight = 1.0;
+            }
+        }
     }
 
     /// Indices of the panes in the focused tab, left to right.

@@ -41,7 +41,7 @@ fn circle_path(x: f32, y: f32, radius: f32) -> Path {
     Path::arc([x, y], radius, 0.0, std::f32::consts::TAU)
 }
 
-fn status_icon(bell: bool, working: bool, unread: bool, pal: &ChromePalette) -> El {
+pub(crate) fn status_icon(bell: bool, working: bool, unread: bool, pal: &ChromePalette) -> El {
     let shape = if bell {
         let amber = pal.attention;
         Shape::new()
@@ -77,7 +77,7 @@ fn status_icon(bell: bool, working: bool, unread: bool, pal: &ChromePalette) -> 
         .a11y_hidden()
 }
 
-fn program_status_icon(status: &ProgramSummary, pal: &ChromePalette) -> El {
+pub(crate) fn program_status_icon(status: &ProgramSummary, pal: &ChromePalette) -> El {
     let shape = match status.state {
         ProgramState::Blocked => {
             let amber = pal.attention;
@@ -130,7 +130,7 @@ fn status_priority(state: ProgramState) -> u8 {
     }
 }
 
-fn group_program_status(s: &State, group: usize) -> Option<ProgramSummary> {
+pub(crate) fn group_program_status(s: &State, group: usize) -> Option<ProgramSummary> {
     s.panes
         .iter()
         .filter(|pane| pane.group == group)
@@ -162,6 +162,18 @@ fn group_app_kind(s: &State, group: usize) -> AppKind {
         }
     }
     AppKind::Shell
+}
+
+pub(crate) fn group_working(s: &State, group: usize) -> bool {
+    let running = s
+        .panes
+        .iter()
+        .any(|pane| pane.group == group && pane.session.foreground_command().is_some());
+    running
+        && s.tabs
+            .get(&group)
+            .and_then(|meta| meta.last_output)
+            .is_some_and(|at| at.elapsed() < Duration::from_secs(4))
 }
 
 fn group_needs_you(s: &State, group: usize) -> bool {
@@ -243,7 +255,7 @@ fn badge_pill(
 }
 
 /// The session icon: a plugin-registered custom icon wins over the built-in detection.
-fn group_icon(s: &State, group: usize, size: f32, dark: bool) -> El {
+pub(crate) fn group_icon(s: &State, group: usize, slot: &str, size: f32, dark: bool) -> El {
     let command = s
         .panes
         .iter()
@@ -257,9 +269,9 @@ fn group_icon(s: &State, group: usize, size: f32, dark: bool) -> El {
         });
     let title = s.tab_display_title(group);
     if let Some(reg) = s.plugins.matching_app_icon(command.as_deref(), &title) {
-        return custom_app_icon(&reg, size, dark);
+        return custom_app_icon(&reg, slot, size, dark);
     }
-    app_icon(group_app_kind(s, group), size, dark)
+    app_icon(group_app_kind(s, group), slot, size, dark)
 }
 
 fn section_header(title: &'static str, count: usize, needs: usize, pal: &ChromePalette) -> El {
@@ -297,9 +309,7 @@ fn session_row(s: &State, group: usize, k: &Kit, pal: &ChromePalette) -> El {
     let program = group_program_status(s, group);
     let meta = s.tabs.get(&group);
     let unread = meta.is_some_and(|meta| meta.unread);
-    let working = meta
-        .and_then(|meta| meta.last_output)
-        .is_some_and(|at| at.elapsed() < Duration::from_secs(4));
+    let working = group_working(s, group);
     let age = meta
         .map(|meta| format_age(meta.last_activity.elapsed()))
         .unwrap_or_else(|| String::from("now"));
@@ -332,7 +342,13 @@ fn session_row(s: &State, group: usize, k: &Kit, pal: &ChromePalette) -> El {
             .min_w(0.0)
             .center_y()
             .gap(8.0)
-            .child(group_icon(s, group, 18.0, k.dark))
+            .child(group_icon(
+                s,
+                group,
+                &format!("sidebar-app-icon-{group}"),
+                18.0,
+                k.dark,
+            ))
             .child(
                 text(title)
                     .font(TextStyle::new(13.0, if emphasized { 600.0 } else { 440.0 }))
@@ -647,9 +663,7 @@ pub(crate) fn session_header(
     let age = meta
         .map(|meta| format_age(meta.last_activity.elapsed()))
         .unwrap_or_else(|| String::from("now"));
-    let working = meta
-        .and_then(|meta| meta.last_output)
-        .is_some_and(|at| at.elapsed() < Duration::from_secs(4));
+    let working = group_working(s, group);
     let status = if let Some(program) = program {
         let label = match program.state {
             ProgramState::Working => program
@@ -682,12 +696,13 @@ pub(crate) fn session_header(
     };
 
     let mut left = row()
+        .key("session-header-left")
         .grow(1.0)
         .shrink()
         .min_w(0.0)
         .center_y()
         .gap(8.0)
-        .child(group_icon(s, group, 18.0, dark))
+        .child(group_icon(s, group, "header-app-icon", 18.0, dark))
         .child(
             text(s.tab_display_title(group))
                 .font(TextStyle::new(13.0, 600.0))

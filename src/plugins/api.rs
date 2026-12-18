@@ -16,9 +16,9 @@ use rune::Waker;
 use super::permissions::{Permission, PermissionGuard};
 use super::runtime::CALLBACK_TABLE;
 use super::{
-    AppIconReg, ContextSnapshot, EventSub, HeaderBadge, HostEffect, KeyChord, KeymapTarget,
+    AppIconReg, ContextSnapshot, EventSub, HeaderBadge, HostEffect, KeyBinding, KeymapTarget,
     LinkMatcher, LogLevel, ModalSpec, PluginAsyncEvent, PluginCommand, PluginId, PluginKeymap,
-    PluginShared, SidebarBadge, TimerEntry,
+    PluginShared, SidebarBadge, TimerEntry, valid_mode_name,
 };
 
 pub struct ApiContext {
@@ -332,8 +332,8 @@ pub fn build_kern_table(lua: &Lua, ctx: &ApiContext) -> mlua::Result<Table> {
                 if let Some(err) = denied(&ctx, Permission::Keybindings) {
                     return nil_err(lua, &err);
                 }
-                let Some(chord) = KeyChord::parse(&input) else {
-                    return nil_err(lua, &format!("invalid key chord: {input}"));
+                let Some(binding) = KeyBinding::parse(&input) else {
+                    return nil_err(lua, &format!("invalid key binding: {input}"));
                 };
                 let target = match target {
                     Value::Function(f) => KeymapTarget::Function(store_fn(lua, &ctx.shared, f)?),
@@ -345,12 +345,15 @@ pub fn build_kern_table(lua: &Lua, ctx: &ApiContext) -> mlua::Result<Table> {
                     }
                 };
                 let mut shared = ctx.shared.borrow_mut();
-                shared
-                    .keymaps
-                    .retain(|keymap| !(keymap.plugin == ctx.plugin_id && keymap.chord == chord));
+                shared.keymaps.retain(|keymap| {
+                    !(keymap.plugin == ctx.plugin_id
+                        && keymap.mode == binding.mode
+                        && keymap.sequence == binding.sequence)
+                });
                 shared.keymaps.push(PluginKeymap {
                     plugin: ctx.plugin_id.clone(),
-                    chord,
+                    mode: binding.mode,
+                    sequence: binding.sequence,
                     target,
                 });
                 Ok(ok_true())
@@ -362,12 +365,140 @@ pub fn build_kern_table(lua: &Lua, ctx: &ApiContext) -> mlua::Result<Table> {
         keymaps.set(
             "unbind",
             lua.create_function(move |_lua, input: String| {
-                if let Some(chord) = KeyChord::parse(&input) {
-                    ctx.shared.borrow_mut().keymaps.retain(|keymap| {
-                        !(keymap.plugin == ctx.plugin_id && keymap.chord == chord)
+                if let Some(binding) = KeyBinding::parse(&input) {
+                    let mut shared = ctx.shared.borrow_mut();
+                    shared.keymaps.retain(|keymap| {
+                        !(keymap.plugin == ctx.plugin_id
+                            && keymap.mode == binding.mode
+                            && keymap.sequence == binding.sequence)
                     });
+                    // Unbinding a mode key blocks it there, as in Rex: it does not fall back
+                    // to what the key does outside the mode.
+                    if let Some(mode) = binding.mode
+                        && binding.sequence.len() == 1
+                        && !shared
+                            .blocked
+                            .iter()
+                            .any(|(m, c)| m == &mode && c == &binding.sequence[0])
+                    {
+                        shared.blocked.push((mode, binding.sequence[0].clone()));
+                    }
                 }
                 Ok(())
+            })?,
+        )?;
+    }
+    {
+        let ctx = ctx.clone();
+        keymaps.set(
+            "mode",
+            lua.create_function(move |lua, (name, opts): (String, Option<Table>)| {
+                if let Some(err) = denied(&ctx, Permission::Keybindings) {
+                    return nil_err(lua, &err);
+                }
+                if !valid_mode_name(&name) {
+                    return nil_err(lua, "mode names use lowercase letters, digits, _ and -");
+                }
+                let exclusive = opts
+                    .and_then(|opts| opts.get::<Option<bool>>("exclusive").ok().flatten())
+                    .unwrap_or(false);
+                ctx.shared
+                    .borrow_mut()
+                    .declare_mode(&ctx.plugin_id, &name, exclusive);
+                Ok(ok_true())
+            })?,
+        )?;
+    }
+    {
+        let ctx = ctx.clone();
+        keymaps.set(
+            "enter_mode",
+            lua.create_function(move |lua, (name, opts): (String, Option<Table>)| {
+                if let Some(err) = denied(&ctx, Permission::Keybindings) {
+                    return nil_err(lua, &err);
+                }
+                if !valid_mode_name(&name) {
+                    return nil_err(lua, "mode names use lowercase letters, digits, _ and -");
+                }
+                let once = opts
+                    .and_then(|opts| opts.get::<Option<bool>>("once").ok().flatten())
+                    .unwrap_or(false);
+                ctx.shared.borrow_mut().enter_mode(&name, once);
+                Ok(ok_true())
+            })?,
+        )?;
+    }
+    {
+        let ctx = ctx.clone();
+        keymaps.set(
+            "exit_mode",
+            lua.create_function(move |_lua, ()| {
+                Ok(ctx.shared.borrow_mut().exit_mode().map(|entry| entry.name))
+            })?,
+        )?;
+    }
+    {
+        let ctx = ctx.clone();
+        keymaps.set(
+            "exit_all_modes",
+            lua.create_function(move |_lua, ()| {
+                ctx.shared.borrow_mut().exit_all_modes();
+                Ok(())
+            })?,
+        )?;
+    }
+    {
+        let ctx = ctx.clone();
+        keymaps.set(
+            "active_modes",
+            lua.create_function(move |lua, ()| {
+                let shared = ctx.shared.borrow();
+                let out = lua.create_table()?;
+                for (i, entry) in shared.mode_stack.iter().enumerate() {
+                    let row = lua.create_table()?;
+                    row.set("name", entry.name.clone())?;
+                    row.set("once", entry.once)?;
+                    row.set("exclusive", shared.mode_exclusive(&entry.name))?;
+                    out.set(i + 1, row)?;
+                }
+                Ok(out)
+            })?,
+        )?;
+    }
+    {
+        let ctx = ctx.clone();
+        keymaps.set(
+            "remove_mode",
+            lua.create_function(move |_lua, name: String| {
+                ctx.shared.borrow_mut().remove_mode(&name);
+                Ok(())
+            })?,
+        )?;
+    }
+    {
+        let ctx = ctx.clone();
+        keymaps.set(
+            "list",
+            lua.create_function(move |lua, ()| {
+                let shared = ctx.shared.borrow();
+                let out = lua.create_table()?;
+                for (i, keymap) in shared.keymaps.iter().enumerate() {
+                    let row = lua.create_table()?;
+                    row.set(
+                        "binding",
+                        KeyBinding {
+                            mode: keymap.mode.clone(),
+                            sequence: keymap.sequence.clone(),
+                        }
+                        .display(),
+                    )?;
+                    row.set("mode", keymap.mode.clone())?;
+                    if let KeymapTarget::Command(id) = &keymap.target {
+                        row.set("command", id.clone())?;
+                    }
+                    out.set(i + 1, row)?;
+                }
+                Ok(out)
             })?,
         )?;
     }
@@ -494,6 +625,8 @@ pub fn build_kern_table(lua: &Lua, ctx: &ApiContext) -> mlua::Result<Table> {
                     row.set("tab", pane.tab)?;
                     row.set("title", pane.title.clone())?;
                     row.set("active", pane.active)?;
+                    row.set("weight", pane.weight)?;
+                    row.set("zoomed", pane.zoomed)?;
                     out.set(i + 1, row)?;
                 }
                 Ok(out)
@@ -509,6 +642,53 @@ pub fn build_kern_table(lua: &Lua, ctx: &ApiContext) -> mlua::Result<Table> {
                     return nil_err(lua, &err);
                 }
                 ctx.effects.borrow_mut().push(HostEffect::SplitPane);
+                Ok(ok_true())
+            })?,
+        )?;
+    }
+    {
+        let ctx = ctx.clone();
+        panes.set(
+            "zoom",
+            lua.create_function(move |lua, pane: Option<usize>| {
+                if let Some(err) = denied(&ctx, Permission::Commands) {
+                    return nil_err(lua, &err);
+                }
+                let pane = pane
+                    .or(ctx.snapshot.borrow().active_pane)
+                    .unwrap_or_default();
+                ctx.effects.borrow_mut().push(HostEffect::ToggleZoom(pane));
+                Ok(ok_true())
+            })?,
+        )?;
+    }
+    {
+        let ctx = ctx.clone();
+        panes.set(
+            "resize",
+            lua.create_function(move |lua, (delta, pane): (f32, Option<usize>)| {
+                if let Some(err) = denied(&ctx, Permission::Commands) {
+                    return nil_err(lua, &err);
+                }
+                let pane = pane
+                    .or(ctx.snapshot.borrow().active_pane)
+                    .unwrap_or_default();
+                ctx.effects
+                    .borrow_mut()
+                    .push(HostEffect::ResizePane { pane, delta });
+                Ok(ok_true())
+            })?,
+        )?;
+    }
+    {
+        let ctx = ctx.clone();
+        panes.set(
+            "balance",
+            lua.create_function(move |lua, ()| {
+                if let Some(err) = denied(&ctx, Permission::Commands) {
+                    return nil_err(lua, &err);
+                }
+                ctx.effects.borrow_mut().push(HostEffect::BalancePanes);
                 Ok(ok_true())
             })?,
         )?;
@@ -832,6 +1012,41 @@ pub fn build_kern_table(lua: &Lua, ctx: &ApiContext) -> mlua::Result<Table> {
             })?,
         )?;
     }
+    // Sugar over `open_modal`: a callback-shaped input and picker.
+    let install_ui_helpers: mlua::Function = lua
+        .load(
+            r#"
+            return function(ui)
+                function ui.input(opts, on_submit)
+                    opts = opts or {}
+                    return ui.open_modal({
+                        id = opts.id or "input",
+                        kind = "input",
+                        title = opts.title or "Input",
+                        placeholder = opts.placeholder or "",
+                        body = opts.value or "",
+                        confirm_label = opts.confirm_label,
+                        cancel_label = opts.cancel_label,
+                        on_submit = on_submit or opts.on_submit,
+                        on_cancel = opts.on_cancel,
+                    })
+                end
+                function ui.pick(opts, on_select)
+                    opts = opts or {}
+                    return ui.open_modal({
+                        id = opts.id or "pick",
+                        kind = "list",
+                        title = opts.title or "Pick",
+                        items = opts.items or {},
+                        on_select = on_select or opts.on_select,
+                        on_cancel = opts.on_cancel,
+                    })
+                end
+            end
+            "#,
+        )
+        .eval()?;
+    install_ui_helpers.call::<()>(&ui)?;
     kern.set("ui", ui)?;
 
     // --- kern.themes -----------------------------------------------------------
@@ -1334,6 +1549,7 @@ mod tests {
     use std::collections::BTreeSet;
 
     use super::*;
+    use crate::plugins::KeyChord;
     use crate::plugins::permissions::PermissionSet;
     use crate::plugins::runtime::Sandbox;
 
@@ -1497,9 +1713,44 @@ mod tests {
         let shared = h.shared.borrow();
         assert_eq!(shared.keymaps.len(), 1);
         assert_eq!(
-            shared.keymaps[0].chord,
-            KeyChord::parse("cmd+shift+g").unwrap()
+            shared.keymaps[0].sequence,
+            vec![KeyChord::parse("cmd+shift+g").unwrap()]
         );
+    }
+
+    #[test]
+    fn keymap_binding_registers_sequence_in_mode() {
+        let h = harness(&[Permission::Keybindings]);
+        h.run("kern.keymaps.bind('resize/ctrl+b>left', function() end)")
+            .unwrap();
+        let shared = h.shared.borrow();
+        assert_eq!(shared.keymaps.len(), 1);
+        assert_eq!(shared.keymaps[0].mode.as_deref(), Some("resize"));
+        assert_eq!(
+            shared.keymaps[0].sequence,
+            vec![
+                KeyChord::parse("ctrl+b").unwrap(),
+                KeyChord::parse("left").unwrap()
+            ]
+        );
+    }
+
+    #[test]
+    fn modes_enter_exit_and_block() {
+        let h = harness(&[Permission::Keybindings]);
+        h.run(
+            "kern.keymaps.mode('resize', { exclusive = true })\n\
+             kern.keymaps.bind('resize/left', function() end)\n\
+             kern.keymaps.enter_mode('resize')",
+        )
+        .unwrap();
+        {
+            let shared = h.shared.borrow();
+            assert!(shared.mode_exclusive("resize"));
+            assert_eq!(shared.mode_stack.len(), 1);
+        }
+        h.run("kern.keymaps.exit_mode()").unwrap();
+        assert!(h.shared.borrow().mode_stack.is_empty());
     }
 
     #[test]
@@ -1599,6 +1850,37 @@ mod tests {
         assert_eq!(entries.len(), 3);
         assert_eq!(entries[0].level, LogLevel::Info);
         assert_eq!(entries[2].level, LogLevel::Error);
+    }
+
+    #[test]
+    fn ui_input_and_pick_open_modals() {
+        let h = harness(&[Permission::Ui]);
+        h.run("kern.ui.input({ title = 'Name', value = 'hi' }, function() end)")
+            .unwrap();
+        {
+            let effects = h.effects.borrow();
+            match &effects[0] {
+                HostEffect::OpenModal(spec) => {
+                    assert_eq!(spec.kind, "input");
+                    assert_eq!(spec.title, "Name");
+                    assert_eq!(spec.body, "hi");
+                    assert!(spec.on_submit.is_some());
+                }
+                other => panic!("expected a modal, got {other:?}"),
+            }
+        }
+        h.effects.borrow_mut().clear();
+        h.run("kern.ui.pick({ items = { 'a', 'b' } }, function() end)")
+            .unwrap();
+        let effects = h.effects.borrow();
+        match &effects[0] {
+            HostEffect::OpenModal(spec) => {
+                assert_eq!(spec.kind, "list");
+                assert_eq!(spec.items, vec!["a", "b"]);
+                assert!(spec.on_select.is_some());
+            }
+            other => panic!("expected a modal, got {other:?}"),
+        }
     }
 
     #[test]

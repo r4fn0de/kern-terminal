@@ -39,6 +39,34 @@ impl FromStr for ThemeMode {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TabLayout {
+    #[default]
+    Sidebar,
+    Horizontal,
+}
+
+impl TabLayout {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Sidebar => "sidebar",
+            Self::Horizontal => "horizontal",
+        }
+    }
+}
+
+impl FromStr for TabLayout {
+    type Err = ();
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "sidebar" => Ok(Self::Sidebar),
+            "horizontal" => Ok(Self::Horizontal),
+            _ => Err(()),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum CursorShape {
     #[default]
@@ -113,6 +141,8 @@ pub struct Config {
     pub notifications: bool,
     /// Whether trackpad and wheel scrolling glides line by line with momentum.
     pub smooth_scrolling: bool,
+    /// Whether tabs are shown in the sidebar or in a horizontal tab bar.
+    pub tab_layout: TabLayout,
     /// Whether the session sidebar is shown.
     pub sidebar: bool,
     /// Width of the session sidebar in points.
@@ -123,6 +153,10 @@ pub struct Config {
     pub plugin_hot_reload: bool,
     /// The plugin-registered custom theme applied over the terminal palette, by name.
     pub custom_theme: Option<String>,
+    /// Whether tabs, panes and their working directories come back on the next launch.
+    pub restore_session: bool,
+    /// Program names the OSC 7577 resume action may run.
+    pub resume_trust: Vec<String>,
 }
 
 impl Default for Config {
@@ -143,11 +177,14 @@ impl Default for Config {
             action_notices: true,
             notifications: true,
             smooth_scrolling: true,
+            tab_layout: TabLayout::Sidebar,
             sidebar: true,
             sidebar_width: SIDEBAR_DEFAULT_W,
             plugins_enabled: true,
             plugin_hot_reload: true,
             custom_theme: None,
+            restore_session: true,
+            resume_trust: Vec::new(),
         }
     }
 }
@@ -251,6 +288,17 @@ impl Config {
                 "shell" => {
                     self.shell = (!value.is_empty()).then(|| value.to_string());
                 }
+                "restore_session" => {
+                    self.restore_session = bool_value(value).unwrap_or(self.restore_session);
+                }
+                "resume_trust" => {
+                    self.resume_trust = value
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|name| !name.is_empty())
+                        .map(str::to_string)
+                        .collect();
+                }
                 "copy_on_select" => {
                     self.copy_on_select = bool_value(value).unwrap_or(self.copy_on_select);
                 }
@@ -277,6 +325,9 @@ impl Config {
                 }
                 "smooth_scrolling" => {
                     self.smooth_scrolling = bool_value(value).unwrap_or(self.smooth_scrolling);
+                }
+                "tab_layout" => {
+                    self.tab_layout = TabLayout::from_str(value).unwrap_or(self.tab_layout);
                 }
                 "sidebar" => {
                     self.sidebar = bool_value(value).unwrap_or(self.sidebar);
@@ -315,6 +366,7 @@ impl Config {
         out.push_str(&format!("action_notices = {}\n", self.action_notices));
         out.push_str(&format!("notifications = {}\n", self.notifications));
         out.push_str(&format!("smooth_scrolling = {}\n", self.smooth_scrolling));
+        out.push_str(&format!("tab_layout = {}\n", self.tab_layout.as_str()));
         out.push_str(&format!("sidebar = {}\n", self.sidebar));
         out.push_str(&format!(
             "sidebar_width = {:.0}\n",
@@ -353,6 +405,10 @@ impl Config {
             out.push_str(&format!("shell = {}\n", quoted(shell)));
         }
         out.push_str(&format!("copy_on_select = {}\n", self.copy_on_select));
+        out.push_str(&format!("restore_session = {}\n", self.restore_session));
+        if !self.resume_trust.is_empty() {
+            out.push_str(&format!("resume_trust = {}\n", self.resume_trust.join(",")));
+        }
         out.push_str(&format!("plugins_enabled = {}\n", self.plugins_enabled));
         out.push_str(&format!("plugin_hot_reload = {}\n", self.plugin_hot_reload));
         match &self.custom_theme {
@@ -418,11 +474,14 @@ mod tests {
             action_notices: false,
             notifications: false,
             smooth_scrolling: false,
+            tab_layout: TabLayout::Horizontal,
             sidebar: false,
             sidebar_width: 300.0,
             plugins_enabled: false,
             plugin_hot_reload: false,
             custom_theme: Some(String::from("midnight")),
+            restore_session: false,
+            resume_trust: vec![String::from("claude")],
         };
         let formatted = config.format();
         let mut round_trip = Config::default();
@@ -442,11 +501,14 @@ mod tests {
         assert_eq!(round_trip.action_notices, config.action_notices);
         assert_eq!(round_trip.notifications, config.notifications);
         assert_eq!(round_trip.smooth_scrolling, config.smooth_scrolling);
+        assert_eq!(round_trip.tab_layout, config.tab_layout);
         assert_eq!(round_trip.sidebar, config.sidebar);
         assert_eq!(round_trip.sidebar_width, config.sidebar_width);
         assert_eq!(round_trip.plugins_enabled, config.plugins_enabled);
         assert_eq!(round_trip.plugin_hot_reload, config.plugin_hot_reload);
         assert_eq!(round_trip.custom_theme, config.custom_theme);
+        assert_eq!(round_trip.restore_session, config.restore_session);
+        assert_eq!(round_trip.resume_trust, config.resume_trust);
 
         config.font = None;
         config.font_size = 30.0;

@@ -1,5 +1,6 @@
 use rune::{Key, KeyEvent, Mods, PointerButton, Tx};
 
+use crate::config::TabLayout;
 use crate::plugins::CommandPaletteState;
 use crate::state::{Search, State};
 
@@ -24,6 +25,11 @@ pub(crate) enum NativeAction {
     OpenSettings,
     ReloadPlugins,
     ClearTerminal,
+    TogglePaneZoom,
+    BalancePanes,
+    ResizePaneLeft,
+    ResizePaneRight,
+    ResumeProgram,
 }
 
 const NATIVE_COMMANDS: &[(&str, NativeAction)] = &[
@@ -34,6 +40,11 @@ const NATIVE_COMMANDS: &[(&str, NativeAction)] = &[
     ("Open Settings", NativeAction::OpenSettings),
     ("Reload Plugins", NativeAction::ReloadPlugins),
     ("Clear Terminal", NativeAction::ClearTerminal),
+    ("Toggle Pane Zoom", NativeAction::TogglePaneZoom),
+    ("Balance Panes", NativeAction::BalancePanes),
+    ("Shrink Pane", NativeAction::ResizePaneLeft),
+    ("Grow Pane", NativeAction::ResizePaneRight),
+    ("Resume Saved Program", NativeAction::ResumeProgram),
 ];
 
 /// The palette rows surviving the query: native commands first, then plugin commands.
@@ -102,6 +113,33 @@ pub(crate) fn run_palette_entry(s: &mut State, index: usize, tx: &mut Tx) {
             write_active(s, b"\x0c");
             s.notify_action("Terminal cleared", tx);
         }
+        Todo::Native(NativeAction::TogglePaneZoom) => {
+            s.toggle_zoom();
+            s.notify_action(
+                if s.zoomed.is_some() {
+                    "Pane zoomed"
+                } else {
+                    "Pane restored"
+                },
+                tx,
+            );
+        }
+        Todo::Native(NativeAction::BalancePanes) => {
+            s.balance_panes();
+            s.notify_action("Panes balanced", tx);
+        }
+        Todo::Native(NativeAction::ResizePaneLeft) => {
+            s.resize_active(-0.15);
+            s.notify_action("Pane resized", tx);
+        }
+        Todo::Native(NativeAction::ResizePaneRight) => {
+            s.resize_active(0.15);
+            s.notify_action("Pane resized", tx);
+        }
+        Todo::Native(NativeAction::ResumeProgram) => match s.resume_pane(s.active) {
+            Ok(pane) => s.notify_action(format!("Resumed in pane {pane}"), tx),
+            Err(err) => s.notify_action(err, tx),
+        },
         Todo::Plugin(id) => {
             s.refresh_plugin_snapshot();
             s.plugins.run_command(&id, None);
@@ -332,6 +370,18 @@ pub(crate) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             return true;
         }
     }
+    // Sequences and modes own their keys before native shortcuts. Single-chord plugin
+    // bindings keep the old precedence: native shortcuts first, plugins after.
+    let mut keymap_checked = false;
+    if s.config.plugins_enabled && s.plugins.keymap_wants_first(ev) {
+        s.refresh_plugin_snapshot();
+        keymap_checked = true;
+        if s.plugins.handle_keymap(ev) {
+            let effects = s.plugins.take_effects();
+            s.apply_plugin_effects(effects, tx);
+            return true;
+        }
+    }
     if ev.mods.cmd {
         if ev.mods.shift
             && !ev.mods.alt
@@ -377,11 +427,20 @@ pub(crate) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 _ => {}
             }
         }
+        if ev.mods.shift
+            && !ev.mods.alt
+            && !ev.mods.ctrl
+            && (matches!(&ev.key, Key::Text(text) if text.eq_ignore_ascii_case("b"))
+                || matches!(&ev.key, Key::Command('b')))
+        {
+            s.toggle_tab_layout(tx);
+            return true;
+        }
         if ev.is_command('b') {
             s.toggle_sidebar(tx);
             return true;
         }
-        if ev.is_command('r') && s.config.sidebar {
+        if ev.is_command('r') && s.config.tab_layout == TabLayout::Sidebar && s.config.sidebar {
             s.begin_rename_group(s.active_group());
             tx.focus_when_shown("sidebar-rename-input", false);
             return true;
@@ -441,6 +500,30 @@ pub(crate) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             s.close_pane_or_confirm();
             return true;
         }
+        if ev.mods.alt
+            && !ev.mods.shift
+            && !ev.mods.ctrl
+            && ev.mods.cmd
+            && let Key::Left | Key::Right = ev.key
+        {
+            let delta = if ev.key == Key::Left { -0.15 } else { 0.15 };
+            s.resize_active(delta);
+            return true;
+        }
+        if ev.mods.cmd
+            && ev.mods.shift
+            && !ev.mods.alt
+            && !ev.mods.ctrl
+            && matches!(&ev.key, Key::Text(text) if text.eq_ignore_ascii_case("m"))
+        {
+            s.toggle_zoom();
+            return true;
+        }
+        if ev.is_command('0') && ev.mods.alt {
+            s.balance_panes();
+            s.notify_action("Panes balanced", tx);
+            return true;
+        }
         if ev.is_command('=') || ev.is_command('+') {
             s.set_zoom(s.zoom + 0.1);
             s.notify_action(format!("Zoom {}%", (s.zoom * 100.0).round() as u32), tx);
@@ -451,7 +534,7 @@ pub(crate) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             s.notify_action(format!("Zoom {}%", (s.zoom * 100.0).round() as u32), tx);
             return true;
         }
-        if ev.is_command('0') {
+        if ev.is_command('0') && !ev.mods.alt {
             s.set_zoom(1.0);
             s.notify_action(format!("Zoom {}%", (s.zoom * 100.0).round() as u32), tx);
             return true;
@@ -489,9 +572,9 @@ pub(crate) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             _ => {}
         }
     }
-    if s.config.plugins_enabled {
+    if s.config.plugins_enabled && !keymap_checked {
         s.refresh_plugin_snapshot();
-        if s.plugins.match_keymap(ev) {
+        if s.plugins.handle_keymap(ev) {
             let effects = s.plugins.take_effects();
             s.apply_plugin_effects(effects, tx);
             return true;

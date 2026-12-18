@@ -271,13 +271,19 @@ pub(crate) fn pane_grid(s: &State, index: usize, k: &Kit, colors: Colors) -> El 
     let font = font(s);
     let line_h = terminal_line_height(s.config.font_size, s.zoom, s.config.line_height);
     let grid = pane.grid;
+    let fraction = if s.zoomed == Some(index) {
+        1.0
+    } else {
+        s.pane_fraction(index)
+    };
 
     let mut cell = col()
         .key(format!("grid-{index}"))
-        .w_full()
         .h_full()
-        .grow(1.0)
+        .grow(0.0)
+        .flex_basis_frac(fraction)
         .shrink()
+        .min_w(0.0)
         .on_layout_tx(move |s: &mut State, rect, tx| s.on_grid_layout(index, rect, tx))
         .pointer_buttons([PointerButton::Secondary, PointerButton::Middle])
         .on_any_press(move |s: &mut State, button, ev, tx| s.on_press(index, button, ev, tx))
