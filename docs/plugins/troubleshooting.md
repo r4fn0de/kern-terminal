@@ -2,11 +2,11 @@
 
 ## Hot reload
 
-With **Auto-reload on save** enabled (default), kern polls the plugins directory
+With **Auto-reload on save** enabled (default), Kern polls the plugins directory
 every second and reloads any plugin whose `.lua` or `plugin.toml` mtime changed.
 Reloading drops all of the plugin's commands, keymaps, badges, timers, event
 subscriptions, and link matchers, then re-runs its entrypoint. If that fails,
-the plugin enters the **Error** state — the previous registrations stay gone
+the plugin enters the **Error** state; the previous registrations stay gone
 until it loads cleanly again.
 
 Manually: **⌘⇧P → Reload Plugins** or the Reload buttons in Settings → Plugins.
@@ -15,7 +15,7 @@ Manually: **⌘⇧P → Reload Plugins** or the Reload buttons in Settings → P
 
 Settings → Plugins → your plugin → **Logs** shows the last 100 `kern.log.*`
 entries with ages, plus the error message when the plugin is in the Error state.
-`print()` is not wired anywhere — use `kern.log`.
+`print()` is not wired anywhere. Use `kern.log`.
 
 ## Watchdog timeouts
 
@@ -30,7 +30,7 @@ heavy work out of the hot path: `kern.process.exec` and `kern.http` already run
 off-thread, and `kern.timers.set_timeout(0 or 1, …)` defers work to a later
 tick.
 
-`setup()` gets a more generous 500 ms — if even that trips, the entrypoint is
+`setup()` gets a more generous 500 ms. If even that trips, the entrypoint is
 doing something pathological at load time.
 
 ## Permission errors
@@ -45,19 +45,19 @@ if not ok then kern.log.error(err) end   -- "permission denied: pty.write"
 Then:
 
 1. Declare the permission in `plugin.toml` / the `-- @kern-permissions:` header.
-2. For Git-installed plugins, approve it in Settings → Plugins — the plugin
+2. For Git-installed plugins, approve it in Settings → Plugins. The plugin
    stays **Pending Approval** until every sensitive permission it requests is
    approved.
 3. Reload the plugin after editing the manifest.
 
-Remember the permission is *both* requested and granted — the manifest request
+Remember the permission is *both* requested and granted: the manifest request
 alone doesn't grant anything for Git installs, and approval without a manifest
 request does nothing either.
 
 ## Common pitfalls
 
 - **Link patterns are Rust regexes.** `'PROJ-\d+'` in Lua is the string
-  `PROJ-d+` — write `'PROJ-\\d+'`. Invalid regexes return `nil, "invalid regex"`.
+  `PROJ-d+`, so write `'PROJ-\\d+'`. Invalid regexes return `nil, "invalid regex"`.
 - **`require` is confined.** `require("util")` loads `util.lua` from your plugin
   directory; `require("../shared")` is rejected. Absolute paths outside the
   plugin directory are too.
@@ -68,14 +68,14 @@ request does nothing either.
 - **`output` is fire-hose data.** Don't parse the world in it; prefer
   `prompt_start`/`cwd_change` when you can.
 - **Timers stop on reload.** Re-create them in your entrypoint, not in response
-  to other callbacks, or they'll multiply across reloads (kern drops them, but
+  to other callbacks, or they'll multiply across reloads (Kern drops them, but
   subscriptions created twice inside one session still fire twice).
 
 ## Debugging workflow
 
-1. Edit, save — hot reload picks it up.
+1. Edit and save; hot reload picks it up.
 2. Check the plugin card in Settings → Plugins for Error state and logs.
 3. Add `kern.log.info` breadcrumbs; they accept any string.
 4. Worst case, strip the entrypoint to a single `kern.log.info("loaded")` and
-   build back up — if even that fails, check for Lua syntax errors, which are
+   build back up. If even that fails, check for Lua syntax errors, which are
    reported verbatim in the Error state.

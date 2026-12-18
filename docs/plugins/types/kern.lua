@@ -1,7 +1,7 @@
 ---@meta
 
 --- kern plugin API type definitions for the Lua Language Server.
---- Point workspace.library at this directory — see docs/plugins/README.md.
+--- Point workspace.library at this directory; see docs/plugins/README.md.
 
 ---@class kern
 ---@field version string host version
@@ -326,7 +326,7 @@ function kern.icons.register_app_icon(spec) end
 
 ---@class LinkMatcherSpec
 ---@field id? string
----@field pattern string Rust regex — escape backslashes in Lua: 'PROJ-\\d+'
+---@field pattern string Rust regex; escape backslashes in Lua: 'PROJ-\\d+'
 ---@field on_click? fun(e: LinkClickEvent)
 
 ---@class kern.links
@@ -463,7 +463,7 @@ kern.json = {}
 ---@return string
 function kern.json.encode(value) end
 
----Raises on invalid input — wrap in pcall for untrusted data.
+---Raises on invalid input; wrap in pcall for untrusted data.
 ---@param text string
 ---@return any
 function kern.json.decode(text) end

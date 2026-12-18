@@ -1,0 +1,57 @@
+name: Bug report
+description: Something in Kern behaves wrongly
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Security problems do not go here. Report them privately, per
+        [SECURITY.md](https://github.com/r4fn0de/kern-terminal/blob/main/SECURITY.md).
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what happened instead.
+      placeholder: I pressed ⌘D in the second tab and the pane closed instead of splitting.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open a tab
+        2. Run `...`
+        3. Press `...`
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Kern version or commit
+      description: The app version, or `git rev-parse --short HEAD` when built from source.
+      placeholder: 0.1.0 / 049d5f7
+    validations:
+      required: true
+  - type: input
+    id: macos
+    attributes:
+      label: macOS version and machine
+      placeholder: macOS 15.4, Apple silicon
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Logs, screenshot, or screen recording
+      description: Drag files in, or paste terminal output. Remove anything private.
+    validations:
+      required: false
+  - type: textarea
+    id: config
+    attributes:
+      label: Relevant config or plugin
+      description: The config lines, escape sequence, or plugin involved, if any.
+      render: shell
+    validations:
+      required: false

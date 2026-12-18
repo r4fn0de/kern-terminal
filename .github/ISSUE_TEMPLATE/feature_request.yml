@@ -1,0 +1,25 @@
+name: Feature request
+description: Suggest a new capability or a change in behavior
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem does it solve?
+      description: The situation where Kern gets in your way, not the solution yet.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What should happen instead?
+      description: The behavior you expect, including keys, config, or CLI flags if you have them in mind.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives you tried
+      description: Other terminals, workarounds, or plugins that already cover part of it.
+    validations:
+      required: false

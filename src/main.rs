@@ -14,6 +14,7 @@ mod resume;
 mod screen;
 mod session;
 mod settings;
+mod shell_integration;
 mod state;
 #[cfg(test)]
 mod tests;

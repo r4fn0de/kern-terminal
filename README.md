@@ -1,15 +1,17 @@
-# kern
+# Kern
 
 A native GPU-accelerated terminal for macOS built with [Rune](https://github.com/anomalyco/rune)
 (`rune-kit` + `wgpu`) and [libghostty-vt](https://github.com/ghostty-org/ghostty) via the
 `ghostty-vt` crate.
+
+![The Kern terminal with the Command Palette open](assets/screenshot.png)
 
 ## Features
 
 - **Native macOS UI**: translucent `SystemMaterial::Sidebar` chrome, native traffic lights,
   compact standard-width tabs with full-path tooltips, and split panes.
 - **Native Settings window (`⌘,`)**: dedicated secondary macOS window (`SharedWindowSpec`)
-  sharing live state with the terminal — full-bleed sidebar, live search, grouped preference
+  sharing live state with the terminal: full-bleed sidebar, live search, grouped preference
   cards, and instant preview without blocking the terminal.
 - **Full TUI & coding-agent compatibility**: SGR mouse tracking (`1000`/`1002`/`1003`/`1006`),
   window focus reporting (`DEC 1004`), Kitty keyboard protocol (`CSI u`), OSC 52 clipboard,
@@ -23,7 +25,9 @@ A native GPU-accelerated terminal for macOS built with [Rune](https://github.com
 - **Low-overhead rendering**: `rune::memo` row caching, `Live<f32>` cursor blink without tree
   commits, and off-thread config persistence.
 
-## Running & Development
+## Running and development
+
+Requires macOS and the Rust toolchain pinned by `rust-toolchain.toml`.
 
 ```sh
 cargo run              # launch a terminal window with your $SHELL
@@ -78,7 +82,7 @@ and the wheel scrolls history (or forwards mouse events to programs with mouse t
 
 ## Plugins
 
-kern is scriptable in **Lua 5.4**. Plugins register palette commands and keybindings, react to
+Kern is scriptable in **Lua 5.4**. Plugins register palette commands and keybindings, react to
 terminal events (output, cwd, prompts, bells), draw header/sidebar badges, open declarative
 modals, apply custom themes, register app icons, and make text `⌘`-clickable. Sensitive
 capabilities (`pty.write`, `pty.read`, `clipboard`, `process.exec`, `net.http`, …) are
@@ -86,7 +90,7 @@ permission-gated and reviewed per plugin in **Settings → Plugins**, which also
 plugins straight from Git (`owner/repo` or HTTPS/SSH URLs).
 
 Drop single-file `.lua` scripts or structured `plugin.toml` + `init.lua` directories into
-`~/.config/kern/plugins/` and hit **⌘⇧P → Reload Plugins** — or enable auto-reload and just
+`~/.config/kern/plugins/` and hit **⌘⇧P → Reload Plugins**, or enable auto-reload and just
 save. See [docs/plugins/README.md](docs/plugins/README.md) for the quickstart, full API
 reference, sandbox rules, and LuaLS type definitions, and
 [examples/plugins/](examples/plugins/) for three ready-to-copy examples (snippet picker,
@@ -116,12 +120,18 @@ resume_trust = claude,nvim   # programs allowed to resume
 Full documentation lives in [docs/](docs/README.md): features, configuration,
 keybindings, the CLI and control socket, escape sequences, and the plugin API.
 
-## Project Structure
+## Project structure
 
 ```text
 kern-terminal/
 ├── Cargo.toml           # Crate config, pinned Rune rev & [patch.crates-io], dev opt-level
 ├── rust-toolchain.toml  # Pinned Rust toolchain
+├── assets/
+│   ├── icons/           # Program icons (claude, git, neovim, docker, …) as SVG
+│   └── ui/              # Chrome glyphs used by the app itself
+├── docs/                # User, plugin, and reference documentation
+├── examples/plugins/    # Ready-to-copy Lua plugins
+├── skills/kern/         # Agent skill printed by `kern-terminal skill`
 ├── scripts/
 │   ├── bundle.sh        # Builds and ad-hoc signs target/Kern.app
 │   ├── icon.py          # Generates the macOS app icon
@@ -139,17 +149,34 @@ kern-terminal/
     ├── theme.rs         # rune-kit semantic tokens -> terminal Colors, sRGB conversion, WCAG tests
     ├── config.rs        # Config schema, defaults, parser, serializer, and file persistence
     ├── platform.rs      # macOS integration helpers (notifications, opening URLs)
+    ├── program_status.rs # OSC 7501 program-status records for the sidebar and header
+    ├── resume.rs        # OSC 7577 resume records: token check, validation, trust
+    ├── workspace.rs     # workspace.json save and restore of tabs, panes, cwds, resume records
+    ├── ipc.rs           # Control socket server (one JSON object per line)
     ├── settings.rs      # Native secondary Settings window (SharedWindowSpec), sidebar, live
     │                    # search, and grouped preference sections
+    ├── plugins/
+    │   ├── mod.rs       # The Lua 5.4 plugin subsystem: discovery, UI state, host effects
+    │   ├── api.rs       # The `kern.*` Lua API
+    │   ├── runtime.rs   # Sandboxed Lua VM, watchdog, callback registry
+    │   ├── manifest.rs  # plugin.toml and single-file metadata headers
+    │   ├── permissions.rs # Permission model and per-plugin approvals
+    │   ├── installer.rs # Install and update plugins from Git
+    │   └── watcher.rs   # Hot reload when a plugin file changes
     ├── ui/
     │   ├── mod.rs       # UI submodules
-    │   ├── tab_bar.rs   # Titlebar tab strip, compact_tab_title, new-tab & settings actions
-    │   └── terminal.rs  # Pane grid, memoized rows, square cell backgrounds, Live<f32> cursor,
+    │   ├── terminal.rs  # Pane grid, memoized rows, square cell backgrounds, Live<f32> cursor,
     │                    # IME anchor, and scrollbar thumb
+    │   ├── sidebar.rs   # Sidebar tab list, session header, and status badges
+    │   ├── tab_bar.rs   # Titlebar tab strip, compact_tab_title, new-tab & settings actions
+    │   ├── palette.rs   # The Command Palette overlay (⌘⇧P)
+    │   ├── plugin_modal.rs # Declarative plugin modals (list, input, markdown, confirm)
+    │   ├── icons.rs     # Shared SVG icon set
+    │   └── app_icon.rs  # Per-pane program icons
     └── tests.rs         # Headless integration & regression tests (Runtime / HostRuntime)
 ```
 
-### Data Flow
+### Data flow
 
 1. **PTY → Snapshot**: `session.rs` reads bytes from the PTY into `ghostty-vt` and wakes the
    Rune event loop; `poll()` in `main.rs` drains sessions and updates `Pane::screen` (`screen.rs`).
@@ -162,3 +189,15 @@ kern-terminal/
 4. **Settings ↔ Terminal**: `settings.rs` opens as a shared secondary native window
    (`Tx::open_shared_window`) reading and mutating the same `State`, updating the terminal live
    while saving `config.rs` off the UI thread.
+
+## Contributing
+
+Issues and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) covers the build,
+the checks to run before a pull request, and the code and docs conventions.
+[CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) applies to every space around the project.
+
+Report security problems privately, per [SECURITY.md](SECURITY.md).
+
+## License
+
+MIT. See [LICENSE](LICENSE).

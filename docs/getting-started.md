@@ -4,6 +4,7 @@
 
 - macOS
 - The Rust toolchain pinned by `rust-toolchain.toml`
+- The Xcode command line tools (Rust uses their linker)
 - A shell (`$SHELL`, or the one set as `shell` in the config)
 
 ## Build and run
@@ -14,7 +15,8 @@ cargo run              # open a terminal window running your $SHELL
 ```
 
 The first build compiles Rune and takes a while. Every Rune crate is pinned to
-one revision in `Cargo.toml`, including the `[patch.crates-io]` entries.
+one revision in `Cargo.toml`, including the `[patch.crates-io]` entries, so the
+first build also needs network access to GitHub.
 
 ## First window
 

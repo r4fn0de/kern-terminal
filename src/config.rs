@@ -141,6 +141,8 @@ pub struct Config {
     pub notifications: bool,
     /// Whether trackpad and wheel scrolling glides line by line with momentum.
     pub smooth_scrolling: bool,
+    /// Whether supported shells report commands and working directories.
+    pub shell_integration: bool,
     /// Whether tabs are shown in the sidebar or in a horizontal tab bar.
     pub tab_layout: TabLayout,
     /// Whether the session sidebar is shown.
@@ -177,6 +179,7 @@ impl Default for Config {
             action_notices: true,
             notifications: true,
             smooth_scrolling: true,
+            shell_integration: true,
             tab_layout: TabLayout::Sidebar,
             sidebar: true,
             sidebar_width: SIDEBAR_DEFAULT_W,
@@ -326,6 +329,9 @@ impl Config {
                 "smooth_scrolling" => {
                     self.smooth_scrolling = bool_value(value).unwrap_or(self.smooth_scrolling);
                 }
+                "shell_integration" => {
+                    self.shell_integration = bool_value(value).unwrap_or(self.shell_integration);
+                }
                 "tab_layout" => {
                     self.tab_layout = TabLayout::from_str(value).unwrap_or(self.tab_layout);
                 }
@@ -366,6 +372,7 @@ impl Config {
         out.push_str(&format!("action_notices = {}\n", self.action_notices));
         out.push_str(&format!("notifications = {}\n", self.notifications));
         out.push_str(&format!("smooth_scrolling = {}\n", self.smooth_scrolling));
+        out.push_str(&format!("shell_integration = {}\n", self.shell_integration));
         out.push_str(&format!("tab_layout = {}\n", self.tab_layout.as_str()));
         out.push_str(&format!("sidebar = {}\n", self.sidebar));
         out.push_str(&format!(
@@ -474,6 +481,7 @@ mod tests {
             action_notices: false,
             notifications: false,
             smooth_scrolling: false,
+            shell_integration: false,
             tab_layout: TabLayout::Horizontal,
             sidebar: false,
             sidebar_width: 300.0,
@@ -501,6 +509,7 @@ mod tests {
         assert_eq!(round_trip.action_notices, config.action_notices);
         assert_eq!(round_trip.notifications, config.notifications);
         assert_eq!(round_trip.smooth_scrolling, config.smooth_scrolling);
+        assert_eq!(round_trip.shell_integration, config.shell_integration);
         assert_eq!(round_trip.tab_layout, config.tab_layout);
         assert_eq!(round_trip.sidebar, config.sidebar);
         assert_eq!(round_trip.sidebar_width, config.sidebar_width);

@@ -1,9 +1,9 @@
-# kern plugins
+# Plugins
 
-kern is scriptable in **Lua 5.4**. Plugins can register Command Palette commands
+Kern is scriptable in **Lua 5.4**. Plugins can register Command Palette commands
 and keybindings, react to terminal events, draw header/sidebar badges, open
 declarative modals, apply custom themes, register app icons, make text
-⌘-clickable, persist state, and — with your approval — write to the PTY, spawn
+⌘-clickable, persist state, and (with your approval) write to the PTY, spawn
 processes, and make HTTP requests.
 
 ## Layout
@@ -74,7 +74,7 @@ See [`manifest-and-permissions.md`](manifest-and-permissions.md) for the full sc
 
 ## The Command Palette
 
-**⌘⇧P** opens the palette. It lists the built-in kern commands plus every
+**⌘⇧P** opens the palette. It lists the built-in Kern commands plus every
 command registered by active plugins; type to filter, `↑`/`↓` to move, `Enter`
 to run, `Esc` to close. Plugins can also open it themselves with
 `kern.ui.open_palette()`.
@@ -83,7 +83,7 @@ to run, `Esc` to close. Plugins can also open it themselves with
 
 Open Settings (⌘,) and pick **Plugins** (⊕) to:
 
-- **Install from Git** — paste `owner/repo` or a full HTTPS/SSH URL.
+- **Install from Git**: paste `owner/repo` or a full HTTPS/SSH URL.
 - Toggle plugins on/off, reload them, update Git copies, or remove them.
 - Review and approve/revoke **sensitive permissions** per plugin.
 - Inspect per-plugin logs and the last error.
@@ -93,22 +93,22 @@ Git-installed plugins that request sensitive permissions stay inert
 
 ## Documentation
 
-- [`manifest-and-permissions.md`](manifest-and-permissions.md) — plugin.toml schema,
+- [`manifest-and-permissions.md`](manifest-and-permissions.md): plugin.toml schema,
   metadata headers, the permission model, sandbox rules, Git installs.
-- [`api-reference.md`](api-reference.md) — every `kern.*` namespace with
+- [`api-reference.md`](api-reference.md): every `kern.*` namespace with
   signatures, payloads, and snippets.
-- [`events-and-ui.md`](events-and-ui.md) — events, modals, badges, themes,
+- [`events-and-ui.md`](events-and-ui.md): events, modals, badges, themes,
   icons, link matchers.
-- [`troubleshooting.md`](troubleshooting.md) — hot reload, logs, watchdog,
+- [`troubleshooting.md`](troubleshooting.md): hot reload, logs, watchdog,
   common errors.
 
 ## Examples
 
 Ready-to-copy plugins live in [`examples/plugins/`](../../examples/plugins/):
 
-- **`quick-snippets.lua`** — single-file: a snippet picker modal feeding the shell.
-- **`git-status-badge/`** — structured: branch + dirty state as a clickable header badge.
-- **`jira-links-and-theme/`** — structured: ⌘-clickable ticket links, custom theme, app icon.
+- **`quick-snippets.lua`**: single-file; a snippet picker modal feeding the shell.
+- **`git-status-badge/`**: structured; branch + dirty state as a clickable header badge.
+- **`jira-links-and-theme/`**: structured; ⌘-clickable ticket links, custom theme, app icon.
 
 ## Editor autocomplete (LuaLS)
 

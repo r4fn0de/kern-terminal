@@ -78,6 +78,7 @@ enum ControlKind {
     CursorStyle,
     CursorBlink,
     SmoothScrolling,
+    ShellIntegration,
     CopyOnSelect,
     ActionNotifications,
     DesktopNotifications,
@@ -196,6 +197,14 @@ const ROWS: &[RowSpec] = &[
         title: "Smooth scrolling",
         description: "Line-by-line trackpad glide with momentum",
         control: ControlKind::SmoothScrolling,
+    },
+    RowSpec {
+        section: SettingsSection::Terminal,
+        card: "Shell",
+        key: "shell-integration",
+        title: "Shell integration",
+        description: "Track commands and directories in new Zsh, Bash and Fish sessions",
+        control: ControlKind::ShellIntegration,
     },
     RowSpec {
         section: SettingsSection::Terminal,
@@ -594,6 +603,12 @@ fn control_for(spec: &RowSpec, s: &State, k: &Kit) -> El {
             "Smooth scrolling",
             s.config.smooth_scrolling,
             |s| s.update_config(|config| config.smooth_scrolling = !config.smooth_scrolling),
+            k,
+        ),
+        ControlKind::ShellIntegration => switch_control(
+            "Shell integration",
+            s.config.shell_integration,
+            |s| s.update_config(|config| config.shell_integration = !config.shell_integration),
             k,
         ),
         ControlKind::CopyOnSelect => switch_control(

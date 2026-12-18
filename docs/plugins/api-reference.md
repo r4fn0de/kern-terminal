@@ -1,7 +1,7 @@
 # API reference
 
 Every plugin sees a global `kern` table. Permission-gated calls that are denied
-return `nil, "permission denied: <perm>"` and log a warning — they never raise.
+return `nil, "permission denied: <perm>"` and log a warning; they never raise.
 Other validation failures (bad regex, bad chord) also return `nil, err`.
 
 `kern.version` is the host version string; `kern.dark` is a boolean reflecting
@@ -42,7 +42,7 @@ kern.keymaps.unbind("ctrl+g")
 Chords are `cmd`, `shift`, `alt`, `ctrl` modifiers joined with `+` plus a single
 key: `"cmd+shift+g"`, `"alt+j"`, `"ctrl+k"`. Join chords with `>` for a
 sequence. Prefix a binding with `mode/` to put it in a named mode. Invalid
-chords return `nil, err`. Plugin keybindings never override kern's own
+chords return `nil, err`. Plugin keybindings never override Kern's own
 shortcuts (e.g. ⌘,) unless they are part of a sequence or an active mode.
 Requires `keybindings`.
 
@@ -157,7 +157,7 @@ local current = kern.themes.current()   -- string or nil
 ```
 
 Requires `themes`. Colors are `#rrggbb` strings; all fields are optional and
-fall back to the built-in defaults. Applying a theme writes it as kern's custom
+fall back to the built-in defaults. Applying a theme writes it as Kern's custom
 theme until another is applied.
 
 ## kern.icons
@@ -189,11 +189,11 @@ kern.links.register_matcher({
 })
 ```
 
-Requires `links`. **Patterns are Rust regexes, not Lua patterns** — and inside a
+Requires `links`. **Patterns are Rust regexes, not Lua patterns**, and inside a
 Lua string backslashes must be escaped, so regex `PROJ-\d+` is written
 `'PROJ-\\d+'`. An invalid regex returns `nil, "invalid regex: …"`. Matches are
 highlighted; ⌘-clicking one fires `on_click` with `{ text = "<match>" }`. Plugin
-matchers win over kern's built-in URL detection.
+matchers win over Kern's built-in URL detection.
 
 ## kern.clipboard
 
@@ -227,7 +227,7 @@ local base = kern.config.get("base_url", "https://example.com/")
 ```
 
 Reads the plugin's own configuration from `[plugins.<id>.config]` in
-`plugins.toml` — no permission required. Returns `default` when unset.
+`plugins.toml`. No permission required. Returns `default` when unset.
 
 ## kern.timers
 
@@ -237,7 +237,7 @@ local i = kern.timers.set_interval(5000, function() end)   -- ms, repeating
 kern.timers.clear(t)
 ```
 
-Callbacks fire on kern's main loop with the usual 50 ms budget. Timers are
+Callbacks fire on Kern's main loop with the usual 50 ms budget. Timers are
 cancelled automatically when the plugin is unloaded.
 
 ## kern.process
@@ -279,7 +279,7 @@ local text = kern.json.encode({ a = 1 })   -- '{"a":1}'
 local value = kern.json.decode(text)       -- table
 ```
 
-`decode` raises on invalid JSON — wrap in `pcall` for untrusted input.
+`decode` raises on invalid JSON, so wrap it in `pcall` for untrusted input.
 
 ## kern.log
 

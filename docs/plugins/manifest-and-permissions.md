@@ -69,11 +69,11 @@ A denied sensitive call does not crash the plugin: the API returns
 
 ### How sensitive permissions get granted
 
-- **Single-file `.lua` scripts** — trusted user automation; their requested set
+- **Single-file `.lua` scripts**: trusted user automation; their requested set
   is granted outright.
-- **Local structured plugins** (copied into the plugins directory by hand) —
+- **Local structured plugins** (copied into the plugins directory by hand):
   their manifest requests are honored.
-- **Git-installed plugins** — sensitive permissions require explicit approval.
+- **Git-installed plugins**: sensitive permissions require explicit approval.
   Until then the plugin shows as **Pending Approval** in Settings → Plugins and
   nothing executes. Approving the last missing permission activates it
   immediately; revoking reloads it without that capability.
@@ -99,7 +99,7 @@ Each plugin runs in a sandboxed Lua 5.4 VM:
   library are loaded.
 - `os`, `io`, `debug`, `dofile`, `loadfile`, `package.loadlib`,
   `package.cpath`, and `package.path` are removed.
-- `require` is confined to the plugin's own canonicalized directory — `..`
+- `require` is confined to the plugin's own canonicalized directory: `..`
   segments and absolute paths that escape it are rejected.
 - Each plugin gets an isolated `_ENV`; plugins cannot see or clobber each
   other's globals.
@@ -108,7 +108,7 @@ Each plugin runs in a sandboxed Lua 5.4 VM:
 
 ### Watchdog
 
-Lua cannot preempt kern's UI thread:
+Lua cannot preempt Kern's UI thread:
 
 - `setup()` gets a **500 ms** instruction budget.
 - Interactive callbacks (events, commands, modal handlers, timers) get **50 ms**.
@@ -125,7 +125,7 @@ Settings → Plugins → **Install from Git** accepts:
 - `git@…` SSH URLs
 
 `file://` URLs, empty input, whitespace, leading `-` flags, and empty/dot path
-segments are rejected. kern clones with `git clone --depth 1 -- <url>` into a
+segments are rejected. Kern clones with `git clone --depth 1 -- <url>` into a
 sibling temp directory inside the plugins folder, validates `plugin.toml` and
 the entrypoint, then atomically renames it into place. The `.git` directory is
 kept so **Update** can run `git pull --ff-only` later.

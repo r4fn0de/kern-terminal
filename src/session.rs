@@ -42,6 +42,7 @@ struct PendingShell {
     shell: String,
     index: usize,
     cwd: Option<String>,
+    integration: bool,
 }
 
 pub struct Session {
@@ -56,6 +57,7 @@ pub struct Session {
     child: Option<Box<dyn Child + Send + Sync>>,
     rx: Option<Receiver<Vec<u8>>>,
     pending_shell: Option<PendingShell>,
+    integration_dir: Option<tempfile::TempDir>,
 
     pub cols: u16,
     pub rows: u16,
@@ -114,6 +116,7 @@ impl Session {
             child: None,
             rx: None,
             pending_shell: None,
+            integration_dir: None,
             cols,
             rows,
             cell_w: 8,
@@ -150,10 +153,16 @@ impl Session {
         shell: &str,
         pane: Option<usize>,
         cwd: Option<&std::path::Path>,
+        integration: bool,
     ) -> std::io::Result<()> {
         self.pending_shell = None;
         let mut cmd = CommandBuilder::new(shell);
         cmd.arg("-l");
+        self.integration_dir = if integration {
+            crate::shell_integration::configure(&mut cmd, shell)
+        } else {
+            None
+        };
         self.prepare_env(&mut cmd, pane, cwd);
         self.spawn(cmd, waker)
     }
@@ -423,6 +432,7 @@ impl Session {
         shell: String,
         index: usize,
         cwd: Option<String>,
+        integration: bool,
     ) {
         self.cwd.clone_from(&cwd);
         self.pending_shell = Some(PendingShell {
@@ -430,6 +440,7 @@ impl Session {
             shell,
             index,
             cwd,
+            integration,
         });
     }
 
@@ -450,6 +461,7 @@ impl Session {
                 &pending.shell,
                 Some(pending.index),
                 pending.cwd.as_deref().map(std::path::Path::new),
+                pending.integration,
             )
         {
             eprintln!("kern: could not start the shell: {err}");
@@ -993,7 +1005,7 @@ mod tests {
         let waker: Waker = Arc::new(|| {});
         let mut s = Session::new(80, 24).unwrap();
         let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
-        s.start_shell(waker, &shell, None, None).unwrap();
+        s.start_shell(waker, &shell, None, None, false).unwrap();
 
         let text = |s: &mut Session| -> String {
             s.drain();
@@ -1102,7 +1114,7 @@ mod tests {
         let waker: Waker = Arc::new(|| {});
         let mut s = Session::new(80, 24).unwrap();
         let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
-        s.start_shell(waker, &shell, None, None).unwrap();
+        s.start_shell(waker, &shell, None, None, false).unwrap();
 
         let wait = |s: &mut Session, secs: u64, f: &dyn Fn(&mut Session) -> bool| -> bool {
             let start = Instant::now();

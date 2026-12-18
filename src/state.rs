@@ -1138,6 +1138,7 @@ impl State {
                     &self.config.shell(),
                     Some(at),
                     cwd.map(std::path::Path::new),
+                    self.config.shell_integration,
                 ),
             };
             if let Err(err) = result {
@@ -1183,6 +1184,7 @@ impl State {
                 &shell,
                 Some(index),
                 cwd.map(std::path::Path::new),
+                self.config.shell_integration,
             )
         {
             eprintln!("kern: could not start the shell: {err}");
@@ -1237,6 +1239,7 @@ impl State {
                     shell.clone(),
                     index,
                     saved.cwd.clone(),
+                    self.config.shell_integration,
                 );
             }
         }

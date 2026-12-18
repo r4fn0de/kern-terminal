@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Security report
+    url: https://github.com/r4fn0de/kern-terminal/security/advisories/new
+    about: Report a vulnerability privately instead of opening an issue.
+  - name: Documentation
+    url: https://github.com/r4fn0de/kern-terminal/tree/main/docs
+    about: User, plugin, and reference documentation.
