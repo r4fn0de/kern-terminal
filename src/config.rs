@@ -67,6 +67,38 @@ impl FromStr for TabLayout {
     }
 }
 
+/// Which finished commands show a status mark beside their prompt.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CommandIndicators {
+    Always,
+    #[default]
+    ErrorsOnly,
+    Never,
+}
+
+impl CommandIndicators {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Always => "always",
+            Self::ErrorsOnly => "errors_only",
+            Self::Never => "never",
+        }
+    }
+}
+
+impl FromStr for CommandIndicators {
+    type Err = ();
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "always" => Ok(Self::Always),
+            "errors_only" => Ok(Self::ErrorsOnly),
+            "never" => Ok(Self::Never),
+            _ => Err(()),
+        }
+    }
+}
+
 /// Whether programs may write the system clipboard through OSC 52.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ClipboardWrite {
@@ -176,6 +208,8 @@ pub struct Config {
     pub smooth_scrolling: bool,
     /// Whether supported shells report commands and working directories.
     pub shell_integration: bool,
+    /// Which finished commands show a success or failure mark.
+    pub command_indicators: CommandIndicators,
     /// Whether tabs are shown in the sidebar or in a horizontal tab bar.
     pub tab_layout: TabLayout,
     /// Whether the session sidebar is shown.
@@ -214,6 +248,7 @@ impl Default for Config {
             osc52_clipboard: ClipboardWrite::Allow,
             smooth_scrolling: true,
             shell_integration: true,
+            command_indicators: CommandIndicators::ErrorsOnly,
             tab_layout: TabLayout::Sidebar,
             sidebar: true,
             sidebar_width: SIDEBAR_DEFAULT_W,
@@ -370,6 +405,10 @@ impl Config {
                 "shell_integration" => {
                     self.shell_integration = bool_value(value).unwrap_or(self.shell_integration);
                 }
+                "command_indicators" => {
+                    self.command_indicators =
+                        CommandIndicators::from_str(value).unwrap_or(self.command_indicators);
+                }
                 "tab_layout" => {
                     self.tab_layout = TabLayout::from_str(value).unwrap_or(self.tab_layout);
                 }
@@ -415,6 +454,10 @@ impl Config {
         ));
         out.push_str(&format!("smooth_scrolling = {}\n", self.smooth_scrolling));
         out.push_str(&format!("shell_integration = {}\n", self.shell_integration));
+        out.push_str(&format!(
+            "command_indicators = {}\n",
+            self.command_indicators.as_str()
+        ));
         out.push_str(&format!("tab_layout = {}\n", self.tab_layout.as_str()));
         out.push_str(&format!("sidebar = {}\n", self.sidebar));
         out.push_str(&format!(
@@ -494,6 +537,22 @@ mod tests {
         assert_eq!(config.font.as_deref(), Some("SF Mono"));
         assert_eq!(config.font_size, 15.0);
         assert!(config.copy_on_select);
+        assert_eq!(config.command_indicators, CommandIndicators::ErrorsOnly);
+    }
+
+    #[test]
+    fn command_indicators_parse_and_invalid_values_keep_the_default() {
+        let mut config = Config::default();
+        config.apply("command_indicators = always\n");
+        assert_eq!(config.command_indicators, CommandIndicators::Always);
+        config.apply("command_indicators = never\n");
+        assert_eq!(config.command_indicators, CommandIndicators::Never);
+        let mut invalid = Config::default();
+        invalid.apply("command_indicators = nonsense\n");
+        assert_eq!(invalid.command_indicators, CommandIndicators::ErrorsOnly);
+
+        let config = Config::default();
+        assert_eq!(config.command_indicators, CommandIndicators::ErrorsOnly);
     }
 
     #[test]
@@ -522,6 +581,7 @@ mod tests {
             osc52_clipboard: ClipboardWrite::Deny,
             smooth_scrolling: false,
             shell_integration: false,
+            command_indicators: CommandIndicators::Never,
             tab_layout: TabLayout::Horizontal,
             sidebar: false,
             sidebar_width: 300.0,
@@ -551,6 +611,7 @@ mod tests {
         assert_eq!(round_trip.osc52_clipboard, config.osc52_clipboard);
         assert_eq!(round_trip.smooth_scrolling, config.smooth_scrolling);
         assert_eq!(round_trip.shell_integration, config.shell_integration);
+        assert_eq!(round_trip.command_indicators, config.command_indicators);
         assert_eq!(round_trip.tab_layout, config.tab_layout);
         assert_eq!(round_trip.sidebar, config.sidebar);
         assert_eq!(round_trip.sidebar_width, config.sidebar_width);

@@ -8,6 +8,7 @@ use crate::config::{
 };
 use crate::input::{mouse_button, vt_mods};
 use crate::keymap::Keys;
+use crate::pane_layout::Axis;
 use crate::platform::open_url;
 use crate::plugins::{
     CommandPaletteState, ContextSnapshot, HostEffect, PaneInfo, PluginManager, PluginModalState,
@@ -78,6 +79,8 @@ pub(crate) struct Pane {
     pub(crate) group: usize,
     /// This pane's grid rect in window points, from its own layout handler.
     pub(crate) grid: [f32; 4],
+    /// The outer card rect in split layouts, used as a divider drag boundary.
+    pub(crate) card_rect: [f32; 4],
     /// Share of the tab's width when several panes sit side by side.
     pub(crate) weight: f32,
     /// The working directory last emitted as a plugin `cwd_change`, for change detection.
@@ -108,6 +111,8 @@ pub struct State {
     pub(crate) panes: Vec<Pane>,
     pub(crate) active: usize,
     pub(crate) tabs: HashMap<usize, TabMeta>,
+    /// Binary split trees, keyed by tab group; a missing tree is one unsplit leaf.
+    pub(crate) layouts: HashMap<usize, crate::pane_layout::Layout>,
     pub(crate) renaming_group: Option<usize>,
     pub(crate) rename_edit: TextEdit,
     pub(crate) keys: Keys,
@@ -129,6 +134,8 @@ pub struct State {
     /// Settings read at startup, and the font family resolved from them once (the `Family`
     /// type wants a `'static` name).
     pub(crate) config: Config,
+    /// A scene-only tab-layout override; scenes run before startup applies the saved config.
+    pub(crate) scene_tab_layout: Option<TabLayout>,
     pub(crate) family: Option<&'static str>,
     /// Cursor visibility, updated without rebuilding the view on blink phases.
     pub(crate) caret_opacity: rune::Live<f32>,
@@ -155,6 +162,8 @@ pub struct State {
     /// A primary press that may become a selection if it moves far enough: its pane,
     /// starting cell, and starting window position.
     pub(crate) sel_anchor: Option<(usize, (u16, u16), [f32; 2])>,
+    /// Whether the native window is focused, for terminal focus-event propagation.
+    pub(crate) window_focused: bool,
     /// Whether the window was already made transparent for the backdrop.
     pub(crate) transparent: bool,
     /// A compact action notice: its generation, message, and when it appeared.
@@ -247,6 +256,7 @@ impl State {
             bell: false,
             group: 0,
             grid: [0.0; 4],
+            card_rect: [0.0; 4],
             weight: 1.0,
             plugin_cwd: None,
             token: std::rc::Rc::new(()),
@@ -258,6 +268,7 @@ impl State {
             panes: vec![pane],
             active: 0,
             tabs: HashMap::from([(0, TabMeta::new())]),
+            layouts: HashMap::new(),
             renaming_group: None,
             rename_edit: TextEdit::default(),
             keys: Keys::new().expect("a key encoder"),
@@ -278,11 +289,13 @@ impl State {
             zoomed: None,
             matches: Vec::new(),
             config,
+            scene_tab_layout: None,
             family,
             title: String::from("kern"),
             scroll_accum: 0.0,
             mouse_down: None,
             sel_anchor: None,
+            window_focused: true,
             transparent: false,
             notice: None,
             notice_seq: 0,
@@ -1010,7 +1023,12 @@ impl State {
         self.matches = found;
     }
 
+    pub(crate) fn tab_layout(&self) -> TabLayout {
+        self.scene_tab_layout.unwrap_or(self.config.tab_layout)
+    }
+
     pub(crate) fn set_tab_layout(&mut self, layout: TabLayout, tx: &mut Tx) {
+        self.scene_tab_layout = None;
         if layout == TabLayout::Horizontal {
             self.renaming_group = None;
             self.rename_edit.focused = false;
@@ -1041,7 +1059,7 @@ impl State {
     }
 
     pub(crate) fn toggle_sidebar(&mut self, tx: &mut Tx) {
-        if self.config.tab_layout == TabLayout::Horizontal {
+        if self.tab_layout() == TabLayout::Horizontal {
             self.set_tab_layout(TabLayout::Sidebar, tx);
             self.notify_action("Sidebar shown", tx);
             return;
@@ -1122,12 +1140,17 @@ impl State {
 
     /// Opens a pane whose shell starts in `cwd`, when one is given.
     pub(crate) fn open_pane_with_cwd(&mut self, group: usize, cwd: Option<&str>) {
-        self.open_pane_spawn(group, cwd, None, true);
+        self.open_pane_axis(group, cwd, Axis::Columns);
+    }
+
+    /// Opens a same-tab pane whose split lies along `axis`.
+    pub(crate) fn open_pane_axis(&mut self, group: usize, cwd: Option<&str>, axis: Axis) {
+        self.open_pane_spawn(group, cwd, None, true, axis);
     }
 
     /// Opens a pane that runs `argv` as its first process in `cwd`.
     pub(crate) fn open_program_pane(&mut self, group: usize, argv: &[String], cwd: Option<&str>) {
-        self.open_pane_spawn(group, cwd, Some(argv), true);
+        self.open_pane_spawn(group, cwd, Some(argv), true, Axis::Columns);
     }
 
     fn open_pane_spawn(
@@ -1136,6 +1159,7 @@ impl State {
         cwd: Option<&str>,
         argv: Option<&[String]>,
         fit: bool,
+        axis: Axis,
     ) {
         let mut session =
             Session::new(self.cols().max(20), self.rows().max(5)).expect("a terminal");
@@ -1145,7 +1169,21 @@ impl State {
         }
         session.apply_cursor_prefs(self.config.cursor_style, self.config.cursor_blink);
         session.seed_cwd(cwd);
-        let at = if group == self.active_group() {
+        let same_group = group == self.active_group();
+        let split_insert = if fit && same_group {
+            self.group_ordinal(self.active).map(|ordinal| {
+                let before_weights: Vec<f32> = self
+                    .panes
+                    .iter()
+                    .filter(|pane| pane.group == group)
+                    .map(|pane| pane.weight)
+                    .collect();
+                (ordinal, before_weights)
+            })
+        } else {
+            None
+        };
+        let at = if same_group {
             self.active + 1
         } else {
             self.panes.len()
@@ -1177,6 +1215,7 @@ impl State {
             bell: false,
             group,
             grid: [0.0; 4],
+            card_rect: [0.0; 4],
             weight: 1.0,
             plugin_cwd: None,
             token: std::rc::Rc::new(()),
@@ -1185,12 +1224,30 @@ impl State {
             viewport_top_cache: 0,
         };
         self.tab_meta_mut(group);
+        if fit && self.window_focused {
+            self.panes[self.active].session.send_focus(false);
+        }
         self.panes.insert(at, pane);
         if self.restoring {
             self.reindex_pending_shells();
         }
         self.active = at;
+        if fit && self.window_focused {
+            self.panes[at].session.send_focus(true);
+        }
+        self.zoomed = None;
         if fit {
+            if same_group && let Some((ordinal, before_weights)) = split_insert {
+                let count = before_weights.len();
+                let layout = self
+                    .layouts
+                    .entry(group)
+                    .or_insert_with(|| crate::pane_layout::Layout::legacy(&before_weights));
+                if !layout.valid(count) {
+                    *layout = crate::pane_layout::Layout::legacy(&before_weights);
+                }
+                layout.split(ordinal, axis);
+            }
             self.fit_all();
         }
     }
@@ -1217,7 +1274,7 @@ impl State {
         }
     }
 
-    /// Rebuilds the saved tabs, panes, widths and focus. The first pane reuses the one
+    /// Rebuilds the saved tabs, panes, split trees and focus. The first pane reuses the one
     /// `State::new` made, so the layout always has somewhere to land.
     pub(crate) fn restore_workspace(&mut self, workspace: crate::workspace::Workspace) {
         let mut seen = std::collections::HashSet::new();
@@ -1236,18 +1293,33 @@ impl State {
         self.panes[0]
             .session
             .set_resume(first.panes[0].resume.clone());
+        self.panes[0]
+            .session
+            .seed_cwd(first.panes[0].cwd.as_deref());
         for tab in &tabs {
             for (position, pane) in tab.panes.iter().enumerate() {
                 if tab.id == first.id && position == 0 {
                     continue;
                 }
-                self.open_pane_spawn(tab.id, pane.cwd.as_deref(), None, false);
+                self.open_pane_spawn(tab.id, pane.cwd.as_deref(), None, false, Axis::Columns);
                 self.panes[self.active].weight = pane.weight.clamp(0.2, 8.0);
                 self.panes[self.active]
                     .session
                     .set_resume(pane.resume.clone());
             }
             self.tab_meta_mut(tab.id);
+            let weights: Vec<f32> = tab.panes.iter().map(|pane| pane.weight).collect();
+            let count = tab.panes.len();
+            if count > 1 {
+                let layout = tab
+                    .layout
+                    .clone()
+                    .filter(|layout| layout.valid(count))
+                    .unwrap_or_else(|| crate::pane_layout::Layout::legacy(&weights));
+                self.layouts.insert(tab.id, layout);
+            } else {
+                self.layouts.remove(&tab.id);
+            }
         }
         let live: std::collections::HashSet<usize> =
             self.panes.iter().map(|pane| pane.group).collect();
@@ -1396,23 +1468,29 @@ impl State {
 
     /// Splits the focused pane: a new pane beside it in the same tab.
     pub(crate) fn split(&mut self) {
-        let group = self.active_group();
-        let cwd = self
-            .panes
-            .get(self.active)
-            .and_then(|pane| pane.session.cwd())
-            .map(str::to_owned);
-        self.open_pane_with_cwd(group, cwd.as_deref());
+        self.split_focused(Axis::Columns);
+    }
+
+    /// Splits the focused pane vertically: a new pane below it in the same tab.
+    pub(crate) fn split_below(&mut self) {
+        self.split_focused(Axis::Rows);
     }
 
     pub(crate) fn close_pane(&mut self) {
         if self.panes.len() == 1 {
             return;
         }
-        let closed_group = self.panes[self.active].group;
-        self.panes.remove(self.active);
+        let closed_index = self.active;
+        let closed_group = self.panes[closed_index].group;
+        let closed_ordinal = self.group_ordinal(closed_index).unwrap_or(0);
+        if let Some(layout) = self.layouts.get_mut(&closed_group) {
+            layout.remove(closed_ordinal);
+        }
+        self.panes.remove(closed_index);
         self.reindex_pending_shells();
-        if !self.panes.iter().any(|pane| pane.group == closed_group) {
+        let group_indexes = self.group_local_indexes(closed_group);
+        if group_indexes.is_empty() {
+            self.layouts.remove(&closed_group);
             self.pending_plugin_events.push((
                 String::from("tab_close"),
                 serde_json::json!({ "id": closed_group }),
@@ -1423,14 +1501,23 @@ impl State {
         let live: std::collections::HashSet<usize> =
             self.panes.iter().map(|pane| pane.group).collect();
         self.tabs.retain(|group, _| live.contains(group));
+        self.layouts.retain(|group, _| live.contains(group));
         if self
             .renaming_group
             .is_some_and(|group| !live.contains(&group))
         {
             self.cancel_rename();
         }
-        if self.active >= self.panes.len() {
-            self.active = self.panes.len() - 1;
+        if group_indexes.is_empty() {
+            if self.active >= self.panes.len() {
+                self.active = self.panes.len() - 1;
+            }
+        } else {
+            let ordinal = closed_ordinal.min(group_indexes.len() - 1);
+            self.active = group_indexes[ordinal];
+        }
+        if self.window_focused {
+            self.panes[self.active].session.send_focus(true);
         }
         self.fit_all();
         self.refresh();
@@ -1468,8 +1555,15 @@ impl State {
     /// Makes a pane the focused one, reading its screen again if it changed.
     pub(crate) fn focus(&mut self, index: usize) {
         if index != self.active && index < self.panes.len() {
+            let previous = self.active;
+            if self.window_focused {
+                self.panes[previous].session.send_focus(false);
+            }
             self.active = index;
             self.zoomed = None;
+            if self.window_focused {
+                self.panes[index].session.send_focus(true);
+            }
             self.refresh();
         }
     }
@@ -1487,8 +1581,15 @@ impl State {
             }
             self.panes[index].session.acknowledge_program_status();
             if index != self.active {
+                let previous = self.active;
+                if self.window_focused {
+                    self.panes[previous].session.send_focus(false);
+                }
                 self.active = index;
                 self.zoomed = None;
+                if self.window_focused {
+                    self.panes[index].session.send_focus(true);
+                }
                 self.refresh();
                 self.pending_plugin_events.push((
                     String::from("pane_focus"),
@@ -1525,18 +1626,6 @@ impl State {
         self.panes[self.active].group
     }
 
-    /// A pane's share of its tab's width, as a fraction of the whole strip.
-    pub(crate) fn pane_fraction(&self, index: usize) -> f32 {
-        let group = self.panes[index].group;
-        let total: f32 = self
-            .panes
-            .iter()
-            .filter(|pane| pane.group == group)
-            .map(|pane| pane.weight)
-            .sum();
-        self.panes[index].weight / total.max(f32::EPSILON)
-    }
-
     /// Maximizes the focused pane in its tab, or restores the split.
     pub(crate) fn toggle_zoom(&mut self) {
         self.zoomed = if self.zoomed == Some(self.active) {
@@ -1546,19 +1635,24 @@ impl State {
         };
     }
 
-    /// Grows or shrinks one pane's share of the tab width.
+    /// Grows or shrinks one pane, preserving the legacy weight and updating its split tree.
     pub(crate) fn resize_pane(&mut self, index: usize, delta: f32) {
-        if let Some(pane) = self.panes.get_mut(index) {
-            pane.weight = (pane.weight + delta).clamp(0.2, 8.0);
+        if !delta.is_finite() {
+            return;
         }
+        let Some(pane) = self.panes.get_mut(index) else {
+            return;
+        };
+        let old_weight = pane.weight;
+        let new_weight = (old_weight + delta).clamp(0.2, 8.0);
+        if !old_weight.is_finite() || !new_weight.is_finite() {
+            return;
+        }
+        pane.weight = new_weight;
+        self.resize_tree_pane(index, old_weight, new_weight);
     }
 
-    /// Grows or shrinks the focused pane's share of the tab width.
-    pub(crate) fn resize_active(&mut self, delta: f32) {
-        self.resize_pane(self.active, delta);
-    }
-
-    /// Gives every pane in the tab an equal share.
+    /// Gives every pane in the tab an equal share within each matching-axis split span.
     pub(crate) fn balance_panes(&mut self) {
         let group = self.active_group();
         for pane in &mut self.panes {
@@ -1566,14 +1660,12 @@ impl State {
                 pane.weight = 1.0;
             }
         }
-    }
-
-    /// Indices of the panes in the focused tab, left to right.
-    pub(crate) fn group_panes(&self) -> Vec<usize> {
-        let group = self.active_group();
-        (0..self.panes.len())
-            .filter(|&i| self.panes[i].group == group)
-            .collect()
+        let count = self.group_local_indexes(group).len();
+        if count > 1 {
+            let mut layout = self.layout_for_group(group);
+            layout.balance();
+            self.layouts.insert(group, layout);
+        }
     }
 
     /// The tab group ids, in the order they were opened.
@@ -1585,6 +1677,14 @@ impl State {
             }
         }
         out
+    }
+
+    /// A split card settled: cache its outer rect for divider hit math without repainting.
+    pub(crate) fn on_card_layout(&mut self, index: usize, rect: [f32; 4], tx: &mut Tx) {
+        if let Some(pane) = self.panes.get_mut(index) {
+            pane.card_rect = rect;
+        }
+        tx.live_only();
     }
 
     /// A pane's grid settled: remember its rect and refit it.
@@ -1683,14 +1783,18 @@ impl State {
         ev: PointerEvent,
         tx: &mut Tx,
     ) {
+        let grid = self.panes[index].grid;
+        // A press outside the grid (a tab or divider) is not a terminal click.
+        if ev.window_x < grid[0]
+            || ev.window_x > grid[0] + grid[2]
+            || ev.window_y < grid[1]
+            || ev.window_y > grid[1] + grid[3]
+        {
+            return;
+        }
         // A press focuses the pane it lands in.
         let was_active = index == self.active;
         self.focus(index);
-        let grid = self.panes[index].grid;
-        // A press outside the grid (a tab, the scrollbar) is not a terminal click.
-        if ev.window_y < grid[1] || ev.window_y > grid[1] + grid[3] {
-            return;
-        }
         if self.panes[index].session.history_rows() > 0
             && ev.window_x > grid[0] + grid[2] - BAR_W * 2.0
         {

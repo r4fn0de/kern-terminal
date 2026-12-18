@@ -3,6 +3,7 @@
 use rune::{El, PopupItem, PopupMenu, TextStyle, Tx, el, row, text};
 use rune_kit::Kit;
 
+use crate::config::CommandIndicators;
 use crate::session::CommandBlock;
 use crate::state::{BAR_W, Pane, State};
 
@@ -136,8 +137,8 @@ pub(crate) fn decorate(mut cell: El, s: &State, index: usize, k: &Kit, line_h: f
         let y = screen_y as f32 * line_h;
         let cy = y + (line_h - 9.0) / 2.0;
 
-        match block.exit_code {
-            Some(0) => {
+        match (s.config.command_indicators, block.exit_code) {
+            (CommandIndicators::Always, Some(0)) => {
                 cell = cell.child(
                     el().key(format!("cmd-success-{index}-{}", block.id))
                         .absolute(-6.0, y + (line_h - 4.0) / 2.0)
@@ -147,7 +148,9 @@ pub(crate) fn decorate(mut cell: El, s: &State, index: usize, k: &Kit, line_h: f
                         .label("Command succeeded with exit 0"),
                 );
             }
-            Some(code) => {
+            (CommandIndicators::Always | CommandIndicators::ErrorsOnly, Some(code))
+                if code != 0 =>
+            {
                 cell = cell.child(
                     el().key(format!("cmd-error-{index}-{}", block.id))
                         .absolute(-6.0, cy)
@@ -161,7 +164,7 @@ pub(crate) fn decorate(mut cell: El, s: &State, index: usize, k: &Kit, line_h: f
                         ),
                 );
             }
-            None => {}
+            _ => {}
         }
 
         let mut reserved = 0.0;

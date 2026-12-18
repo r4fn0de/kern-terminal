@@ -1,5 +1,5 @@
 //! The saved workspace: which tabs and panes were open, where their shells were, and how
-//! wide each pane was. Restored on the next launch when `restore_session` is on.
+//! their split layout was arranged. Restored on the next launch when `restore_session` is on.
 
 use std::path::PathBuf;
 
@@ -24,6 +24,8 @@ pub struct SavedTab {
     pub id: usize,
     #[serde(default)]
     pub panes: Vec<SavedPane>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) layout: Option<crate::pane_layout::Layout>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -58,9 +60,8 @@ impl Workspace {
         let tabs = s
             .groups()
             .into_iter()
-            .map(|id| SavedTab {
-                id,
-                panes: s
+            .map(|id| {
+                let panes: Vec<SavedPane> = s
                     .panes
                     .iter()
                     .filter(|pane| pane.group == id)
@@ -69,7 +70,16 @@ impl Workspace {
                         weight: pane.weight,
                         resume: pane.session.resume().cloned(),
                     })
-                    .collect(),
+                    .collect();
+                SavedTab {
+                    id,
+                    layout: s
+                        .layouts
+                        .get(&id)
+                        .filter(|layout| layout.valid(panes.len()))
+                        .cloned(),
+                    panes,
+                }
             })
             .collect();
         Workspace {

@@ -1,8 +1,7 @@
 # Tabs & panes
 
-Kern arranges terminals in tabs, and each tab in a horizontal strip of panes.
-Every pane owns a shell session, a title, a working directory, and a width
-weight.
+Kern arranges terminals in tabs, and each tab in a recursive grid of rows and
+columns. Every pane owns a shell session, a title, and a working directory.
 
 ## Tabs
 
@@ -18,20 +17,23 @@ weight.
 
 ## Splitting
 
-`⌘D` splits the focused pane, opening the new one to its right. `⌘W` closes it.
-A tab is a group of panes; closing the last pane closes the tab.
+`⌘D` splits the focused pane to its right, and `⌘⇧D` splits it below. Splits
+can nest; drag their separators to resize them, or double-click a separator to
+reset that split. `⌘W` closes the focused pane. A tab is a group of panes;
+closing the last pane closes the tab.
 
-Each split has a **weight**, `1.0` by default. A pane's width is its share of
-its tab's total weight, so a pane with weight `2.0` is twice as wide as one
-with `1.0`. Weights are clamped to `0.2 … 8.0`.
+Nested splits store ratios in the workspace. Pane **weights** remain part of
+the CLI and plugin API for compatibility and are used to reconstruct older
+saved layouts; they are clamped to `0.2 … 8.0`.
 
 ## Zoom, resize, balance
 
 | Keys | Action |
 | --- | --- |
-| `⌘⇧M` | zoom the focused pane to fill the tab, or restore the split |
-| `⌘⌥←` / `⌘⌥→` | shrink / grow the focused pane by `0.15` weight |
-| `⌘⌥0` | give every pane in the tab the same weight |
+| `⌘⇧Enter` (or `⌘⇧M`) | zoom the focused pane to fill the tab, or restore the split |
+| `⌘⌥←` / `⌘⌥→` / `⌘⌥↑` / `⌘⌥↓` | focus the neighboring pane |
+| `⌘⌃←` / `⌘⌃→` / `⌘⌃↑` / `⌘⌃↓` | resize the focused pane |
+| `⌘⌥=` (or `⌘⌥0`) | balance panes |
 
 Zoom is a view state: the zoomed pane fills the tab while the others keep
 their sessions. Focusing another pane, closing a pane, or selecting another tab

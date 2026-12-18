@@ -2,6 +2,8 @@ pub mod app_icon;
 pub mod command_blocks;
 pub mod icons;
 pub mod palette;
+pub mod pane_card;
+pub mod panes;
 pub mod plugin_modal;
 pub mod sidebar;
 pub mod tab_bar;

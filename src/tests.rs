@@ -1,8 +1,9 @@
 use super::*;
 use rune::{Key, KeyEvent, Mods};
 
-use crate::config::{CursorShape, TabLayout};
+use crate::config::{CommandIndicators, CursorShape, TabLayout};
 use crate::input::{on_ime, on_key, on_key_capture};
+use crate::pane_layout::{Axis, Layout};
 use crate::screen::Caret;
 use crate::settings::SettingsSection;
 use crate::state::{Selection, State};
@@ -751,6 +752,65 @@ fn horizontal_layout_places_tabs_in_a_full_width_top_bar() {
 }
 
 #[test]
+fn command_indicators_settings_segmented_control_selects_modes() {
+    fn click_label(settings: &mut rune::Runtime<State>, label: &str, frame: f64) {
+        let segment = settings
+            .elements()
+            .into_iter()
+            .find(|element| element.text.as_deref() == Some(label))
+            .unwrap_or_else(|| panic!("{label} segmented-control label"));
+        let x = segment.rect[0] + segment.rect[2] * 0.5;
+        let y = segment.rect[1] + segment.rect[3] * 0.5;
+        settings.pointer_down(x, y);
+        settings.pointer_up(x, y);
+        settings.frame(frame);
+    }
+
+    let mut rt = configured_runtime();
+    rt.key(command_key(Key::Command(',')));
+    rt.frame(0.5 / 60.0);
+
+    rt.with_window("settings", |settings| {
+        settings.frame(1.0 / 60.0);
+        let (x, y) = settings
+            .find("settings-nav-terminal")
+            .expect("terminal nav row");
+        settings.pointer_down(x, y);
+        settings.pointer_up(x, y);
+        settings.frame(1.5 / 60.0);
+        assert_eq!(settings.state.settings_section, SettingsSection::Terminal);
+        assert!(settings.find("settings-row-command-indicators").is_some());
+        assert_eq!(
+            settings.state.config.command_indicators,
+            CommandIndicators::ErrorsOnly
+        );
+
+        click_label(settings, "Always", 2.0 / 60.0);
+        assert_eq!(
+            settings.state.config.command_indicators,
+            CommandIndicators::Always
+        );
+        click_label(settings, "Never", 2.5 / 60.0);
+        assert_eq!(
+            settings.state.config.command_indicators,
+            CommandIndicators::Never
+        );
+        click_label(settings, "Errors only", 3.0 / 60.0);
+        assert_eq!(
+            settings.state.config.command_indicators,
+            CommandIndicators::ErrorsOnly
+        );
+    })
+    .expect("settings shared window");
+
+    rt.frame(4.0 / 60.0);
+    assert_eq!(
+        rt.state.config.command_indicators,
+        CommandIndicators::ErrorsOnly
+    );
+}
+
+#[test]
 fn settings_appearance_tab_layout_switches_to_horizontal() {
     let mut rt = configured_runtime();
     rt.key(command_key(Key::Command(',')));
@@ -1136,6 +1196,7 @@ fn restore_defers_background_shells_and_immediate_input_starts_them() {
     state.config.shell = Some(String::from("/bin/sh"));
     let tab = |id: usize, cwd: &str| crate::workspace::SavedTab {
         id,
+        layout: None,
         panes: vec![crate::workspace::SavedPane {
             cwd: Some(cwd.to_string()),
             weight: 1.0,
@@ -1404,6 +1465,11 @@ fn pane_weights_and_zoom_change_the_strip_layout() {
         alt: true,
         ..Mods::default()
     };
+    let cmd_ctrl = Mods {
+        cmd: true,
+        ctrl: true,
+        ..Mods::default()
+    };
     let cmd_shift = Mods {
         cmd: true,
         shift: true,
@@ -1421,7 +1487,7 @@ fn pane_weights_and_zoom_change_the_strip_layout() {
     );
     assert_eq!(rt.state.panes.len(), 2);
 
-    press(&mut rt, Key::Right, cmd_alt);
+    press(&mut rt, Key::Right, cmd_ctrl);
     let first = element_rect(&rt, "grid-0")[2];
     let second = element_rect(&rt, "grid-1")[2];
     assert!(
@@ -1441,6 +1507,448 @@ fn pane_weights_and_zoom_change_the_strip_layout() {
         element_rect(&rt, "grid-0")[2],
         element_rect(&rt, "grid-1")[2],
         "balance gives both panes the same width"
+    );
+}
+
+fn pane_mods(shift: bool, ctrl: bool, alt: bool) -> Mods {
+    Mods {
+        cmd: true,
+        logo: true,
+        shift,
+        ctrl,
+        alt,
+    }
+}
+
+fn settle_panes(rt: &mut rune::Runtime<State>) {
+    rt.invalidate();
+    for step in 0..30 {
+        rt.frame(step as f64 / 60.0);
+    }
+}
+
+fn press_pane_key(rt: &mut rune::Runtime<State>, key: Key, mods: Mods) {
+    rt.key(KeyEvent { key, mods });
+    settle_panes(rt);
+}
+
+fn nested_pane_runtime() -> rune::Runtime<State> {
+    let mut rt = configured_runtime();
+    press_pane_key(&mut rt, Key::Command('d'), pane_mods(false, false, false));
+    press_pane_key(
+        &mut rt,
+        Key::Text(String::from("D")),
+        pane_mods(true, false, false),
+    );
+    rt
+}
+
+#[test]
+fn nested_right_then_below_lays_out_rects_and_marks_focus() {
+    let rt = nested_pane_runtime();
+    assert_eq!(rt.state.panes.len(), 3);
+    assert!(
+        !has_key(&rt, "card"),
+        "split panes do not use the shared terminal card"
+    );
+    for index in 0..3 {
+        assert!(has_key(&rt, &format!("pane-card-{index}")));
+        assert!(has_key(&rt, &format!("pane-header-{index}")));
+    }
+    let left = element_rect(&rt, "pane-card-0");
+    let top = element_rect(&rt, "pane-card-1");
+    let bottom = element_rect(&rt, "pane-card-2");
+    assert!(left[0] < top[0], "left and right columns: {left:?} {top:?}");
+    assert_eq!(top[0], bottom[0], "right panes share their column");
+    assert_eq!(top[2], bottom[2], "right widths match");
+    assert_eq!(left[1], top[1], "top edges align");
+    assert!(
+        (top[0] - (left[0] + left[2]) - 6.0).abs() < 0.1,
+        "columns are separated by the transparent gap: {left:?} {top:?}"
+    );
+    assert!(
+        (bottom[1] - (top[1] + top[3]) - 6.0).abs() < 0.1,
+        "rows are separated by the transparent gap: {top:?} {bottom:?}"
+    );
+    assert!(!has_key(&rt, "pane-focus-2"), "no accent-line overlay");
+    assert!(
+        has_key(&rt, "pane-zoom-2"),
+        "only the focused pane shows actions"
+    );
+    assert!(!has_key(&rt, "pane-zoom-0"));
+    assert!(!has_key(&rt, "pane-zoom-1"));
+    assert!(has_key(&rt, "pane-divider-1"));
+    assert!(has_key(&rt, "pane-divider-2"));
+    assert!(
+        left[1] + left[3] <= 560.0,
+        "the pane cards are constrained to the window: {left:?}"
+    );
+}
+
+#[test]
+fn pane_card_headers_focus_zoom_split_below_and_close() {
+    fn click(rt: &mut rune::Runtime<State>, key: &str) {
+        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        settle_panes(rt);
+    }
+
+    let mut rt = nested_pane_runtime();
+    assert_eq!(rt.state.active, 2);
+    click(&mut rt, "pane-title-0");
+    assert_eq!(rt.state.active, 0, "clicking a header focuses its pane");
+    assert!(has_key(&rt, "pane-zoom-0"));
+    assert!(!has_key(&rt, "pane-zoom-2"));
+
+    click(&mut rt, "pane-zoom-0");
+    assert_eq!(rt.state.zoomed, Some(0));
+    assert!(has_key(&rt, "pane-card-0"));
+    assert!(!has_key(&rt, "pane-card-1"));
+    click(&mut rt, "pane-zoom-0");
+    assert_eq!(rt.state.zoomed, None);
+    assert!(has_key(&rt, "pane-card-1"));
+
+    click(&mut rt, "pane-split-below-0");
+    assert_eq!(rt.state.panes.len(), 4);
+    assert_eq!(rt.state.active, 1, "the new split is inserted and focused");
+    assert!(has_key(&rt, "pane-card-1"));
+    click(&mut rt, "pane-close-1");
+    assert_eq!(rt.state.panes.len(), 3);
+    assert!(rt.state.layout_for_group(0).valid(3));
+}
+
+#[test]
+fn pane_card_headers_show_each_panes_compact_working_directory() {
+    let mut rt = nested_pane_runtime();
+    let home = std::env::var("HOME").expect("HOME");
+    rt.update(|s, _| {
+        s.panes[0].session.seed_cwd(Some(&home));
+        s.panes[1].session.seed_cwd(Some("/tmp"));
+        s.panes[2].session.seed_cwd(Some("/var/log"));
+    });
+    rt.frame(0.0);
+    let elements = rt.elements();
+    let texts: std::collections::HashMap<_, _> = elements
+        .iter()
+        .filter_map(|element| Some((element.key.as_deref()?, element.text.as_deref()?)))
+        .collect();
+    assert_eq!(texts.get("pane-cwd-0"), Some(&"~"));
+    assert_eq!(texts.get("pane-cwd-1"), Some(&"/tmp"));
+    assert_eq!(texts.get("pane-cwd-2"), Some(&"/var/log"));
+}
+
+#[test]
+fn command_option_arrows_focus_directionally_without_wrapping_or_shell_input() {
+    let mut rt = nested_pane_runtime();
+    fn set_focus_rects(s: &mut State, active: usize) {
+        s.panes[0].grid = [0.0, 0.0, 200.0, 200.0];
+        s.panes[1].grid = [213.0, 0.0, 200.0, 100.0];
+        s.panes[2].grid = [213.0, 113.0, 200.0, 87.0];
+        s.active = active;
+    }
+    let alt = pane_mods(false, false, true);
+    let written_before: usize = rt
+        .state
+        .panes
+        .iter()
+        .map(|pane| pane.session.written.len())
+        .sum();
+    let tap = |rt: &mut rune::Runtime<State>, active, key: Key| {
+        rt.update(|s, _| set_focus_rects(s, active));
+        rt.key(KeyEvent { key, mods: alt });
+        rt.frame(0.0);
+    };
+
+    tap(&mut rt, 2, Key::Up);
+    assert_eq!(rt.state.active, 1, "up moves to the overlapping upper pane");
+    tap(&mut rt, 1, Key::Down);
+    assert_eq!(rt.state.active, 2);
+    tap(&mut rt, 2, Key::Left);
+    assert_eq!(rt.state.active, 0);
+    tap(&mut rt, 0, Key::Right);
+    assert_eq!(rt.state.active, 1);
+
+    tap(&mut rt, 1, Key::Right);
+    assert_eq!(rt.state.active, 1, "no wrap at the right edge");
+    tap(&mut rt, 1, Key::Up);
+    assert_eq!(rt.state.active, 1, "no wrap at the top edge");
+    tap(&mut rt, 2, Key::Down);
+    assert_eq!(rt.state.active, 2, "no wrap at the bottom edge");
+    tap(&mut rt, 0, Key::Left);
+    assert_eq!(rt.state.active, 0, "no wrap at the left edge");
+    let written_after: usize = rt
+        .state
+        .panes
+        .iter()
+        .map(|pane| pane.session.written.len())
+        .sum();
+    assert_eq!(
+        written_after, written_before,
+        "focus shortcuts did not reach the shell"
+    );
+}
+
+#[test]
+fn command_control_arrows_resize_columns_and_rows() {
+    let mut rt = nested_pane_runtime();
+    let ctrl = pane_mods(false, true, false);
+    rt.update(|s, _| s.focus(0));
+    settle_panes(&mut rt);
+    let before_left = element_rect(&rt, "grid-0")[2];
+    let before_right = element_rect(&rt, "grid-1")[2];
+    press_pane_key(&mut rt, Key::Right, ctrl);
+    let after_left = element_rect(&rt, "grid-0")[2];
+    let after_right = element_rect(&rt, "grid-1")[2];
+    assert!(
+        after_left > before_left,
+        "left grows: {before_left} -> {after_left}"
+    );
+    assert!(after_right < before_right, "right shrinks");
+
+    rt.update(|s, _| s.focus(1));
+    settle_panes(&mut rt);
+    let before_top = element_rect(&rt, "grid-1")[3];
+    let before_bottom = element_rect(&rt, "grid-2")[3];
+    press_pane_key(&mut rt, Key::Down, ctrl);
+    assert!(
+        element_rect(&rt, "grid-1")[3] > before_top,
+        "top grows downward"
+    );
+    assert!(
+        element_rect(&rt, "grid-2")[3] < before_bottom,
+        "bottom shrinks"
+    );
+}
+
+#[test]
+fn pane_divider_drags_resize_only_their_own_axis() {
+    let mut rt = nested_pane_runtime();
+    let divider = element_rect(&rt, "pane-divider-1");
+    let x = divider[0] + divider[2] / 2.0;
+    let y = divider[1] + divider[3] / 2.0;
+    let before_width = element_rect(&rt, "grid-0")[2];
+    let before_height = element_rect(&rt, "grid-1")[3];
+    assert_eq!(
+        rt.element_at_with(x, y, rune::Pick::default().interactive(true))
+            .and_then(|picked| picked.key().map(str::to_owned)),
+        Some(String::from("pane-divider-1")),
+        "the vertical divider owns its hit strip"
+    );
+    rt.pointer_down(x, y);
+    rt.pointer_move(x + 55.0, y);
+    rt.pointer_up(x + 55.0, y);
+    settle_panes(&mut rt);
+    assert!(
+        element_rect(&rt, "grid-0")[2] > before_width,
+        "vertical divider moves horizontally"
+    );
+    assert!(
+        (element_rect(&rt, "grid-1")[3] - before_height).abs() < 0.5,
+        "orthogonal sibling height is unchanged"
+    );
+    assert_eq!(rt.state.active, 2, "vertical divider drag keeps focus");
+
+    let divider = element_rect(&rt, "pane-divider-2");
+    let x = divider[0] + divider[2] / 2.0;
+    let y = divider[1] + divider[3] / 2.0;
+    let before_height = element_rect(&rt, "grid-1")[3];
+    let before_width = element_rect(&rt, "grid-0")[2];
+    rt.pointer_down(x, y);
+    rt.pointer_move(x, y + 28.0);
+    rt.pointer_up(x, y + 28.0);
+    settle_panes(&mut rt);
+    assert!(
+        element_rect(&rt, "grid-1")[3] > before_height,
+        "horizontal divider moves vertically"
+    );
+    assert!(
+        (element_rect(&rt, "grid-0")[2] - before_width).abs() < 0.5,
+        "orthogonal sibling width is unchanged"
+    );
+    assert_eq!(
+        rt.state.active, 2,
+        "divider drags do not focus another pane"
+    );
+
+    for key in ["pane-divider-1", "pane-divider-2"] {
+        let divider = element_rect(&rt, key);
+        let x = divider[0] + divider[2] / 2.0;
+        let y = divider[1] + divider[3] / 2.0;
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.1);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.1);
+    }
+    settle_panes(&mut rt);
+    let left = element_rect(&rt, "grid-0");
+    let top = element_rect(&rt, "grid-1");
+    let bottom = element_rect(&rt, "grid-2");
+    assert!(
+        (left[2] - top[2]).abs() < 1.0,
+        "double-click resets the column ratio"
+    );
+    assert!(
+        (top[3] - bottom[3]).abs() < 1.0,
+        "double-click resets the row ratio"
+    );
+}
+
+#[test]
+fn zoom_blocks_directional_focus_restore_and_nested_balance_work() {
+    let mut rt = nested_pane_runtime();
+    press_pane_key(&mut rt, Key::Enter, pane_mods(true, false, false));
+    assert_eq!(rt.state.zoomed, Some(2));
+    assert!(rt.find("grid-0").is_none());
+    rt.key(KeyEvent {
+        key: Key::Left,
+        mods: pane_mods(false, false, true),
+    });
+    assert_eq!(rt.state.active, 2, "zoomed directional focus is a no-op");
+    press_pane_key(&mut rt, Key::Enter, pane_mods(true, false, false));
+    assert_eq!(rt.state.zoomed, None);
+    assert!(rt.find("grid-0").is_some());
+
+    press_pane_key(&mut rt, Key::Command('='), pane_mods(false, false, true));
+    let top = element_rect(&rt, "grid-1");
+    let bottom = element_rect(&rt, "grid-2");
+    assert!(
+        (element_rect(&rt, "grid-0")[2] - top[2]).abs() < 1.0,
+        "columns balance"
+    );
+    assert!((top[3] - bottom[3]).abs() < 1.0, "rows balance");
+}
+
+#[test]
+fn pane_legacy_resize_scales_column_ratios_proportionately() {
+    fn root_ratio(state: &State) -> f32 {
+        match state.layouts.get(&0).expect("split layout") {
+            Layout::Split { ratio, .. } => *ratio,
+            Layout::Leaf => panic!("expected a split layout"),
+        }
+    }
+
+    let mut state = State::new();
+    state.split();
+    state.resize_pane(1, 0.5);
+    assert!(
+        (root_ratio(&state) - 0.4).abs() < 0.001,
+        "second pane at weight 1.5 takes 60%: ratio {}",
+        root_ratio(&state)
+    );
+    state.resize_pane(1, -0.5);
+    assert!(
+        (root_ratio(&state) - 0.5).abs() < 0.001,
+        "returning to equal weights restores a half split: ratio {}",
+        root_ratio(&state)
+    );
+}
+
+#[test]
+fn pane_split_and_close_report_focus_to_mode_1004_programs() {
+    let mut state = State::new();
+    state.panes[0].session.feed(b"\x1b[?1004h");
+    state.split();
+    let focus_out = state.panes[0]
+        .session
+        .written
+        .iter()
+        .filter(|chunk| chunk.as_slice() == b"\x1b[O")
+        .count();
+    assert_eq!(focus_out, 1, "splitting reports focus loss once");
+
+    state.close_pane();
+    let focus_in = state.panes[0]
+        .session
+        .written
+        .iter()
+        .filter(|chunk| chunk.as_slice() == b"\x1b[I")
+        .count();
+    assert_eq!(focus_in, 1, "closing the split reports focus regain once");
+}
+
+#[test]
+fn close_prefers_neighbor_in_same_group_when_a_later_tab_exists() {
+    let mut state = State::new();
+    state.split();
+    state.new_tab();
+    assert_eq!(state.panes.len(), 3);
+    state.select_group(0);
+    assert_eq!(state.active, 0);
+    state.close_pane();
+    assert_eq!(state.panes[state.active].group, 0);
+    assert_eq!(state.panes.len(), 2);
+    assert!(state.layouts.get(&0).is_none_or(|layout| layout.valid(1)));
+}
+
+#[test]
+fn nested_workspace_json_roundtrips_changed_ratios() {
+    let mut state = State::new();
+    state.split();
+    state.split_below();
+    let layout = state.layouts.get_mut(&0).unwrap();
+    assert!(layout.set_ratio(1, 0.67));
+    assert!(layout.set_ratio(2, 0.32));
+    let expected = state.layouts.get(&0).cloned().unwrap();
+    let json = serde_json::to_string(&crate::workspace::Workspace::from_state(&state)).unwrap();
+    let saved: crate::workspace::Workspace = serde_json::from_str(&json).unwrap();
+
+    let mut restored = State::new();
+    restored.restore_workspace(saved);
+    assert_eq!(restored.layouts.get(&0), Some(&expected));
+}
+
+#[test]
+fn legacy_weights_and_invalid_layouts_restore_through_legacy_conversion() {
+    fn saved_layout(count: usize) -> Option<Layout> {
+        (count == 2).then(|| {
+            let mut layout = Layout::Leaf;
+            layout.split(0, Axis::Columns);
+            layout
+        })
+    }
+    let tab = crate::workspace::SavedTab {
+        id: 0,
+        layout: saved_layout(2),
+        panes: [1.0, 2.0, 1.0]
+            .iter()
+            .map(|weight| crate::workspace::SavedPane {
+                cwd: None,
+                weight: *weight,
+                resume: None,
+            })
+            .collect(),
+    };
+    let mut state = State::new();
+    state.restore_workspace(crate::workspace::Workspace {
+        tabs: vec![tab],
+        active_pane: 0,
+    });
+    let layout = state.layouts.get(&0).expect("fallback layout");
+    assert!(layout.valid(3));
+    assert_ne!(
+        *layout,
+        saved_layout(2).unwrap(),
+        "invalid leaf count does not survive"
+    );
+
+    let mut legacy = State::new();
+    legacy.split();
+    legacy.split();
+    legacy.panes[0].weight = 1.0;
+    legacy.panes[1].weight = 2.0;
+    legacy.panes[2].weight = 1.0;
+    let mut saved = crate::workspace::Workspace::from_state(&legacy);
+    saved.tabs[0].layout = None;
+    let mut restored = State::new();
+    restored.restore_workspace(saved);
+    assert!(
+        restored
+            .layouts
+            .get(&0)
+            .is_some_and(|layout| layout.valid(3))
     );
 }
 
@@ -1868,7 +2376,7 @@ fn command_visual_runtime() -> rune::Runtime<State> {
 fn has_key(rt: &rune::Runtime<State>, key: &str) -> bool {
     rt.elements()
         .iter()
-        .any(|element| element.key.as_deref() == Some(key))
+        .any(|element| element.key.as_deref() == Some(key) && !element.exiting)
 }
 
 fn menu_item<'a>(menu: &'a rune::PopupMenu, id: &str) -> &'a rune::PopupItem {
@@ -1883,22 +2391,46 @@ fn menu_item<'a>(menu: &'a rune::PopupMenu, id: &str) -> &'a rune::PopupItem {
 
 #[test]
 fn finished_commands_show_marks_and_duration_but_idle_prompt_does_not() {
-    let rt = command_visual_runtime();
+    fn has_duration(rt: &rune::Runtime<State>) -> bool {
+        rt.elements().iter().any(|element| {
+            element.key.as_deref() == Some("cmd-duration-0-3")
+                && element.text.as_deref() == Some("12.4s")
+        })
+    }
+
+    let mut rt = command_visual_runtime();
+    assert!(
+        !has_key(&rt, "cmd-success-0-1"),
+        "errors-only hides success"
+    );
+    assert!(has_key(&rt, "cmd-error-0-2"));
+    assert!(
+        !has_key(&rt, "cmd-success-0-3"),
+        "errors-only hides success"
+    );
+    assert!(has_duration(&rt), "duration remains in errors-only mode");
+
+    rt.update(|s, _| {
+        s.update_config(|config| config.command_indicators = CommandIndicators::Always)
+    });
+    rt.frame(1.0 / 60.0);
     assert!(has_key(&rt, "cmd-success-0-1"));
     assert!(has_key(&rt, "cmd-error-0-2"));
     assert!(has_key(&rt, "cmd-success-0-3"));
-    assert!(has_key(&rt, "cmd-duration-0-3"));
+    assert!(has_duration(&rt), "duration remains in always mode");
     assert!(
         !has_key(&rt, "cmd-success-0-4"),
         "the unstarted prompt has no mark"
     );
-    assert!(
-        rt.elements()
-            .iter()
-            .any(|element| element.key.as_deref() == Some("cmd-duration-0-3")
-                && element.text.as_deref() == Some("12.4s")),
-        "deterministic long-command duration label"
-    );
+
+    rt.update(|s, _| {
+        s.update_config(|config| config.command_indicators = CommandIndicators::Never)
+    });
+    rt.frame(2.0 / 60.0);
+    assert!(!has_key(&rt, "cmd-success-0-1"));
+    assert!(!has_key(&rt, "cmd-error-0-2"));
+    assert!(!has_key(&rt, "cmd-success-0-3"));
+    assert!(has_duration(&rt), "duration remains in never mode");
 }
 
 #[test]

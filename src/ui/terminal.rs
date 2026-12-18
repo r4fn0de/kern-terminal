@@ -283,19 +283,15 @@ pub(crate) fn pane_grid(s: &State, index: usize, k: &Kit, colors: Colors) -> El 
     let font = font(s);
     let line_h = terminal_line_height(s.config.font_size, s.zoom, s.config.line_height);
     let grid = pane.grid;
-    let fraction = if s.zoomed == Some(index) {
-        1.0
-    } else {
-        s.pane_fraction(index)
-    };
 
     let mut cell = col()
         .key(format!("grid-{index}"))
+        .w_full()
         .h_full()
-        .grow(0.0)
-        .flex_basis_frac(fraction)
+        .grow(1.0)
         .shrink()
         .min_w(0.0)
+        .min_h(0.0)
         .on_layout_tx(move |s: &mut State, rect, tx| s.on_grid_layout(index, rect, tx))
         .pointer_buttons([PointerButton::Secondary, PointerButton::Middle])
         .on_any_press(move |s: &mut State, button, ev, tx| s.on_press(index, button, ev, tx))
@@ -378,20 +374,26 @@ pub(crate) fn pane_grid(s: &State, index: usize, k: &Kit, colors: Colors) -> El 
         }));
     }
 
-    // An invisible row of one repeated glyph: its laid-out width is the font's advance, which
-    // is the terminal's cell width.
+    // An invisible row of repeated glyphs: its laid-out width is the font's advance. Use as
+    // many repetitions as this pane can contain so nested narrow panes do not overflow.
+    let probe_len = if grid[2] > 2.0 && s.cell[0] > 1.0 {
+        ((grid[2] - 2.0) / s.cell[0]).floor() as usize
+    } else {
+        1
+    }
+    .clamp(1, PROBE);
     cell = cell.child(
-        text("M".repeat(PROBE))
+        text("M".repeat(probe_len))
             .key(format!("probe-{index}"))
             .absolute(0.0, 0.0)
             .opacity(0.0)
             .font(font)
-            .on_layout_tx(|s: &mut State, rect, tx| {
+            .on_layout_tx(move |s: &mut State, rect, tx| {
                 if rect[2] <= 0.0 {
                     tx.live_only();
                     return;
                 }
-                let next = rect[2] / PROBE as f32;
+                let next = rect[2] / probe_len as f32;
                 if (next - s.cell[0]).abs() < 1e-4 {
                     tx.live_only();
                     return;

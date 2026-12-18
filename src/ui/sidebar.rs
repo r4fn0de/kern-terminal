@@ -631,6 +631,71 @@ pub(crate) fn sidebar(s: &State, k: &Kit, dark: bool, inset: f32) -> El {
         )
 }
 
+/// Window controls needed above split cards when the sidebar is hidden, without repeating
+/// the session title each card already carries.
+pub(crate) fn split_traffic_chrome(pal: &ChromePalette, traffic_inset: f32) -> El {
+    fn chrome_button(
+        key: &'static str,
+        help: &'static str,
+        icon: El,
+        pal: &ChromePalette,
+        action: impl Fn(&mut State, &mut rune::Tx) + 'static,
+    ) -> El {
+        row()
+            .key(key)
+            .w(28.0)
+            .h(28.0)
+            .center()
+            .radius(7.0)
+            .hover(pal.row_hover)
+            .press(pal.row_press)
+            .on_press(action)
+            .help(help)
+            .child(icon)
+    }
+
+    row()
+        .key("split-traffic-chrome")
+        .w_full()
+        .h(TAB_H)
+        .center_y()
+        .gap(4.0)
+        .pr(14.0)
+        .window_drag()
+        .child(col().key("traffic-space").w((traffic_inset - 4.0).max(0.0)))
+        .child(chrome_button(
+            "sidebar-toggle",
+            "Show sidebar (⌘B)",
+            sidebar_icon(14.5, pal.text_muted),
+            pal,
+            |s: &mut State, tx: &mut rune::Tx| s.toggle_sidebar(tx),
+        ))
+        .child(chrome_button(
+            "tab-new",
+            "New tab (⌘T)",
+            plus_icon(13.5, pal.text_muted),
+            pal,
+            |s: &mut State, tx: &mut rune::Tx| {
+                s.new_tab();
+                s.notify_action("New tab", tx);
+            },
+        ))
+        .child(
+            col()
+                .key("split-chrome-drag")
+                .grow(1.0)
+                .min_w(0.0)
+                .window_drag(),
+        )
+        .child(chrome_button(
+            "tab-settings",
+            "Settings (⌘,)",
+            settings_icon(14.0, pal.text_muted),
+            pal,
+            |s: &mut State, tx: &mut rune::Tx| s.open_settings(tx),
+        ))
+}
+
 pub(crate) fn session_header(
     s: &State,
     pal: &ChromePalette,

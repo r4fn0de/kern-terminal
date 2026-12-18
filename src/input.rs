@@ -1,6 +1,7 @@
 use rune::{Key, KeyEvent, Mods, PointerButton, Tx};
 
 use crate::config::TabLayout;
+use crate::pane_layout::Direction;
 use crate::plugins::CommandPaletteState;
 use crate::state::{Search, State};
 
@@ -20,6 +21,7 @@ pub(crate) enum PaletteEntry {
 pub(crate) enum NativeAction {
     NewTab,
     SplitPane,
+    SplitBelow,
     ClosePane,
     ToggleSidebar,
     OpenSettings,
@@ -29,6 +31,12 @@ pub(crate) enum NativeAction {
     BalancePanes,
     ResizePaneLeft,
     ResizePaneRight,
+    ResizePaneUp,
+    ResizePaneDown,
+    FocusPaneLeft,
+    FocusPaneRight,
+    FocusPaneUp,
+    FocusPaneDown,
     ResumeProgram,
     JumpPrevPrompt,
     JumpNextPrompt,
@@ -39,7 +47,8 @@ pub(crate) enum NativeAction {
 
 const NATIVE_COMMANDS: &[(&str, NativeAction)] = &[
     ("New Tab", NativeAction::NewTab),
-    ("Split Pane", NativeAction::SplitPane),
+    ("Split Right", NativeAction::SplitPane),
+    ("Split Below", NativeAction::SplitBelow),
     ("Close Pane", NativeAction::ClosePane),
     ("Toggle Sidebar", NativeAction::ToggleSidebar),
     ("Open Settings", NativeAction::OpenSettings),
@@ -47,8 +56,14 @@ const NATIVE_COMMANDS: &[(&str, NativeAction)] = &[
     ("Clear Terminal", NativeAction::ClearTerminal),
     ("Toggle Pane Zoom", NativeAction::TogglePaneZoom),
     ("Balance Panes", NativeAction::BalancePanes),
-    ("Shrink Pane", NativeAction::ResizePaneLeft),
-    ("Grow Pane", NativeAction::ResizePaneRight),
+    ("Focus Pane Left", NativeAction::FocusPaneLeft),
+    ("Focus Pane Right", NativeAction::FocusPaneRight),
+    ("Focus Pane Up", NativeAction::FocusPaneUp),
+    ("Focus Pane Down", NativeAction::FocusPaneDown),
+    ("Resize Pane Left", NativeAction::ResizePaneLeft),
+    ("Resize Pane Right", NativeAction::ResizePaneRight),
+    ("Resize Pane Up", NativeAction::ResizePaneUp),
+    ("Resize Pane Down", NativeAction::ResizePaneDown),
     ("Resume Saved Program", NativeAction::ResumeProgram),
     ("Jump to Previous Command", NativeAction::JumpPrevPrompt),
     ("Jump to Next Command", NativeAction::JumpNextPrompt),
@@ -110,7 +125,11 @@ pub(crate) fn run_palette_entry(s: &mut State, index: usize, tx: &mut Tx) {
         }
         Todo::Native(NativeAction::SplitPane) => {
             s.split();
-            s.notify_action("Pane split", tx);
+            s.notify_action("Pane split right", tx);
+        }
+        Todo::Native(NativeAction::SplitBelow) => {
+            s.split_below();
+            s.notify_action("Pane split below", tx);
         }
         Todo::Native(NativeAction::ClosePane) => s.close_pane_or_confirm(),
         Todo::Native(NativeAction::ToggleSidebar) => s.toggle_sidebar(tx),
@@ -139,12 +158,28 @@ pub(crate) fn run_palette_entry(s: &mut State, index: usize, tx: &mut Tx) {
             s.notify_action("Panes balanced", tx);
         }
         Todo::Native(NativeAction::ResizePaneLeft) => {
-            s.resize_active(-0.15);
-            s.notify_action("Pane resized", tx);
+            s.resize_direction(Direction::Left);
         }
         Todo::Native(NativeAction::ResizePaneRight) => {
-            s.resize_active(0.15);
-            s.notify_action("Pane resized", tx);
+            s.resize_direction(Direction::Right);
+        }
+        Todo::Native(NativeAction::ResizePaneUp) => {
+            s.resize_direction(Direction::Up);
+        }
+        Todo::Native(NativeAction::ResizePaneDown) => {
+            s.resize_direction(Direction::Down);
+        }
+        Todo::Native(NativeAction::FocusPaneLeft) => {
+            s.focus_direction(Direction::Left);
+        }
+        Todo::Native(NativeAction::FocusPaneRight) => {
+            s.focus_direction(Direction::Right);
+        }
+        Todo::Native(NativeAction::FocusPaneUp) => {
+            s.focus_direction(Direction::Up);
+        }
+        Todo::Native(NativeAction::FocusPaneDown) => {
+            s.focus_direction(Direction::Down);
         }
         Todo::Native(NativeAction::ResumeProgram) => match s.resume_pane(s.active) {
             Ok(pane) => s.notify_action(format!("Resumed in pane {pane}"), tx),
@@ -305,6 +340,11 @@ pub(crate) fn vt_mods(mods: Mods) -> ghostty_vt::key::Mods {
     out
 }
 
+fn command_text(ev: &KeyEvent, c: char) -> bool {
+    ev.is_command(c)
+        || matches!(&ev.key, Key::Text(text) if text.eq_ignore_ascii_case(&c.to_string()))
+}
+
 fn write_active(s: &mut State, bytes: &[u8]) {
     let session = &mut s.pane_mut().session;
     session.acknowledge_program_status();
@@ -420,6 +460,55 @@ pub(crate) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
     }
     if ev.mods.cmd {
+        if !ev.mods.shift && !ev.mods.alt && !ev.mods.ctrl && command_text(ev, 'd') {
+            s.split();
+            s.notify_action("Pane split right", tx);
+            return true;
+        }
+        if ev.mods.shift && !ev.mods.alt && !ev.mods.ctrl && command_text(ev, 'd') {
+            s.split_below();
+            s.notify_action("Pane split below", tx);
+            return true;
+        }
+        if !ev.mods.shift
+            && ev.mods.alt
+            && !ev.mods.ctrl
+            && matches!(ev.key, Key::Left | Key::Right | Key::Up | Key::Down)
+        {
+            let direction = match ev.key {
+                Key::Left => Direction::Left,
+                Key::Right => Direction::Right,
+                Key::Up => Direction::Up,
+                Key::Down => Direction::Down,
+                _ => unreachable!(),
+            };
+            s.focus_direction(direction);
+            return true;
+        }
+        if !ev.mods.shift
+            && !ev.mods.alt
+            && ev.mods.ctrl
+            && matches!(ev.key, Key::Left | Key::Right | Key::Up | Key::Down)
+        {
+            let direction = match ev.key {
+                Key::Left => Direction::Left,
+                Key::Right => Direction::Right,
+                Key::Up => Direction::Up,
+                Key::Down => Direction::Down,
+                _ => unreachable!(),
+            };
+            s.resize_direction(direction);
+            return true;
+        }
+        if ev.mods.shift && !ev.mods.alt && !ev.mods.ctrl && ev.key == Key::Enter {
+            s.toggle_zoom();
+            return true;
+        }
+        if !ev.mods.shift && ev.mods.alt && !ev.mods.ctrl && command_text(ev, '=') {
+            s.balance_panes();
+            s.notify_action("Panes balanced", tx);
+            return true;
+        }
         if ev.mods.shift
             && !ev.mods.alt
             && !ev.mods.ctrl
@@ -543,35 +632,21 @@ pub(crate) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             s.notify_action("New tab", tx);
             return true;
         }
-        if ev.is_command('d') {
-            s.split();
-            s.notify_action("Pane split", tx);
-            return true;
-        }
         if ev.is_command('w') {
             s.close_pane_or_confirm();
-            return true;
-        }
-        if ev.mods.alt
-            && !ev.mods.shift
-            && !ev.mods.ctrl
-            && ev.mods.cmd
-            && let Key::Left | Key::Right = ev.key
-        {
-            let delta = if ev.key == Key::Left { -0.15 } else { 0.15 };
-            s.resize_active(delta);
             return true;
         }
         if ev.mods.cmd
             && ev.mods.shift
             && !ev.mods.alt
             && !ev.mods.ctrl
-            && matches!(&ev.key, Key::Text(text) if text.eq_ignore_ascii_case("m"))
+            && (matches!(&ev.key, Key::Text(text) if text.eq_ignore_ascii_case("m"))
+                || matches!(&ev.key, Key::Command('m')))
         {
             s.toggle_zoom();
             return true;
         }
-        if ev.is_command('0') && ev.mods.alt {
+        if ev.is_command('0') && ev.mods.alt && !ev.mods.shift && !ev.mods.ctrl {
             s.balance_panes();
             s.notify_action("Panes balanced", tx);
             return true;

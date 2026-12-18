@@ -6,12 +6,13 @@
 | --- | --- |
 | `⌘T` | new tab |
 | `⌘W` | close the focused pane |
-| `⌘D` | split the focused pane |
+| `⌘D` / `⌘⇧D` | split the focused pane right / below |
 | `⌘1` … `⌘9` | focus tab *n* |
 | `⌘⇧[` / `⌘⇧]` | previous / next tab |
-| `⌘⇧M` | zoom the focused pane, or restore the split |
-| `⌘⌥←` / `⌘⌥→` | shrink / grow the focused pane |
-| `⌘⌥0` | balance pane widths |
+| `⌘⇧Enter` (or `⌘⇧M`) | zoom the focused pane, or restore the split |
+| `⌘⌥←` / `⌘⌥→` / `⌘⌥↑` / `⌘⌥↓` | focus the neighboring pane |
+| `⌘⌃←` / `⌘⌃→` / `⌘⌃↑` / `⌘⌃↓` | resize the focused pane |
+| `⌘⌥=` (or `⌘⌥0`) | balance panes |
 | `⌘,` | open or focus Settings |
 | `⌘⇧P` | command palette |
 | `⌘F` | search the scrollback |

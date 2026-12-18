@@ -7,7 +7,7 @@ use rune::{
 use rune_kit::{Button, ControlSize, Kit, SegmentedControl, Switch, TextInput};
 
 use crate::State;
-use crate::config::{Config, CursorShape, TabLayout, ThemeMode};
+use crate::config::{CommandIndicators, Config, CursorShape, TabLayout, ThemeMode};
 use crate::theme::color;
 use crate::ui::app_icon::badge_surface;
 use crate::ui::icons::{
@@ -79,6 +79,7 @@ enum ControlKind {
     CursorBlink,
     SmoothScrolling,
     ShellIntegration,
+    CommandIndicators,
     CopyOnSelect,
     ActionNotifications,
     DesktopNotifications,
@@ -205,6 +206,14 @@ const ROWS: &[RowSpec] = &[
         title: "Shell integration",
         description: "Track commands and directories in new Zsh, Bash and Fish sessions",
         control: ControlKind::ShellIntegration,
+    },
+    RowSpec {
+        section: SettingsSection::Terminal,
+        card: "Shell",
+        key: "command-indicators",
+        title: "Command indicators",
+        description: "Show status marks beside commands",
+        control: ControlKind::CommandIndicators,
     },
     RowSpec {
         section: SettingsSection::Terminal,
@@ -611,6 +620,26 @@ fn control_for(spec: &RowSpec, s: &State, k: &Kit) -> El {
             |s| s.update_config(|config| config.shell_integration = !config.shell_integration),
             k,
         ),
+        ControlKind::CommandIndicators => {
+            let index = match s.config.command_indicators {
+                CommandIndicators::Always => 0,
+                CommandIndicators::ErrorsOnly => 1,
+                CommandIndicators::Never => 2,
+            };
+            SegmentedControl::new(&["Always", "Errors only", "Never"], Some(index))
+                .label("Command indicators")
+                .fit()
+                .on_pick(|s: &mut State, index, _tx| {
+                    s.update_config(|config| {
+                        config.command_indicators = match index {
+                            0 => CommandIndicators::Always,
+                            2 => CommandIndicators::Never,
+                            _ => CommandIndicators::ErrorsOnly,
+                        };
+                    });
+                })
+                .build(k)
+        }
         ControlKind::CopyOnSelect => switch_control(
             "Copy on select",
             s.config.copy_on_select,
@@ -847,7 +876,11 @@ fn shortcuts_content(k: &Kit) -> Vec<El> {
             "Tabs & Panes",
             vec![
                 shortcut_row("new-tab", "New tab", "⌘T", k),
-                shortcut_row("split-pane", "Split pane", "⌘D", k),
+                shortcut_row("split-pane", "Split right / below", "⌘D / ⌘⇧D", k),
+                shortcut_row("focus-pane", "Focus pane", "⌘⌥← / → / ↑ / ↓", k),
+                shortcut_row("resize-pane", "Resize pane", "⌘⌃← / → / ↑ / ↓", k),
+                shortcut_row("zoom-pane", "Zoom pane", "⌘⇧Enter", k),
+                shortcut_row("balance-pane", "Balance panes", "⌘⌥=", k),
                 shortcut_row("close-pane", "Close pane", "⌘W", k),
                 shortcut_row("switch-tab", "Switch tab", "⌘⇧[ / ⌘⇧]", k),
                 shortcut_row("jump-tab", "Jump to tab", "⌘1–9", k),
@@ -1461,6 +1494,14 @@ fn section_content(s: &State, k: &Kit) -> Vec<El> {
                 "Scrolling & Selection",
                 SettingsSection::Terminal,
                 "Scrolling & Selection",
+                s,
+                k,
+            ),
+            specs_card(
+                "terminal-shell",
+                "Shell",
+                SettingsSection::Terminal,
+                "Shell",
                 s,
                 k,
             ),

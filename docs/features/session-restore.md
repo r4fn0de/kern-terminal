@@ -7,7 +7,8 @@ fresh shell in the saved working directory.
 ## What comes back
 
 - Tabs, in order, and the panes inside each tab.
-- Each pane's width `weight` and its saved working directory (`cwd`).
+- The tab's nested row/column split tree, each pane's compatibility `weight`,
+  and its saved working directory (`cwd`).
 - The active pane (and therefore the active tab).
 - OSC 7577 resume records attached to panes, so a program can still be resumed
   after the restart.
@@ -40,16 +41,25 @@ The layout is stored as JSON at
             "time": 1795543200
           }
         }
-      ]
+      ],
+      "layout": {
+        "Split": {
+          "axis": "Columns",
+          "ratio": 0.5,
+          "first": "Leaf",
+          "second": "Leaf"
+        }
+      }
     }
   ],
   "active_pane": 1
 }
 ```
 
-`resume` is optional and is written by the [program resume](program-resume.md)
-support. The file is not meant to be edited while Kern runs: it is overwritten
-on exit.
+`layout` is optional for compatibility with older files; missing or invalid
+trees are rebuilt from pane weights. `resume` is optional and is written by the
+[program resume](program-resume.md) support. The file is not meant to be edited
+while Kern runs: it is overwritten on exit.
 
 ## Turning it off
 

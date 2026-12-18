@@ -25,7 +25,7 @@ Kern opens one tab with one pane running a login shell. From there:
 | Keys | Action |
 | --- | --- |
 | `⌘T` | new tab |
-| `⌘D` | split the focused pane |
+| `⌘D` / `⌘⇧D` | split the focused pane right / below |
 | `⌘W` | close the focused pane |
 | `⌘⇧P` | command palette |
 | `⌘F` | search the scrollback |

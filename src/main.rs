@@ -8,6 +8,7 @@ mod fsutil;
 mod input;
 mod ipc;
 mod keymap;
+mod pane_layout;
 mod platform;
 mod plugins;
 mod program_status;
@@ -37,9 +38,9 @@ use crate::theme::{
 };
 use crate::ui::palette::command_palette;
 use crate::ui::plugin_modal::plugin_modal;
-use crate::ui::sidebar::{session_header, sidebar, sidebar_resize_handle};
+use crate::ui::sidebar::{session_header, sidebar, sidebar_resize_handle, split_traffic_chrome};
 use crate::ui::tab_bar::horizontal_tab_bar;
-use crate::ui::terminal::{pane_grid, tui_surface_bg};
+use crate::ui::terminal::tui_surface_bg;
 
 pub use state::State;
 pub(crate) use ui::terminal::font;
@@ -58,23 +59,13 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     let colors = terminal_colors_with_custom(&k, dark, s.plugins.active_custom_theme().as_ref());
     let pal = chrome_palette(dark);
 
-    let mut strip = row().key("panes").w_full().grow(1.0).shrink().gap(8.0);
-    let pane_indexes = match s.zoomed {
-        Some(index) if index == s.active => vec![index],
-        _ => s.group_panes(),
-    };
-    for (position, index) in pane_indexes.iter().copied().enumerate() {
-        if position > 0 {
-            strip = strip.child(
-                col()
-                    .key(format!("pane-divider-{index}"))
-                    .w(1.0)
-                    .h_full()
-                    .fill(pal.divider),
-            );
-        }
-        strip = strip.child(pane_grid(s, index, &k, colors));
-    }
+    let split = s
+        .panes
+        .iter()
+        .filter(|pane| pane.group == s.active_group())
+        .nth(1)
+        .is_some();
+    let strip = crate::ui::panes::pane_strip(s, &k, colors, pal, dark);
 
     let material = |root: El| {
         root.w_full()
@@ -82,6 +73,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             .system_material(SystemMaterial::Sidebar)
             .fill(pal.sidebar_bg)
             .on_window_focus(|s: &mut State, focused, tx| {
+                s.window_focused = focused;
                 s.pane_mut().session.send_focus(focused);
                 tx.live_only();
             })
@@ -98,29 +90,49 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .map(|[r, g, b]| (0.2126 * r as f32 + 0.7152 * g as f32 + 0.0722 * b as f32) < 128.0)
         .unwrap_or(dark);
     let header_pal = chrome_palette(header_dark);
-    let terminal = col()
-        .key("terminal-area")
-        .w_full()
-        .grow(1.0)
-        .shrink()
-        .padding(8.0)
-        .child(strip);
     let inset = cx.titlebar_inset();
-    let horizontal = s.config.tab_layout == TabLayout::Horizontal;
-    let header_inset = (!horizontal && !s.config.sidebar).then_some(inset);
-    let mut card = col()
-        .key("card")
-        .w_full()
-        .grow(1.0)
-        .shrink()
-        .radius(10.0)
-        .clip_rounded(10.0)
-        .fill(effective_card_bg.alpha(opacity))
-        .border(1.0, header_pal.card_border);
-    if !horizontal {
-        card = card.child(session_header(s, &header_pal, header_dark, header_inset));
-    }
-    let card = elevate_card(card.child(terminal), &k, dark);
+    let horizontal = s.tab_layout() == TabLayout::Horizontal;
+    let content = if split {
+        if !horizontal && !s.config.sidebar {
+            col()
+                .key("split-terminal")
+                .w_full()
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .min_h(0.0)
+                .child(split_traffic_chrome(&pal, inset))
+                .child(strip)
+        } else {
+            strip
+        }
+    } else {
+        let terminal = col()
+            .key("terminal-area")
+            .w_full()
+            .grow(1.0)
+            .shrink()
+            .min_w(0.0)
+            .min_h(0.0)
+            .padding(8.0)
+            .child(strip);
+        let header_inset = (!horizontal && !s.config.sidebar).then_some(inset);
+        let mut card = col()
+            .key("card")
+            .w_full()
+            .grow(1.0)
+            .shrink()
+            .min_w(0.0)
+            .min_h(0.0)
+            .radius(10.0)
+            .clip_rounded(10.0)
+            .fill(effective_card_bg.alpha(opacity))
+            .border(1.0, header_pal.card_border);
+        if !horizontal {
+            card = card.child(session_header(s, &header_pal, header_dark, header_inset));
+        }
+        elevate_card(card.child(terminal), &k, dark)
+    };
 
     // The window itself is a system material (a blurred backdrop); navigation and the terminal
     // card sit above it.
@@ -135,12 +147,12 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                         .grow(1.0)
                         .shrink()
                         .min_w(0.0)
-                        .h_full()
-                        .pt(0.0)
+                        .min_h(0.0)
+                        .pt(if split { 6.0 } else { 0.0 })
                         .pr(6.0)
                         .pb(6.0)
                         .pl(6.0)
-                        .child(card),
+                        .child(content),
                 ),
         )
     } else if s.config.sidebar {
@@ -158,7 +170,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                         .h_full()
                         .py(6.0)
                         .pr(6.0)
-                        .child(card),
+                        .child(content),
                 )
                 .child(sidebar_resize_handle(pal).absolute(sidebar_w - 3.0, 0.0)),
         )
@@ -172,7 +184,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                     .min_w(0.0)
                     .h_full()
                     .padding(6.0)
-                    .child(card),
+                    .child(content),
             ),
         )
     };
@@ -662,6 +674,74 @@ fn spec() -> AppSpec<State> {
                 s.split();
                 s.split();
             }),
+            ("panes", |s: &mut State| {
+                s.pane_mut().session.feed(
+                    b"~/kern $ git status --short\r\n M src/pane_layout.rs\r\n M src/ui/panes.rs\r\n~/kern $ \x1b[32mready\x1b[0m\r\n",
+                );
+                s.refresh();
+                s.split();
+                s.pane_mut().session.feed(
+                    b"$ cargo test --locked\r\nrunning 182 tests\r\ntest result: ok. 182 passed\r\n$ \x1b[32mdone\x1b[0m\r\n",
+                );
+                s.refresh();
+                s.split_below();
+                s.pane_mut().session.feed(
+                    b"$ tail -f kern.log\r\n[12:04:11] pane layout settled\r\n[12:04:12] pty resize 80x24\r\n[12:04:13] watching plugins\r\n",
+                );
+                s.refresh();
+            }),
+            ("pane-cards", |s: &mut State| {
+                s.scene_tab_layout = Some(TabLayout::Horizontal);
+                s.config.tab_layout = TabLayout::Horizontal;
+                s.split();
+                s.split();
+                s.split();
+                s.split_below();
+                s.balance_panes();
+                s.focus(3);
+                let home = std::env::var("HOME").unwrap_or_else(|_| String::from("/Users/user"));
+                let project = |name: &str| format!("{home}/Documents/Developer/{name}");
+                let samples = [
+                    (
+                        project("kern-terminal"),
+                        String::from(
+                            "~/Documents/Developer/kern-terminal $ git status --short\r\n M src/ui/pane_card.rs\r\n M src/ui/panes.rs\r\n~/Documents/Developer/kern-terminal $ \x1b[32mready\x1b[0m\r\n",
+                        ),
+                    ),
+                    (
+                        project("site"),
+                        String::from(
+                            "~/Documents/Developer/site $ git status\r\nOn branch main\r\nworking tree clean\r\n~/Documents/Developer/site $ \r\n",
+                        ),
+                    ),
+                    (
+                        project("api"),
+                        String::from(
+                            "~/Documents/Developer/api $ cargo check\r\n    Finished dev profile\r\n~/Documents/Developer/api $ \r\n",
+                        ),
+                    ),
+                    (
+                        project("infra"),
+                        String::from(
+                            "~/Documents/Developer/infra $ git log -1 --oneline\r\n7c089ba panes\r\n~/Documents/Developer/infra $ \r\n",
+                        ),
+                    ),
+                    (
+                        project("infra"),
+                        String::from(
+                            "~/Documents/Developer/infra $ tail -n 3 deploy.log\r\n12:04 build ok\r\n12:05 deploy ok\r\n~/Documents/Developer/infra $ \r\n",
+                        ),
+                    ),
+                ];
+                for (pane, (cwd, bytes)) in s.panes.iter_mut().zip(samples) {
+                    pane.session.seed_cwd(Some(&cwd));
+                    pane.title = String::from("zsh");
+                    pane.session.title = String::from("zsh");
+                    pane.session.feed(bytes.as_bytes());
+                    pane.refresh_screen();
+                }
+                s.refresh();
+            }),
             ("alt", |s: &mut State| {
                 let mut bytes = Vec::new();
                 for n in 0..120 {
@@ -698,6 +778,7 @@ fn spec() -> AppSpec<State> {
             }),
             ("horizontal", |s: &mut State| {
                 sidebar_demo_scene(s);
+                s.scene_tab_layout = Some(TabLayout::Horizontal);
                 s.config.tab_layout = TabLayout::Horizontal;
             }),
             ("settings", |s: &mut State| {

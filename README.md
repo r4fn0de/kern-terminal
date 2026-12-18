@@ -59,10 +59,11 @@ cargo run -- --scene settings --window settings --chrome --snap target/kern-sett
 | Keys | Action |
 | --- | --- |
 | `⌘T` / `⌘W` | New tab / close pane |
-| `⌘D` | Split the focused pane |
-| `⌘⇧M` | Zoom the focused pane / restore the split |
-| `⌘⌥←` / `⌘⌥→` | Shrink / grow the focused pane |
-| `⌘⌥0` | Balance pane widths |
+| `⌘D` / `⌘⇧D` | Split the focused pane right / below |
+| `⌘⌥←` / `⌘⌥→` / `⌘⌥↑` / `⌘⌥↓` | Focus the neighboring pane |
+| `⌘⌃←` / `⌘⌃→` / `⌘⌃↑` / `⌘⌃↓` | Resize the focused pane |
+| `⌘⇧Enter` (or `⌘⇧M`) | Zoom the focused pane / restore the split |
+| `⌘⌥=` (or `⌘⌥0`) | Balance panes |
 | `⌘1`…`⌘9` | Focus tab *n* |
 | `⌘⇧[` / `⌘⇧]` | Previous / next tab |
 | `⌘,` | Open or focus Settings window |
@@ -89,8 +90,9 @@ The integration reports command boundaries, command text, exit codes, and the wo
 
 That metadata powers command blocks in scrollback, accurate working-directory inheritance for
 new tabs and splits, workspace restore, `⌘↑` / `⌘↓` prompt navigation, and the Command Palette
-actions for copying the last command or its output. Finished commands show a small green success
-dot or red failure dash in the gutter. Commands lasting at least two seconds show their duration
+actions for copying the last command or its output. Finished commands can show a small green
+success dot or red failure dash in the gutter: **Settings → Terminal → Command indicators**
+chooses Always, Errors only (the default), or Never. Commands lasting at least two seconds show their duration
 when there is empty space on the prompt row. Hover a command prompt or right-click inside its
 output for **Copy Command**, **Copy Output**, **Select Output**, and **Run Again…**; Run Again
 only inserts text at an idle shell prompt so you can review it before pressing Return. In a
@@ -134,6 +136,7 @@ cursor_style = block     # block | bar | underline
 cursor_blink = true
 smooth_scrolling = true
 shell_integration = true
+command_indicators = errors_only   # always | errors_only | never
 copy_on_select = false
 notifications = true
 osc52_clipboard = allow     # allow | deny: whether programs may write the clipboard

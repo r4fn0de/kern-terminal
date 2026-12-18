@@ -11,7 +11,7 @@ let programs inspect and drive its panes.
 
 ## Features
 
-- [Tabs & panes](features/tabs-panes.md): splits, zoom, weights, and balance.
+- [Tabs & panes](features/tabs-panes.md): nested splits, zoom, resizing, and balance.
 - [Command blocks](features/command-blocks.md): exit codes and output ranges
   from OSC 133 marks.
 - [Session restore](features/session-restore.md): what comes back after a
