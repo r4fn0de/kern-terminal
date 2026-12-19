@@ -8,7 +8,7 @@ use rune_kit::{Kit, TextInput};
 
 use crate::config::{SIDEBAR_MAX_W, SIDEBAR_MIN_W};
 use crate::program_status::{ProgramState, ProgramSummary};
-use crate::state::{State, TAB_H};
+use crate::state::{Pane, State, TAB_H};
 use crate::theme::{ChromePalette, chrome_palette, color as rgb, elevate_selected};
 use crate::ui::app_icon::{
     AppKind, app_icon, custom_app_icon, detect_app, pane_app_kind, stacked_icon,
@@ -244,19 +244,50 @@ fn badge_pill(
     pill
 }
 
+pub(super) fn header_row(pal: &ChromePalette) -> El {
+    row()
+        .w_full()
+        .h(TAB_H)
+        .center_y()
+        .gap(8.0)
+        .border_sides([0.0, 0.0, 1.0, 0.0], pal.divider)
+}
+
+pub(super) fn header_title(name: String, pal: &ChromePalette) -> El {
+    text(name)
+        .font(TextStyle::new(13.0, 600.0))
+        .color(pal.text)
+        .truncate()
+        .shrink()
+        .min_w(0.0)
+}
+
+pub(super) fn header_subtitle(name: String, pal: &ChromePalette) -> El {
+    text(name)
+        .font(TextStyle::new(12.0, 420.0))
+        .color(pal.text_muted)
+        .truncate()
+        .shrink()
+        .min_w(0.0)
+}
+
+/// A pane-specific front icon: a plugin-registered custom icon wins over built-in detection.
+pub(super) fn pane_front_icon(s: &State, pane: &Pane, slot: &str, size: f32, dark: bool) -> El {
+    let command = pane
+        .session
+        .foreground_command()
+        .map(str::to_string)
+        .or_else(|| pane.session.program_status().and_then(|status| status.app));
+    if let Some(reg) = s.plugins.matching_app_icon(command.as_deref(), &pane.title) {
+        return custom_app_icon(&reg, slot, size, dark);
+    }
+    app_icon(pane_app_kind(pane), slot, size, dark)
+}
+
 /// The session's front icon: a plugin-registered custom icon wins over built-in detection.
 pub(crate) fn group_front_icon(s: &State, group: usize, slot: &str, size: f32, dark: bool) -> El {
     if group == s.active_group() && s.panes.iter().filter(|pane| pane.group == group).count() > 1 {
-        let pane = &s.panes[s.active];
-        let command = pane
-            .session
-            .foreground_command()
-            .map(str::to_string)
-            .or_else(|| pane.session.program_status().and_then(|status| status.app));
-        if let Some(reg) = s.plugins.matching_app_icon(command.as_deref(), &pane.title) {
-            return custom_app_icon(&reg, slot, size, dark);
-        }
-        return app_icon(pane_app_kind(pane), slot, size, dark);
+        return pane_front_icon(s, &s.panes[s.active], slot, size, dark);
     }
 
     let command = s
@@ -416,6 +447,10 @@ fn session_row(s: &State, group: usize, k: &Kit, pal: &ChromePalette) -> El {
 
     let row_el = row()
         .key(format!("sidebar-tab-{group}"))
+        .matched(format!("sidebar-session-{group}"))
+        .matched_crop()
+        .motion(rune::tok::motion::SNAPPY)
+        .transition(rune::Transition::none())
         .w_full()
         .h(32.0)
         .px(10.0)
@@ -447,8 +482,9 @@ fn session_row(s: &State, group: usize, k: &Kit, pal: &ChromePalette) -> El {
             s.begin_rename_group(group);
             tx.focus_when_shown("sidebar-rename-input", false);
         })
-        .on_secondary_press(move |s: &mut State, _press, _tx: &mut rune::Tx| {
-            s.toggle_pin_group(group)
+        .on_secondary_press(move |s: &mut State, _press, tx: &mut rune::Tx| {
+            tx.animated();
+            s.toggle_pin_group(group);
         })
         .child(content);
     let row_el = row_el.border(
@@ -477,9 +513,15 @@ fn section(
 ) -> El {
     col()
         .key(key)
+        .motion(rune::tok::motion::SNAPPY)
         .w_full()
         .gap(3.0)
-        .child(section_header(title, groups.len(), needs, pal))
+        .child(
+            section_header(title, groups.len(), needs, pal)
+                .key(format!("{key}-heading"))
+                .motion(rune::tok::motion::SNAPPY)
+                .transition(rune::Transition::opacity()),
+        )
         .children(groups.iter().map(|group| session_row(s, *group, k, pal)))
 }
 
@@ -779,23 +821,9 @@ pub(crate) fn session_header(
         .center_y()
         .gap(8.0)
         .child(group_front_icon(s, group, "header-app-icon", 18.0, dark))
-        .child(
-            text(s.tab_display_title(group))
-                .font(TextStyle::new(13.0, 600.0))
-                .color(pal.text)
-                .truncate()
-                .shrink()
-                .min_w(0.0),
-        );
+        .child(header_title(s.tab_display_title(group), pal));
     if let Some(subtitle) = s.tab_subtitle(group) {
-        left = left.child(
-            text(subtitle)
-                .font(TextStyle::new(12.0, 420.0))
-                .color(pal.text_muted)
-                .truncate()
-                .shrink()
-                .min_w(0.0),
-        );
+        left = left.child(header_subtitle(subtitle, pal));
     }
     if panes > 1 {
         left = left.child(
@@ -813,14 +841,9 @@ pub(crate) fn session_header(
         );
     }
 
-    let mut header = row()
+    let mut header = header_row(pal)
         .key("session-header")
         .animated_changes()
-        .w_full()
-        .h(TAB_H)
-        .center_y()
-        .gap(8.0)
-        .border_sides([0.0, 0.0, 1.0, 0.0], pal.divider)
         .window_drag();
     if traffic_inset.is_some() {
         header = header.pl(0.0).pr(14.0);

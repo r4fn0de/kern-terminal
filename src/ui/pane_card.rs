@@ -1,6 +1,6 @@
 //! One independently framed terminal pane in a split layout.
 
-use rune::{Color, El, LineCap, Shape, Spring, TextStyle, Transition, Tx, canvas, col, row, text};
+use rune::{Color, El, LineCap, Shape, Spring, Transition, Tx, canvas, col, row};
 use rune_kit::Kit;
 
 use crate::program_status::ProgramState;
@@ -8,8 +8,10 @@ use crate::state::{Pane, State};
 use crate::theme::{
     ChromePalette, Colors, chrome_palette, color, color_to_srgb_u8, elevate_card, mix,
 };
-use crate::ui::app_icon::{AppKind, app_icon, pane_app_kind};
+use crate::ui::app_icon::{AppKind, pane_app_kind};
 use crate::ui::icons::close_icon;
+use crate::ui::sidebar::{header_row, header_subtitle, header_title, pane_front_icon};
+use crate::ui::tab_bar::compact_tab_title;
 use crate::ui::terminal::{pane_grid, tui_surface_bg};
 
 fn home() -> Option<&'static str> {
@@ -149,28 +151,23 @@ fn status_tooltip(status: &crate::program_status::ProgramSummary) -> String {
 fn pane_header(s: &State, index: usize, dark: bool, header_pal: ChromePalette) -> El {
     let pane = &s.panes[index];
     let active = index == s.active;
-    let name = display_name(s, pane);
-    let kind = pane_app_kind(pane);
-    let icon = if kind == AppKind::Shell {
-        row()
-            .key(format!("pane-shell-glyph-{index}"))
-            .w(15.0)
-            .h(16.0)
-            .center()
-            .a11y_hidden()
-            .child(
-                text(">_")
-                    .font(TextStyle::new(9.5, 700.0))
-                    .color(header_pal.text_muted),
-            )
+    let first_in_group = s.panes.iter().position(|p| p.group == pane.group) == Some(index);
+    let compact_title = compact_tab_title(&pane.title);
+    let mut name = if first_in_group {
+        s.tab_display_title(pane.group)
     } else {
-        app_icon(
-            kind,
-            &format!("pane-app-icon-{}", pane.motion_id),
-            16.0,
-            dark,
-        )
+        compact_title.to_owned()
     };
+    if name.trim().is_empty() {
+        name = display_name(s, pane);
+    }
+    let icon = pane_front_icon(
+        s,
+        pane,
+        &format!("pane-app-icon-{}", pane.motion_id),
+        18.0,
+        dark,
+    );
 
     let mut title = row()
         .key(format!("pane-title-{index}"))
@@ -178,7 +175,7 @@ fn pane_header(s: &State, index: usize, dark: bool, header_pal: ChromePalette) -
         .shrink()
         .min_w(0.0)
         .center_y()
-        .gap(5.0)
+        .gap(8.0)
         .role("button")
         .label(if active {
             format!("Focused pane, {name}")
@@ -194,39 +191,17 @@ fn pane_header(s: &State, index: usize, dark: bool, header_pal: ChromePalette) -
             }
         })
         .child(icon)
-        .child(
-            text(name.clone())
-                .font(TextStyle::new(11.5, if active { 620.0 } else { 540.0 }))
-                .color(if active {
-                    header_pal.text
-                } else {
-                    header_pal.text_muted
-                })
-                .truncate()
-                .shrink()
-                .min_w(0.0),
-        );
+        .child(header_title(name.clone(), &header_pal));
 
     if let Some(cwd) = pane.session.cwd() {
         title = title.child(
-            text(compact_home(cwd))
+            header_subtitle(compact_home(cwd), &header_pal)
                 .key(format!("pane-cwd-{index}"))
-                .font(TextStyle::new(10.5, 430.0))
-                .color(header_pal.text_muted)
-                .truncate()
-                .shrink()
-                .min_w(0.0)
                 .help(cwd.to_string()),
         );
-    } else if !pane.title.trim().is_empty() && pane.title != name {
+    } else if !pane.title.trim().is_empty() && compact_title != name {
         title = title.child(
-            text(pane.title.clone())
-                .key(format!("pane-cwd-{index}"))
-                .font(TextStyle::new(10.5, 430.0))
-                .color(header_pal.text_muted)
-                .truncate()
-                .shrink()
-                .min_w(0.0),
+            header_subtitle(pane.title.clone(), &header_pal).key(format!("pane-cwd-{index}")),
         );
     }
 
@@ -246,13 +221,9 @@ fn pane_header(s: &State, index: usize, dark: bool, header_pal: ChromePalette) -
         title = title.child(marker);
     }
 
-    let mut header = row()
+    let mut header = header_row(&header_pal)
         .key(format!("pane-header-{index}"))
-        .w_full()
-        .h(30.0)
-        .px(9.0)
-        .center_y()
-        .gap(5.0)
+        .px(14.0)
         .child(title);
 
     if active {
@@ -367,8 +338,7 @@ pub(crate) fn pane_card(
                 .shrink()
                 .min_w(0.0)
                 .min_h(0.0)
-                .px(8.0)
-                .pb(8.0)
+                .padding(8.0)
                 .child(pane_grid(s, index, k, colors).opacity(if active { 1.0 } else { 0.65 })),
         );
     elevate_card(card, k, dark)

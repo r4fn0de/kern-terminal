@@ -450,7 +450,11 @@ impl State {
                 self.tab_meta_mut(group).custom_name = (!name.trim().is_empty()).then_some(name);
             }
             HostEffect::PinTab(group, pinned) => {
-                self.tab_meta_mut(group).pinned = pinned;
+                let meta = self.tab_meta_mut(group);
+                if meta.pinned != pinned {
+                    meta.pinned = pinned;
+                    tx.animated();
+                }
             }
             HostEffect::CloseTab(group) => self.close_group_or_confirm(group),
             HostEffect::SplitPane => {

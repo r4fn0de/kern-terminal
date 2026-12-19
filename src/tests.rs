@@ -925,16 +925,172 @@ fn secondary_click_pins_group_into_pinned_section() {
         s.new_tab();
         s.select_group(0);
     });
-    rt.frame(0.0);
+    settle_motion(&mut rt);
     assert!(rt.find("sidebar-section-pinned").is_none());
+    let (old_rect, _, _, _, _) = element_motion(&rt, "sidebar-tab-1");
+    let sibling_old_y = element_rect(&rt, "sidebar-tab-0")[1];
 
     let (x, y) = rt.find("sidebar-tab-1").expect("second sidebar row");
     rt.secondary_down(x, y);
     rt.secondary_up(x, y);
-    rt.frame(1.0 / 60.0);
+    motion_frame(&mut rt);
 
     assert!(rt.state.tabs.get(&1).is_some_and(|meta| meta.pinned));
     assert!(rt.find("sidebar-section-pinned").is_some());
+    let (rect, target, opacity, scale, exiting) = element_motion(&rt, "sidebar-tab-1");
+    assert!(
+        !exiting,
+        "the pinned row is a matched move, not a ghosted remount"
+    );
+    assert_eq!(opacity, 1.0, "the row does not fade while pinning");
+    assert_eq!(scale, 1.0, "the row does not scale while pinning");
+    assert!(
+        old_rect[1] > rect[1] && rect[1] > target[1],
+        "row travels upward after one frame: old={old_rect:?} rect={rect:?} target={target:?}"
+    );
+    let (sibling_rect, sibling_target, _, _, _) = element_motion(&rt, "sidebar-tab-0");
+    assert!(
+        sibling_rect[1] > sibling_old_y && sibling_rect[1] < sibling_target[1],
+        "the unpinned sibling travels downward too: old_y={sibling_old_y} rect={sibling_rect:?} target={sibling_target:?}"
+    );
+    assert_eq!(
+        rt.elements()
+            .iter()
+            .filter(|element| element.key.as_deref() == Some("sidebar-tab-1"))
+            .count(),
+        1,
+        "pinning does not duplicate the row"
+    );
+    settle_motion(&mut rt);
+    let pinned_rect = element_rect(&rt, "sidebar-tab-1");
+    assert_eq!(
+        pinned_rect, target,
+        "pin motion settles at the pinned target"
+    );
+    assert_eq!(rt.state.active_group(), 0, "pinning does not change focus");
+
+    let (x, y) = rt.find("sidebar-tab-1").expect("pinned sidebar row");
+    rt.secondary_down(x, y);
+    rt.secondary_up(x, y);
+    motion_frame(&mut rt);
+    let (rect, target, opacity, scale, exiting) = element_motion(&rt, "sidebar-tab-1");
+    assert!(!exiting);
+    assert_eq!(opacity, 1.0);
+    assert_eq!(scale, 1.0);
+    assert!(
+        pinned_rect[1] < rect[1] && rect[1] < target[1],
+        "row travels back downward after one frame: pinned={pinned_rect:?} rect={rect:?} target={target:?}"
+    );
+    settle_motion(&mut rt);
+    let settled = element_rect(&rt, "sidebar-tab-1");
+    assert!(
+        (settled[1] - old_rect[1]).abs() < 0.1,
+        "unpin settles at the original position: {settled:?} vs {old_rect:?}"
+    );
+    assert_eq!(
+        rt.state.active_group(),
+        0,
+        "unpinning does not change focus"
+    );
+    assert!(
+        rt.elements()
+            .iter()
+            .all(|element| { element.key.as_deref() != Some("sidebar-tab-1") || !element.exiting }),
+        "no exiting ghost remains after pin/unpin"
+    );
+    assert_eq!(
+        rt.elements()
+            .iter()
+            .filter(|element| element.key.as_deref() == Some("sidebar-tab-1"))
+            .count(),
+        1,
+        "unpinning does not duplicate the row"
+    );
+}
+
+#[test]
+fn pin_row_motion_honors_reduced_motion() {
+    let mut rt = configured_runtime();
+    rt.update(|s, _| {
+        s.new_tab();
+        s.select_group(0);
+    });
+    settle_motion(&mut rt);
+    rt.set_system_reduced_motion(true);
+
+    rt.update(|s, tx| {
+        tx.animated();
+        s.toggle_pin_group(1);
+    });
+    motion_frame(&mut rt);
+    let (rect, target, opacity, scale, exiting) = element_motion(&rt, "sidebar-tab-1");
+    assert!(!exiting);
+    assert_eq!(opacity, 1.0);
+    assert_eq!(scale, 1.0);
+    assert_eq!(
+        rect, target,
+        "reduced motion places the pinned row at its target immediately"
+    );
+    assert!(
+        rt.matched_handovers().is_empty(),
+        "reduced motion skips the matched cross-section flight"
+    );
+}
+
+#[test]
+fn pin_row_motion_reverses_without_popping() {
+    let mut rt = configured_runtime();
+    rt.update(|s, _| {
+        s.new_tab();
+        s.select_group(0);
+    });
+    settle_motion(&mut rt);
+    let original = element_rect(&rt, "sidebar-tab-1");
+
+    rt.update(|s, tx| {
+        tx.animated();
+        s.toggle_pin_group(1);
+    });
+    motion_frame(&mut rt);
+    let before_reversal = element_rect(&rt, "sidebar-tab-1");
+    assert!(
+        original[1] > before_reversal[1],
+        "pin motion is in flight before reversal: {original:?} -> {before_reversal:?}"
+    );
+
+    rt.update(|s, tx| {
+        tx.animated();
+        s.toggle_pin_group(1);
+    });
+    motion_frame(&mut rt);
+    let (rect, target, opacity, scale, exiting) = element_motion(&rt, "sidebar-tab-1");
+    assert!(!exiting);
+    assert_eq!(opacity, 1.0);
+    assert_eq!(scale, 1.0);
+    assert!(
+        (rect[1] - before_reversal[1]).abs() < 20.0,
+        "reversal continues from the current position instead of popping: {before_reversal:?} -> {rect:?}"
+    );
+    assert!(
+        rect[1] < target[1],
+        "the reversed row still has downward travel remaining: {rect:?} vs {target:?}"
+    );
+    assert_eq!(
+        rt.elements()
+            .iter()
+            .filter(|element| element.key.as_deref() == Some("sidebar-tab-1"))
+            .count(),
+        1,
+        "rapid reversal does not duplicate the row"
+    );
+
+    settle_motion(&mut rt);
+    let settled = element_rect(&rt, "sidebar-tab-1");
+    assert!(
+        (settled[1] - original[1]).abs() < 0.1,
+        "rapid reversal settles back at the original position: {settled:?} vs {original:?}"
+    );
+    assert_eq!(rt.state.active_group(), 0);
 }
 
 #[test]
@@ -1545,6 +1701,51 @@ fn nested_pane_runtime() -> rune::Runtime<State> {
         pane_mods(true, false, false),
     );
     rt
+}
+
+#[test]
+fn split_pane_headers_match_the_normal_session_header() {
+    let mut rt = configured_runtime();
+    settle_panes(&mut rt);
+    let normal_header = element_rect(&rt, "session-header");
+    let normal_icon = element_rect(&rt, "header-app-icon");
+    let expected_title = rt.state.tab_display_title(0);
+
+    rt.update(|s, _| s.split());
+    settle_panes(&mut rt);
+
+    for key in ["pane-header-0", "pane-header-1"] {
+        let header = element_rect(&rt, key);
+        assert!(
+            (header[3] - normal_header[3]).abs() < 0.1,
+            "{key} height {header:?} should match session header {normal_header:?}"
+        );
+    }
+    for key in ["pane-app-icon-0", "pane-app-icon-1"] {
+        let icon = element_rect(&rt, key);
+        assert!(
+            (icon[2] - normal_icon[2]).abs() < 0.1 && (icon[3] - normal_icon[3]).abs() < 0.1,
+            "{key} size {icon:?} should match header icon {normal_icon:?}"
+        );
+        assert!(
+            has_key(&rt, &format!("{key}-glyph-shell")),
+            "{key} uses the normal shell badge"
+        );
+    }
+
+    let original_header = element_rect(&rt, "pane-header-0");
+    assert!(
+        rt.elements().into_iter().any(|element| {
+            element.text.as_deref() == Some(expected_title.as_str())
+                && element.rect[0] >= original_header[0]
+                && element.rect[1] >= original_header[1]
+                && element.rect[0] + element.rect[2]
+                    <= original_header[0] + original_header[2] + 0.1
+                && element.rect[1] + element.rect[3]
+                    <= original_header[1] + original_header[3] + 0.1
+        }),
+        "the original pane keeps the normal tab title {expected_title:?}"
+    );
 }
 
 #[test]
