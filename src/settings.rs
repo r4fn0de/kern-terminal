@@ -2,7 +2,8 @@
 
 use rune::tok::Family;
 use rune::{
-    Color, El, Key, KeyEvent, ScrollSpec, SystemMaterial, TextStyle, Tx, col, el, row, text,
+    Color, El, Key, KeyEvent, PopupItem, PopupMenu, ScrollSpec, SystemMaterial, TextStyle, Tx, col,
+    el, row, text,
 };
 use rune_kit::{Button, ControlSize, Kit, SegmentedControl, Switch, TextInput};
 
@@ -83,6 +84,9 @@ enum ControlKind {
     CopyOnSelect,
     ActionNotifications,
     DesktopNotifications,
+    ScrollbackBytes,
+    ScrollbackLines,
+    ScrollbackCompression,
 }
 
 struct RowSpec {
@@ -238,6 +242,30 @@ const ROWS: &[RowSpec] = &[
         title: "Desktop notifications",
         description: "Notify when background programs finish, fail, or need input",
         control: ControlKind::DesktopNotifications,
+    },
+    RowSpec {
+        section: SettingsSection::Terminal,
+        card: "Scrollback",
+        key: "scrollback-bytes",
+        title: "Memory limit",
+        description: "Per pane. Lower limits can discard older output.",
+        control: ControlKind::ScrollbackBytes,
+    },
+    RowSpec {
+        section: SettingsSection::Terminal,
+        card: "Scrollback",
+        key: "scrollback-lines",
+        title: "Line limit",
+        description: "Approximate number of rows kept per pane",
+        control: ControlKind::ScrollbackLines,
+    },
+    RowSpec {
+        section: SettingsSection::Terminal,
+        card: "Scrollback",
+        key: "scrollback-compression",
+        title: "Compress scrollback",
+        description: "Reduce memory use when the terminal is idle",
+        control: ControlKind::ScrollbackCompression,
     },
 ];
 
@@ -421,6 +449,82 @@ fn switch_control(
         .build(k)
 }
 
+fn thousands(value: usize) -> String {
+    let digits = value.to_string();
+    let mut out = String::new();
+    for (index, ch) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn bytes_title(value: usize) -> String {
+    if value.is_multiple_of(1024 * 1024) {
+        format!("{} MiB", value / (1024 * 1024))
+    } else {
+        format!("{} B", thousands(value))
+    }
+}
+
+const MIB: usize = 1024 * 1024;
+const MIB_PRESETS: [usize; 5] = [16 * MIB, 32 * MIB, 64 * MIB, 128 * MIB, 256 * MIB];
+const LINE_PRESETS: [usize; 5] = [10_000, 25_000, 50_000, 100_000, 250_000];
+
+/// A mini button opening a native picker for one scrollback limit, with the current value
+/// checked. Custom values from the config file keep their raw display and stay pickable.
+fn scrollback_limit_control(
+    key: &'static str,
+    a11y: &'static str,
+    current: Option<usize>,
+    presets: &'static [usize],
+    title_of: fn(usize) -> String,
+    apply: fn(&mut Config, Option<usize>),
+    k: &Kit,
+) -> El {
+    let label = current.map_or_else(|| String::from("Unlimited"), title_of);
+    let accessible = format!("{a11y}: {label}");
+    Button::new(label)
+        .control_size(ControlSize::Mini)
+        .on_press(move |_: &mut State, tx: &mut Tx| {
+            let mut menu = PopupMenu::new();
+            if let Some(value) = current
+                && !presets.contains(&value)
+            {
+                menu = menu.item(PopupItem::new("custom", title_of(value)).checked(true));
+            }
+            for &value in presets {
+                menu = menu.item(
+                    PopupItem::new(format!("preset-{value}"), title_of(value))
+                        .checked(Some(value) == current),
+                );
+            }
+            menu = menu.item(PopupItem::new("unlimited", "Unlimited").checked(current.is_none()));
+            tx.popup_menu(menu, key, move |s: &mut State, picked, _tx| {
+                let value = match picked {
+                    Some("unlimited") => None,
+                    Some("custom") => return,
+                    Some(id) => {
+                        let Some(value) = presets
+                            .iter()
+                            .copied()
+                            .find(|v| format!("preset-{v}") == id)
+                        else {
+                            return;
+                        };
+                        Some(value)
+                    }
+                    None => return,
+                };
+                s.update_config(|config| apply(config, value));
+            });
+        })
+        .build(k)
+        .key(key)
+        .label(accessible)
+}
 fn control_for(spec: &RowSpec, s: &State, k: &Kit) -> El {
     match spec.control {
         ControlKind::ConfigPath => text("~/.config/kern/config.conf")
@@ -658,6 +762,35 @@ fn control_for(spec: &RowSpec, s: &State, k: &Kit) -> El {
             |s| s.update_config(|config| config.notifications = !config.notifications),
             k,
         ),
+        ControlKind::ScrollbackBytes => scrollback_limit_control(
+            "scrollback-bytes",
+            "Scrollback memory limit",
+            s.config.scrollback_limit_bytes,
+            &MIB_PRESETS,
+            bytes_title,
+            |config, value| config.scrollback_limit_bytes = value,
+            k,
+        ),
+        ControlKind::ScrollbackLines => scrollback_limit_control(
+            "scrollback-lines",
+            "Scrollback line limit",
+            s.config.scrollback_limit_lines,
+            &LINE_PRESETS,
+            thousands,
+            |config, value| config.scrollback_limit_lines = value,
+            k,
+        ),
+        ControlKind::ScrollbackCompression => switch_control(
+            "Compress scrollback",
+            s.config.scrollback_compression,
+            |s| {
+                s.update_config(|config| {
+                    config.scrollback_compression = !config.scrollback_compression;
+                });
+            },
+            k,
+        )
+        .key("scrollback-compression"),
     }
 }
 
@@ -679,7 +812,9 @@ fn setting_row(spec: &RowSpec, s: &State, k: &Kit) -> El {
                 .child(
                     text(spec.title)
                         .font(TextStyle::new(13.0, 500.0))
-                        .color(k.c.text_base),
+                        .color(k.c.text_base)
+                        .wrap()
+                        .w_full(),
                 )
                 .child(
                     text(spec.description)
@@ -1502,6 +1637,14 @@ fn section_content(s: &State, k: &Kit) -> Vec<El> {
                 "Shell",
                 SettingsSection::Terminal,
                 "Shell",
+                s,
+                k,
+            ),
+            specs_card(
+                "terminal-scrollback",
+                "Scrollback",
+                SettingsSection::Terminal,
+                "Scrollback",
                 s,
                 k,
             ),

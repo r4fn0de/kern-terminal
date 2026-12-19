@@ -3,6 +3,18 @@
 //! A [`Line`] is one terminal row flattened into a string plus the style runs over it, so the
 //! view only ever walks cheap, owned data and never holds the render state borrow.
 
+/// The underline style of a cell, from SGR 4 subparameters.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum UnderlineStyle {
+    #[default]
+    None,
+    Single,
+    Double,
+    Curly,
+    Dotted,
+    Dashed,
+}
+
 /// The visual attributes of a cell run, already resolved to colors.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct RowStyle {
@@ -13,7 +25,9 @@ pub struct RowStyle {
     pub bold: bool,
     pub italic: bool,
     pub faint: bool,
-    pub underline: bool,
+    pub underline: UnderlineStyle,
+    /// SGR 58 underline color; `None` draws the underline in the cell's foreground.
+    pub underline_color: Option<[u8; 3]>,
     pub strike: bool,
     pub inverse: bool,
     pub invisible: bool,
@@ -122,6 +136,19 @@ pub enum Caret {
     Underline,
 }
 
+/// One Kitty graphics placement, with its geometry in cells and its decoded pixels.
+#[derive(Clone, Debug)]
+pub struct ScreenImage {
+    /// `true` draws over the text, `false` under it.
+    pub above_text: bool,
+    /// Top-left corner and size in cells (fractional for pixel offsets and sub-cell sizes).
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub pixels: rune::Pixels,
+}
+
 /// One frame of the terminal, owned.
 #[derive(Clone, Debug)]
 pub struct Screen {
@@ -132,6 +159,8 @@ pub struct Screen {
     pub default_fg: [u8; 3],
     pub default_bg: [u8; 3],
     pub cursor_color: [u8; 3],
+    /// Kitty graphics placements, sorted in draw order.
+    pub images: Vec<ScreenImage>,
 }
 
 impl Default for Screen {
@@ -143,6 +172,7 @@ impl Default for Screen {
             default_fg: [0xd8, 0xd8, 0xd8],
             default_bg: [0x18, 0x18, 0x18],
             cursor_color: [0xf0, 0xf0, 0xf0],
+            images: Vec::new(),
         }
     }
 }

@@ -1,12 +1,14 @@
-use rune::{Color, El, TextStyle, col, row, text};
+use rune::{Color, El, PopupItem, PopupMenu, TextStyle, col, row, text};
 use rune_kit::Kit;
 
+use crate::config::TabLayout;
 use crate::program_status::ProgramState;
 use crate::state::State;
 use crate::theme::{chrome_palette, elevate_selected};
 use crate::ui::icons::{close_icon, plus_icon, settings_icon};
 use crate::ui::sidebar::{
-    group_icon, group_program_status, group_working, program_status_icon, status_icon,
+    group_icon, group_osc_progress, group_program_status, group_working, osc_progress_icon,
+    program_status_icon, status_icon,
 };
 
 pub(crate) fn compact_tab_title(raw: &str) -> &str {
@@ -50,6 +52,76 @@ pub(crate) fn compact_tab_title(raw: &str) -> &str {
         .unwrap_or(path)
 }
 
+pub(super) fn tab_menu(
+    s: &State,
+    group: usize,
+    anchor: impl Into<rune::PopupAnchor>,
+    tx: &mut rune::Tx,
+) {
+    let pinned = s.tabs.get(&group).is_some_and(|meta| meta.pinned);
+    let active_target = (group == s.active_group())
+        .then(|| s.panes.get(s.active))
+        .flatten()
+        .filter(|pane| pane.group == group);
+    let target_motion_id = active_target
+        .or_else(|| s.panes.iter().find(|pane| pane.group == group))
+        .map(|pane| pane.motion_id);
+    let multi = s.panes.iter().filter(|pane| pane.group == group).count() > 1;
+    let sidebar_layout = s.tab_layout() == TabLayout::Sidebar;
+    let pin_title = match (pinned, sidebar_layout) {
+        (true, true) => "Unpin Tab",
+        (true, false) => "Unpin from Sidebar",
+        (false, true) => "Pin Tab",
+        (false, false) => "Pin in Sidebar",
+    };
+    let close_title = if multi { "Close Pane" } else { "Close Tab" };
+    let menu = PopupMenu::new()
+        .item(PopupItem::new("pin", pin_title))
+        .item(PopupItem::new("rename", "Rename Tab…"))
+        .separator()
+        .item(PopupItem::new("split-right", "Split Right"))
+        .item(PopupItem::new("split-below", "Split Below"))
+        .separator()
+        .item(PopupItem::new("close", close_title).enabled(s.panes.len() > 1));
+    tx.popup_menu(menu, anchor, move |s: &mut State, picked, tx| {
+        let Some(picked) = picked else { return };
+        if !s.panes.iter().any(|pane| pane.group == group) {
+            return;
+        }
+        match picked {
+            "pin" => {
+                if s.set_group_pinned(group, !pinned) {
+                    tx.animated();
+                }
+            }
+            "rename" => {
+                s.begin_rename_group(group);
+                tx.focus_when_shown("sidebar-rename-input", false);
+            }
+            "split-right" | "split-below" | "close" => {
+                let Some(motion_id) = target_motion_id else {
+                    return;
+                };
+                let Some(index) = s
+                    .panes
+                    .iter()
+                    .position(|pane| pane.group == group && pane.motion_id == motion_id)
+                else {
+                    return;
+                };
+                s.select(index);
+                tx.animated();
+                match picked {
+                    "split-right" => s.split(),
+                    "split-below" => s.split_below(),
+                    _ => s.close_pane_or_confirm(),
+                }
+            }
+            _ => {}
+        }
+    });
+}
+
 fn horizontal_tab(s: &State, group: usize, tab_count: usize, k: &Kit) -> El {
     let pal = chrome_palette(k.dark);
     let active = group == s.active_group();
@@ -86,13 +158,15 @@ fn horizontal_tab(s: &State, group: usize, tab_count: usize, k: &Kit) -> El {
                 .help("Close tab (⌘W)")
                 .child(close_icon(11.0, pal.text_muted)),
         )
+    } else if let Some((state, percent)) = group_osc_progress(s, group) {
+        osc_progress_icon(state, percent, &pal)
     } else if let Some(status) = &program {
         program_status_icon(status, &pal)
     } else {
         status_icon(bell, working, unread, &pal)
     };
 
-    let tab = row()
+    let mut tab = row()
         .key(format!("tab-{group}"))
         .w(150.0)
         .min_w(72.0)
@@ -123,26 +197,32 @@ fn horizontal_tab(s: &State, group: usize, tab_count: usize, k: &Kit) -> El {
                 s.hovered_tab = None;
             }
         })
-        .child(group_icon(
-            s,
-            group,
-            &format!("tab-app-icon-{group}"),
-            16.0,
-            k.dark,
-        ))
-        .child(
-            text(title)
-                .font(TextStyle::new(12.5, if emphasized { 590.0 } else { 440.0 }))
-                .color(if emphasized { pal.text } else { pal.text_muted })
-                .truncate()
-                .grow(1.0)
-                .min_w(0.0),
-        );
-    let tab = if let Some(trailing) = trailing {
-        tab.child(trailing)
+        .on_secondary_press_local(move |s: &mut State, ev, tx| {
+            tab_menu(s, group, ev.window(), tx);
+        });
+    if s.renaming_group == Some(group) {
+        tab = tab.child(crate::ui::sidebar::rename_input(s, k));
     } else {
-        tab
-    };
+        tab = tab
+            .child(group_icon(
+                s,
+                group,
+                &format!("tab-app-icon-{group}"),
+                16.0,
+                k.dark,
+            ))
+            .child(
+                text(title)
+                    .font(TextStyle::new(12.5, if emphasized { 480.0 } else { 380.0 }))
+                    .color(if emphasized { pal.text } else { pal.text_muted })
+                    .truncate()
+                    .grow(1.0)
+                    .min_w(0.0),
+            );
+        if let Some(trailing) = trailing {
+            tab = tab.child(trailing);
+        }
+    }
     let tab = tab.border(
         1.0,
         if active {

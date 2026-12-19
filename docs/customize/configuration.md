@@ -43,6 +43,9 @@ command_indicators = errors_only
 | `copy_on_select` | `false` | copy a selection to the clipboard as soon as it is made |
 | `osc52_clipboard` | `allow` | `allow` or `deny`; `deny` drops OSC 52 clipboard writes from programs |
 | `smooth_scrolling` | `true` | trackpad momentum; `false` steps whole lines |
+| `scrollback_limit_bytes` | `67108864` (64 MiB) | per-pane scrollback memory budget in bytes, or `unlimited`; whichever of the two limits is reached first prunes the oldest output, one storage page at a time, so retained rows are approximate |
+| `scrollback_limit_lines` | `unlimited` | per-pane scrollback row budget, or `unlimited` |
+| `scrollback_compression` | `true` | compress idle scrollback in small idle steps to reduce memory use |
 | `command_indicators` | `errors_only` | `always`, `errors_only`, or `never`; which finished commands show success/error gutter marks |
 | `action_notices` | `true` | show a toast for actions such as splitting or balancing |
 | `notifications` | `true` | allow desktop notifications from programs |

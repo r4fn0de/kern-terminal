@@ -351,6 +351,12 @@ fn write_active(s: &mut State, bytes: &[u8]) {
     session.write(bytes);
 }
 
+fn type_active(s: &mut State, bytes: &[u8]) {
+    let session = &mut s.pane_mut().session;
+    session.acknowledge_program_status();
+    session.type_input(bytes);
+}
+
 fn paste_active(s: &mut State, text: &str) {
     let session = &mut s.pane_mut().session;
     session.acknowledge_program_status();
@@ -422,7 +428,10 @@ pub(crate) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if s.search.is_some() && !ev.mods.cmd {
         match &ev.key {
-            Key::Escape => s.search = None,
+            Key::Escape => {
+                s.search = None;
+                s.matches.clear();
+            }
             Key::Enter => s.next_match(!ev.mods.shift),
             Key::Backspace => {
                 if let Some(search) = &mut s.search {
@@ -707,6 +716,16 @@ pub(crate) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             return true;
         }
     }
+    if !ev.mods.cmd
+        && !ev.mods.alt
+        && !ev.mods.ctrl
+        && !ev.mods.shift
+        && matches!(ev.key, Key::Tab | Key::Right)
+        && let Some(suffix) = s.active_suggestion()
+    {
+        type_active(s, suffix.as_bytes());
+        return true;
+    }
     let mut bytes = Vec::new();
     let State {
         keys,
@@ -718,7 +737,7 @@ pub(crate) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if bytes.is_empty() {
         return false;
     }
-    write_active(s, &bytes);
+    type_active(s, &bytes);
     true
 }
 

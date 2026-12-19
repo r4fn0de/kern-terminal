@@ -9,25 +9,33 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 use ghostty_vt::Terminal;
+use ghostty_vt::fmt::{Formatter, FormatterOptions};
 use ghostty_vt::mouse;
-use ghostty_vt::render::{CellIterator, CursorVisualStyle, Overscan, RenderState, RowIterator};
-use ghostty_vt::screen::CellWide;
-use ghostty_vt::terminal::{Event, Options as TermOptions, ScrollViewport};
+use ghostty_vt::render::{
+    CellIterator, CursorVisualStyle, ImageIterator, ImageLayer, ImagePlacement, RenderState,
+    RowIterator,
+};
+use ghostty_vt::screen::{CellWide, TrackedGridRef};
+use ghostty_vt::selection::Selection as VtSelection;
+use ghostty_vt::terminal::{
+    CompressionActivity, CompressionMode, CompressionResult, Event, Mode, Options as TermOptions,
+    Point, PointCoordinate, PointSpace, ProgressState, ScrollViewport,
+};
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use rune::Waker;
 
-use crate::config::CursorShape;
+use crate::config::{CursorShape, DEFAULT_SCROLLBACK_BYTES};
 use crate::program_status::{
     OscAction, OscScanner, ProgramStatusStore, ProgramSummary, percent_decode,
 };
-use crate::screen::{Caret, Line, RowStyle, Run, Screen};
+use crate::screen::{Caret, Line, RowStyle, Run, Screen, ScreenImage, UnderlineStyle};
 
-/// Rows of scrollback kept by the terminal, in bytes of line storage.
-const SCROLLBACK_BYTES: usize = 8 * 1024 * 1024;
-/// How many scrollback rows a single search may read, to keep Enter responsive.
-const SCAN_ROWS: usize = 4000;
 /// How many finished command blocks a session keeps.
 const MAX_BLOCKS: usize = 128;
+/// Physical rows read by one non-mutating output-formatting pass.
+const TEXT_CHUNK_ROWS: usize = 256;
+/// How long synchronized output (mode 2026) may hold the frame before we release it.
+const RENDER_HOLD_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// One shell command, delimited by OSC 133 marks: where its output starts and ends and
 /// what it exited with. Rows are absolute history rows, so they survive scrolling.
@@ -42,6 +50,45 @@ pub struct CommandBlock {
     pub exit_code: Option<i32>,
     pub command: Option<String>,
     pub elapsed: Option<Duration>,
+}
+
+struct TrackedBlock {
+    data: CommandBlock,
+    prompt: TrackedGridRef,
+    start: Option<TrackedGridRef>,
+    end: Option<TrackedGridRef>,
+}
+
+fn tracked_row(pin: &TrackedGridRef) -> Option<usize> {
+    pin.point(PointSpace::Screen)
+        .ok()
+        .flatten()
+        .map(|point| point.y as usize)
+}
+
+fn sync_tracked_block(block: &mut TrackedBlock) -> bool {
+    let Some(prompt) = tracked_row(&block.prompt) else {
+        return false;
+    };
+    block.data.prompt = prompt;
+    if block.data.started {
+        let Some(start) = block.start.as_ref().and_then(tracked_row) else {
+            return false;
+        };
+        block.data.start = start;
+    } else {
+        block.data.start = prompt;
+    }
+    if let Some(end_pin) = &block.end {
+        let Some(end) = tracked_row(end_pin) else {
+            return false;
+        };
+        block.data.end = Some(end);
+    } else if block.data.end.is_some() {
+        return false;
+    }
+    block.data.prompt <= block.data.start
+        && block.data.end.is_none_or(|end| block.data.start <= end)
 }
 
 struct PendingShell {
@@ -94,26 +141,53 @@ pub struct Session {
     /// The last accepted resume report, if any.
     resume: Option<crate::resume::ResumeRecord>,
     /// Finished command blocks, oldest first.
-    blocks: std::collections::VecDeque<CommandBlock>,
+    blocks: std::collections::VecDeque<TrackedBlock>,
     /// The command block being filled by the current prompt.
-    current_block: Option<CommandBlock>,
+    current_block: Option<TrackedBlock>,
     block_seq: usize,
     command_started_at: Option<Instant>,
+    /// Whether the running command is exactly `clear`, making its ED2 erase the scrollback too.
+    clear_command: bool,
+    /// Set when primary history was erased until the app clears row-dependent UI state.
+    history_cleared: bool,
     completed_long_command: Option<(Duration, i32)>,
     /// When plugins subscribe to `output`, pty bytes accumulate here per drain cycle.
     pub capture_plugin_output: bool,
     plugin_output: Vec<u8>,
+    /// Set while synchronized output (mode 2026) holds the last frame.
+    render_hold: bool,
+    hold_deadline: Option<Instant>,
+    last_screen: Option<Screen>,
+    /// The current input line as typed at the prompt, tracked for inline completion.
+    typed: String,
+    /// OSC 9;4 progress, `None` once removed.
+    osc_progress: Option<(ProgressState, Option<u8>)>,
+    /// Compression work the idle scheduler has lined up, keyed by ghostty's activity token.
+    compression_token: Option<CompressionActivity>,
+    compression_due: Option<Instant>,
+    /// Bumped whenever the grid's contents or shape change, so scans can tell stale rows.
+    pub(crate) history_revision: u64,
+    image_iter: ImageIterator,
+    /// Decoded Kitty image pixels keyed by image id, generation and source rect.
+    image_cache: std::collections::HashMap<(u32, u64, u32, u32, u32, u32), rune::Pixels>,
+    kitty_start: Instant,
     #[cfg(test)]
     pub written: Vec<Vec<u8>>,
 }
 
 impl Session {
     pub fn new(cols: u16, rows: u16) -> Result<Self, Box<dyn std::error::Error>> {
-        let term = Terminal::new(TermOptions {
+        let _ = ghostty_vt::kitty::graphics::set_png_decoder(Some(Box::new(
+            ghostty_vt::kitty::graphics::RustPngDecoder::new(),
+        )));
+        let mut term = Terminal::new(TermOptions {
             cols,
             rows,
-            max_scrollback: SCROLLBACK_BYTES,
+            max_scrollback: DEFAULT_SCROLLBACK_BYTES,
         })?;
+        // Kitty placements size themselves from the cell pixels, so give the terminal the
+        // same default cell size the session starts with.
+        let _ = term.resize(cols, rows, 8, 17);
         Ok(Session {
             term,
             render: RenderState::new()?,
@@ -149,9 +223,22 @@ impl Session {
             current_block: None,
             block_seq: 0,
             command_started_at: None,
+            clear_command: false,
+            history_cleared: false,
             completed_long_command: None,
             capture_plugin_output: false,
             plugin_output: Vec::new(),
+            render_hold: false,
+            hold_deadline: None,
+            last_screen: None,
+            typed: String::new(),
+            osc_progress: None,
+            compression_token: None,
+            compression_due: None,
+            history_revision: 0,
+            image_iter: ImageIterator::new()?,
+            image_cache: std::collections::HashMap::new(),
+            kitty_start: Instant::now(),
             #[cfg(test)]
             written: Vec::new(),
         })
@@ -210,6 +297,9 @@ impl Session {
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
         cmd.env("TERM_PROGRAM", "kern-terminal");
+        // pi only auto-detects known terminals; kern speaks kitty graphics and OSC 8.
+        cmd.env("PI_IMAGE_PROTOCOL", "kitty");
+        cmd.env("PI_HYPERLINKS", "1");
         cmd.env("OSC7577_TOKEN", self.resume_token.as_str());
         if let Some(pane) = pane {
             cmd.env("KERN_PANE", pane.to_string());
@@ -295,6 +385,7 @@ impl Session {
         }
         if got {
             self.handle_events();
+            self.sync_blocks_after_output();
         }
         got
     }
@@ -302,6 +393,9 @@ impl Session {
     /// Feeds terminal bytes and applies scanner actions at their exact positions, so row
     /// marks and same-chunk OSC 7 reports describe the terminal state they arrived with.
     fn ingest(&mut self, bytes: &[u8]) {
+        if !bytes.is_empty() {
+            self.history_revision = self.history_revision.wrapping_add(1);
+        }
         let actions = self.osc_scanner.scan_at(bytes);
         let mut written = 0;
         for (end, action) in actions {
@@ -320,30 +414,84 @@ impl Session {
     }
 
     fn apply_action(&mut self, action: OscAction) {
+        // Marks printed by a full-screen program must not touch primary command blocks.
+        if self.alt_screen()
+            && matches!(
+                &action,
+                OscAction::PromptStart | OscAction::OutputStart(_) | OscAction::CommandDone(_)
+            )
+        {
+            return;
+        }
         let before = self.program_status.summary().map(|summary| summary.state);
         match action {
             OscAction::Query7501 => self.write(ProgramStatusStore::FEATURE_REPLY),
             OscAction::Report7501(body) => self.program_status.apply(&body),
             OscAction::PromptStart => {
+                self.typed.clear();
                 self.program_status.on_prompt_start();
                 self.prompt_started = true;
+                self.clear_command = false;
                 self.start_block();
             }
             OscAction::OutputStart(command) => {
-                let row = self.absolute_row();
-                if let Some(block) = &mut self.current_block {
-                    block.start = row;
-                    if !block.started {
-                        self.command_started_at = Some(Instant::now());
+                self.typed.clear();
+                self.clear_command = command.as_deref().is_some_and(|command| {
+                    matches!(command.trim(), "clear" | "command clear" | "/usr/bin/clear")
+                });
+                if let Some(mut block) = self.current_block.take() {
+                    let mut keep = true;
+                    if !block.data.started {
+                        if let Some(start_pin) = self.track_cursor_row()
+                            && let Some(row) = tracked_row(&start_pin)
+                        {
+                            block.start = Some(start_pin);
+                            block.data.start = row;
+                            block.data.started = true;
+                            self.command_started_at = Some(Instant::now());
+                        } else {
+                            keep = false;
+                        }
                     }
-                    block.started = true;
-                    if let Some(command) = command {
-                        block.command = Some(command);
+                    if block.data.started
+                        && let Some(command) = command
+                    {
+                        block.data.command = Some(command);
+                    }
+                    if keep {
+                        self.current_block = Some(block);
                     }
                 }
             }
-            OscAction::CommandDone(exit) => self.finish_block(exit),
-            OscAction::FullReset => self.program_status.on_full_reset(),
+            OscAction::CommandDone(exit) => {
+                self.clear_command = false;
+                self.finish_block(exit);
+            }
+            OscAction::EraseDisplay(mode) => {
+                if !self.alt_screen() {
+                    if mode == 3 {
+                        self.clear_history_metadata();
+                    } else if mode == 2 && self.clear_command {
+                        // ED2 alone leaves scrollback intact, and ghostty can move the rows it
+                        // erases there, so exact `clear` commands receive an explicit ED3.
+                        self.term.vt_write(b"\x1b[3J");
+                        self.clear_history_metadata();
+                    }
+                }
+            }
+            OscAction::ClearScreenAndHistory => {
+                if !self.alt_screen() {
+                    // The leading ED3 already ran, but ghostty's ED2 can move the rows it
+                    // erases back into scrollback; finish the contiguous clear sequence here.
+                    self.term.vt_write(b"\x1b[3J");
+                    self.clear_history_metadata();
+                }
+            }
+            OscAction::FullReset => {
+                self.program_status.on_full_reset();
+                self.clear_history_metadata();
+                self.clear_command = false;
+            }
             OscAction::CustomOsc { code, body } => {
                 if code == 7577 {
                     crate::resume::handle_report(
@@ -396,7 +544,16 @@ impl Session {
                         self.cwd = Some(path);
                     }
                 }
-                Event::ProgressReport { .. } | Event::RenderHold(_) => {}
+                Event::ProgressReport { state, progress } => {
+                    self.osc_progress = match state {
+                        ProgressState::Remove => None,
+                        _ => Some((state, progress)),
+                    };
+                }
+                Event::RenderHold(held) => {
+                    self.render_hold = held;
+                    self.hold_deadline = held.then(|| Instant::now() + RENDER_HOLD_TIMEOUT);
+                }
             }
         }
     }
@@ -443,9 +600,56 @@ impl Session {
         let _ = self.term.set_default_cursor_blink(Some(blink));
     }
 
+    /// Writes keyboard input and tracks the typed line for inline history completion.
+    pub fn type_input(&mut self, bytes: &[u8]) {
+        self.track_typed(bytes);
+        self.write(bytes);
+    }
+
+    fn track_typed(&mut self, bytes: &[u8]) {
+        let mut i = 0;
+        while i < bytes.len() {
+            let byte = bytes[i];
+            match byte {
+                // Escape sequences (arrows, function keys) move the shell cursor out of sync
+                // with our append-only shadow, so stop suggesting until the prompt is fresh.
+                0x1b => {
+                    self.typed.clear();
+                    return;
+                }
+                b'\r' | b'\n' | 0x03 | 0x0c | 0x15 | 0x17 => self.typed.clear(),
+                0x7f | 0x08 => {
+                    self.typed.pop();
+                }
+                0x20..=0x7e => self.typed.push(byte as char),
+                0x80..=0xff => {
+                    if let Ok(text) = std::str::from_utf8(&bytes[i..])
+                        && let Some(ch) = text.chars().next()
+                    {
+                        self.typed.push(ch);
+                        i += ch.len_utf8();
+                        continue;
+                    }
+                    self.typed.clear();
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        if self.typed.len() > 4096 {
+            self.typed.clear();
+        }
+    }
+
+    /// The command line the user has typed at the current prompt.
+    pub fn typed_line(&self) -> &str {
+        &self.typed
+    }
+
     /// Writes bytes as if the shell had printed them, without a shell.
     pub fn feed(&mut self, bytes: &[u8]) {
         self.ingest(bytes);
+        self.sync_blocks_after_output();
     }
 
     #[cfg(test)]
@@ -453,8 +657,79 @@ impl Session {
         self.handle_events();
     }
 
+    /// Applies the configured scrollback limits, returning whether either one changed.
+    /// Pruning and reflow can expire block rows, so metadata is re-synced and any
+    /// in-flight history scan is invalidated.
+    pub(crate) fn apply_scrollback(&mut self, bytes: Option<usize>, lines: Option<usize>) -> bool {
+        let mut changed = false;
+        if self.term.scrollback_max_bytes().ok().flatten() != bytes {
+            match self.term.set_scrollback_max_bytes(bytes) {
+                Ok(_) => changed = true,
+                Err(err) => eprintln!("kern: could not set the scrollback byte limit: {err}"),
+            }
+        }
+        if self.term.scrollback_max_lines().ok().flatten() != lines {
+            match self.term.set_scrollback_max_lines(lines) {
+                Ok(_) => changed = true,
+                Err(err) => eprintln!("kern: could not set the scrollback line limit: {err}"),
+            }
+        }
+        if changed {
+            self.history_revision = self.history_revision.wrapping_add(1);
+            self.sync_blocks();
+        }
+        changed
+    }
+
+    #[cfg(test)]
+    pub(crate) fn scrollback_limits(&self) -> (Option<usize>, Option<usize>) {
+        (
+            self.term.scrollback_max_bytes().unwrap(),
+            self.term.scrollback_max_lines().unwrap(),
+        )
+    }
+
+    /// One step of idle scrollback compression. Returns how long the app may wait before
+    /// calling again, or `None` when there is nothing to schedule. Compression starts a
+    /// second after the last activity and continues in 16ms slices; `budget` allows one
+    /// slice per poll cycle across all panes.
+    pub(crate) fn poll_compression(
+        &mut self,
+        enabled: bool,
+        now: Instant,
+        budget: &mut bool,
+    ) -> Option<Duration> {
+        if !enabled || self.history_rows() == 0 {
+            self.compression_token = None;
+            self.compression_due = None;
+            return None;
+        }
+        let token = self.term.compression_activity().ok()?;
+        if self.compression_token != Some(token) {
+            self.compression_token = Some(token);
+            self.compression_due = Some(now + Duration::from_secs(1));
+        }
+        let due = self.compression_due?;
+        if due > now {
+            return Some(due - now);
+        }
+        if !*budget {
+            return Some(Duration::from_millis(16));
+        }
+        *budget = false;
+        self.compression_due = match self.term.compress(CompressionMode::Incremental) {
+            Ok(CompressionResult::Pending) => Some(now + Duration::from_millis(16)),
+            _ => None,
+        };
+        if let Ok(token) = self.term.compression_activity() {
+            self.compression_token = Some(token);
+        }
+        self.compression_due.map(|at| at - now)
+    }
+
     /// Fills the screen with a sample session, for headless scenes and snapshots.
     pub fn feed_demo(&mut self) {
+        self.history_revision = self.history_revision.wrapping_add(1);
         self.term.vt_write(
             b"\x1b[1;32mkern\x1b[0m \x1b[2mterminal\x1b[0m \xc2\xb7 rune + libghostty-vt\r\n\
               $ ls --color\r\n\
@@ -521,14 +796,22 @@ impl Session {
         if cols == 0 || rows == 0 {
             return;
         }
-        self.cell_w = cell_w.max(1);
-        self.cell_h = cell_h.max(1);
-        if cols == self.cols && rows == self.rows {
+        let (cell_w, cell_h) = (cell_w.max(1), cell_h.max(1));
+        if cols == self.cols && rows == self.rows && cell_w == self.cell_w && cell_h == self.cell_h
+        {
             return;
         }
+        let grid_changed = cols != self.cols || rows != self.rows;
+        self.cell_w = cell_w;
+        self.cell_h = cell_h;
         self.cols = cols;
         self.rows = rows;
         let _ = self.term.resize(cols, rows, cell_w, cell_h);
+        if !grid_changed {
+            return;
+        }
+        self.history_revision = self.history_revision.wrapping_add(1);
+        self.sync_blocks();
         if let Some(master) = &self.master {
             let _ = master.resize(PtySize {
                 rows,
@@ -558,10 +841,12 @@ impl Session {
         self.term.scrollback_rows().unwrap_or(0)
     }
 
-    /// Reads the scrollback and the viewport in one pass, for searching history. `top` is the
-    /// history row of the first line, so line `i` sits at history row `top + i`.
-    /// shortcut: scans the newest `SCAN_ROWS` rows, raise it when older history matters.
+    /// Reads the scrollback and the viewport in one pass. `top` is the history row of the
+    /// first line, so line `i` sits at history row `top + i`. Test-only: production search
+    /// reads bounded chunks through `text_between` instead.
+    #[cfg(test)]
     pub fn history_snapshot(&mut self) -> (Screen, usize) {
+        const SCAN_ROWS: usize = 10_000;
         let history = self.history_rows();
         if history == 0 {
             return (self.snapshot(), 0);
@@ -570,9 +855,13 @@ impl Session {
         // Scan from the bottom so the newest history is always included.
         self.scroll_to(usize::MAX);
         let above = history.min(SCAN_ROWS).min(u16::MAX as usize) as u16;
-        let _ = self.render.set_overscan(Overscan { above, below: 0 });
+        let _ = self
+            .render
+            .set_overscan(ghostty_vt::render::Overscan { above, below: 0 });
         let screen = self.snapshot();
-        let _ = self.render.set_overscan(Overscan::default());
+        let _ = self
+            .render
+            .set_overscan(ghostty_vt::render::Overscan::default());
         self.scroll_to(history.saturating_sub(back));
         (screen, history - above as usize)
     }
@@ -710,6 +999,11 @@ impl Session {
         std::mem::take(&mut self.prompt_started)
     }
 
+    /// Takes the history-cleared flag set by an explicit scrollback erase or full reset.
+    pub(crate) fn take_history_cleared(&mut self) -> bool {
+        std::mem::take(&mut self.history_cleared)
+    }
+
     /// The viewport's top row in absolute history rows.
     pub fn viewport_top(&self) -> usize {
         self.history_rows().saturating_sub(self.scrolled_back())
@@ -719,46 +1013,105 @@ impl Session {
         self.history_rows() + self.term.cursor_y().unwrap_or(0) as usize
     }
 
+    fn clear_history_metadata(&mut self) {
+        self.blocks.clear();
+        self.current_block = None;
+        self.command_started_at = None;
+        self.history_cleared = true;
+    }
+
+    fn track_cursor_row(&self) -> Option<TrackedGridRef> {
+        let y = self.term.cursor_y().ok()?;
+        self.term
+            .track_grid_ref(Point::Active(PointCoordinate { x: 0, y: y.into() }))
+            .ok()
+    }
+
     fn start_block(&mut self) {
-        if self.current_block.as_ref().is_some_and(|b| b.started) {
+        if self
+            .current_block
+            .as_ref()
+            .is_some_and(|block| block.data.started)
+        {
             self.finish_block(None);
         }
+        self.current_block = None;
         self.command_started_at = None;
         self.block_seq += 1;
-        let row = self.absolute_row();
-        self.current_block = Some(CommandBlock {
-            id: self.block_seq,
-            cwd: self.cwd.clone(),
-            prompt: row,
-            start: row,
-            started: false,
+        let Some(prompt_pin) = self.track_cursor_row() else {
+            return;
+        };
+        let Some(row) = tracked_row(&prompt_pin) else {
+            return;
+        };
+        self.current_block = Some(TrackedBlock {
+            data: CommandBlock {
+                id: self.block_seq,
+                cwd: self.cwd.clone(),
+                prompt: row,
+                start: row,
+                started: false,
+                end: None,
+                exit_code: None,
+                command: None,
+                elapsed: None,
+            },
+            prompt: prompt_pin,
+            start: None,
             end: None,
-            exit_code: None,
-            command: None,
-            elapsed: None,
         });
     }
 
-    fn finish_block(&mut self, exit: Option<i32>) {
-        if let Some(mut block) = self.current_block.take() {
-            block.end = Some(self.absolute_row());
-            block.exit_code = exit;
-            if block.started {
-                block.elapsed = self
-                    .command_started_at
-                    .take()
-                    .map(|started| started.elapsed());
-            }
-            if let (Some(duration), Some(code)) = (block.elapsed, exit)
-                && duration >= Duration::from_secs(10)
-            {
-                self.completed_long_command = Some((duration, code));
-            }
-            self.blocks.push_back(block);
-            while self.blocks.len() > MAX_BLOCKS {
-                self.blocks.pop_front();
-            }
+    fn finish_command_clock(&mut self, exit: Option<i32>) -> Option<Duration> {
+        let elapsed = self
+            .command_started_at
+            .take()
+            .map(|started| started.elapsed());
+        if let (Some(duration), Some(code)) = (elapsed, exit)
+            && duration >= Duration::from_secs(10)
+        {
+            self.completed_long_command = Some((duration, code));
         }
+        elapsed
+    }
+
+    fn finish_block(&mut self, exit: Option<i32>) {
+        let elapsed = self.finish_command_clock(exit);
+        let Some(mut block) = self.current_block.take() else {
+            return;
+        };
+        let Some(end_pin) = self.track_cursor_row() else {
+            return;
+        };
+        block.end = Some(end_pin);
+        block.data.exit_code = exit;
+        block.data.elapsed = elapsed;
+        if !sync_tracked_block(&mut block) {
+            return;
+        }
+        self.blocks.push_back(block);
+        while self.blocks.len() > MAX_BLOCKS {
+            self.blocks.pop_front();
+        }
+    }
+
+    /// Synchronizes public block rows with their tracked terminal rows and drops expired blocks.
+    pub(crate) fn sync_blocks(&mut self) {
+        self.blocks.retain_mut(sync_tracked_block);
+        if let Some(mut block) = self.current_block.take()
+            && sync_tracked_block(&mut block)
+        {
+            self.current_block = Some(block);
+        }
+    }
+
+    fn sync_blocks_after_output(&mut self) {
+        if let Some(oldest) = self.blocks.front().or(self.current_block.as_ref())
+            && tracked_row(&oldest.prompt) == Some(oldest.data.prompt)
+        {
+            return;
+        }
+        self.sync_blocks();
     }
 
     /// Takes the newest long command completion waiting for a background notification.
@@ -776,7 +1129,7 @@ impl Session {
         if self
             .current_block
             .as_ref()
-            .is_some_and(|block| block.started)
+            .is_some_and(|block| block.data.started)
         {
             self.command_started_at = Some(Instant::now() - duration);
         }
@@ -789,45 +1142,100 @@ impl Session {
 
     /// Finished blocks plus the running one by reference, oldest first.
     pub fn iter_blocks(&self) -> impl DoubleEndedIterator<Item = &CommandBlock> {
-        self.blocks.iter().chain(self.current_block.iter())
+        self.blocks
+            .iter()
+            .map(|block| &block.data)
+            .chain(self.current_block.iter().map(|block| &block.data))
     }
 
+    #[cfg(test)]
     pub fn block(&self, id: usize) -> Option<CommandBlock> {
         self.iter_blocks().find(|block| block.id == id).cloned()
     }
 
-    /// The text a block's output range covers, read from the scrollback.
-    pub fn block_text(&mut self, id: usize) -> Option<String> {
-        let block = self.block(id)?;
-        let end = block.end.unwrap_or_else(|| self.absolute_row());
-        Some(self.text_between(block.start, end))
+    /// The text a block's output range covers, resolved live from its tracked rows and
+    /// read without moving the viewport. Missing pins or reordered rows expire the block.
+    pub fn block_text(&self, id: usize) -> Option<String> {
+        if self.alt_screen() {
+            return None;
+        }
+        let block = self
+            .blocks
+            .iter()
+            .chain(self.current_block.iter())
+            .find(|block| block.data.id == id)?;
+        let prompt = tracked_row(&block.prompt)?;
+        let start = if block.data.started {
+            block.start.as_ref().and_then(tracked_row)?
+        } else {
+            prompt
+        };
+        let end = match &block.end {
+            Some(pin) => tracked_row(pin)?,
+            None => self.absolute_row(),
+        };
+        if prompt > start || start > end {
+            return None;
+        }
+        self.text_between(start, end)
     }
 
-    fn text_between(&mut self, start: usize, end: usize) -> String {
-        if start >= end {
-            return String::new();
+    /// Physical rows `start..end` as newline-terminated text, read in bounded chunks
+    /// without moving the viewport. Works on whichever screen is live.
+    pub(crate) fn text_between(&self, start: usize, end: usize) -> Option<String> {
+        if start == end {
+            return Some(String::new());
         }
-        let back = self.scrolled_back();
-        let rows = self.rows as usize;
+        if start > end {
+            return None;
+        }
+        let total = self.term.total_rows().ok()?;
+        if start >= total || end > total {
+            return None;
+        }
         let mut out = String::new();
         let mut row = start;
         while row < end {
-            self.scroll_to(row);
-            let screen = self.snapshot();
-            let skip = row.saturating_sub(self.viewport_top());
-            let mut taken = 0;
-            for line in screen.lines.iter().skip(skip).take((end - row).min(rows)) {
-                out.push_str(line.text.trim_end());
+            let chunk_end = end.min(row + TEXT_CHUNK_ROWS);
+            let first = self
+                .term
+                .grid_ref(Point::Screen(PointCoordinate {
+                    x: 0,
+                    y: u32::try_from(row).ok()?,
+                }))
+                .ok()?;
+            let last = self
+                .term
+                .grid_ref(Point::Screen(PointCoordinate {
+                    x: self.cols.saturating_sub(1),
+                    y: u32::try_from(chunk_end - 1).ok()?,
+                }))
+                .ok()?;
+            let selection = VtSelection::new(first, last, false);
+            let mut formatter = Formatter::new(
+                &self.term,
+                FormatterOptions::new()
+                    .with_selection(&selection)
+                    .with_trim(true),
+            )
+            .ok()?;
+            let mut bytes = Vec::new();
+            formatter.format_to(&mut bytes).ok()?;
+            let text = String::from_utf8(bytes).ok()?;
+            let chunk_rows = chunk_end - row;
+            let mut emitted = 0;
+            for line in text.split('\n').take(chunk_rows) {
+                out.push_str(line.trim_end());
                 out.push('\n');
-                taken += 1;
+                emitted += 1;
             }
-            if taken == 0 {
-                break;
+            while emitted < chunk_rows {
+                out.push('\n');
+                emitted += 1;
             }
-            row += taken;
+            row = chunk_end;
         }
-        self.scroll_to(self.history_rows().saturating_sub(back));
-        out
+        Some(out)
     }
 
     /// Takes the pty output captured for plugins since the last take. Only accumulates
@@ -864,6 +1272,7 @@ impl Session {
     /// Pastes text the way the running program asked: bracketed when it enabled DEC 2004,
     /// otherwise with newlines as carriage returns.
     pub fn paste(&mut self, text: &str) {
+        self.typed.clear();
         if self
             .term
             .mode(ghostty_vt::terminal::Mode::BRACKETED_PASTE)
@@ -980,6 +1389,11 @@ impl Session {
 
     /// Reads the terminal's current viewport into owned rows.
     pub fn snapshot(&mut self) -> Screen {
+        if self.render_hold
+            && let Some(held) = &self.last_screen
+        {
+            return held.clone();
+        }
         let mut out = Screen::default();
         let snap = match self.render.update(&self.term) {
             Ok(snap) => snap,
@@ -1017,7 +1431,10 @@ impl Session {
         }
 
         let Self {
-            row_iter, cells, ..
+            row_iter,
+            cells,
+            image_iter,
+            ..
         } = self;
         let mut row_iter = match row_iter.update(&snap) {
             Ok(it) => it,
@@ -1043,10 +1460,13 @@ impl Session {
                 }
                 let mut text = String::new();
                 let _ = cell.graphemes_utf8(&mut text);
-                if text.is_empty() {
+                // Kitty unicode placeholders (U+10EEEE) mark cells covered by an image; the
+                // image element draws the pixels, so never render the placeholder as a glyph.
+                if text.is_empty() || text.starts_with('\u{10EEEE}') {
+                    text.clear();
                     text.push(' ');
                 }
-                let style = Self::style_of(cell);
+                let style = Self::style_of(cell, &colors.palette);
                 line.text.push_str(&text);
                 let end = line.text.len() as u32;
                 line.offsets.push(end);
@@ -1060,25 +1480,175 @@ impl Session {
             }
             out.lines.push(line);
         }
+        let mut placements = Vec::new();
+        if let Ok(mut iter) = image_iter.update(&snap) {
+            while let Some(placement) = iter.next() {
+                if let Ok(placement) = placement {
+                    placements.push(placement);
+                }
+            }
+        }
         let _ = snap.clean();
+        self.collect_images(&mut out, placements);
+        self.last_screen = Some(out.clone());
         out
     }
 
-    fn style_of(cell: &ghostty_vt::render::CellIteration<'_>) -> RowStyle {
+    fn style_of(
+        cell: &ghostty_vt::render::CellIteration<'_>,
+        palette: &[ghostty_vt::style::RgbColor; 256],
+    ) -> RowStyle {
+        use ghostty_vt::style::{StyleColor, Underline};
         let style = cell.style().unwrap_or_default();
         let fg = cell.fg_color().ok().flatten().map(|c| [c.r, c.g, c.b]);
         let bg = cell.bg_color().ok().flatten().map(|c| [c.r, c.g, c.b]);
+        let underline = match style.underline {
+            Underline::Single => UnderlineStyle::Single,
+            Underline::Double => UnderlineStyle::Double,
+            Underline::Curly => UnderlineStyle::Curly,
+            Underline::Dotted => UnderlineStyle::Dotted,
+            Underline::Dashed => UnderlineStyle::Dashed,
+            _ => UnderlineStyle::None,
+        };
+        let underline_color = match style.underline_color {
+            StyleColor::Rgb(c) => Some([c.r, c.g, c.b]),
+            StyleColor::Palette(index) => {
+                let c = palette[index.0 as usize];
+                Some([c.r, c.g, c.b])
+            }
+            StyleColor::None => None,
+        };
         RowStyle {
             fg,
             bg,
             bold: style.bold,
             italic: style.italic,
             faint: style.faint,
-            underline: !matches!(style.underline, ghostty_vt::style::Underline::None),
+            underline,
+            underline_color,
             strike: style.strikethrough,
             inverse: style.inverse,
             invisible: style.invisible,
         }
+    }
+
+    /// Turns this frame's Kitty placements into cell-space images with decoded pixels.
+    fn collect_images(&mut self, out: &mut Screen, mut placements: Vec<ImagePlacement>) {
+        placements.sort_by_key(|p| (p.layer, p.z));
+        let cw = self.cell_w as f32;
+        let ch = self.cell_h as f32;
+        let mut live = std::collections::HashSet::new();
+        for placement in placements {
+            let key = (
+                placement.image_id,
+                placement.image_generation,
+                placement.source_x,
+                placement.source_y,
+                placement.source_width,
+                placement.source_height,
+            );
+            live.insert(key);
+            let pixels = match self.image_cache.get(&key) {
+                Some(pixels) => pixels.clone(),
+                None => {
+                    let Some(pixels) = self.decode_image(&placement) else {
+                        continue;
+                    };
+                    self.image_cache.insert(key, pixels.clone());
+                    pixels
+                }
+            };
+            out.images.push(ScreenImage {
+                above_text: matches!(placement.layer, ImageLayer::AboveText),
+                x: placement.viewport_col as f32 + placement.cell_offset_x as f32 / cw,
+                y: placement.viewport_row as f32 + placement.cell_offset_y as f32 / ch,
+                w: placement.pixel_width as f32 / cw,
+                h: placement.pixel_height as f32 / ch,
+                pixels,
+            });
+        }
+        self.image_cache.retain(|key, _| live.contains(key));
+    }
+
+    /// Decodes one placement's source rect into RGBA8 pixels, or `None` when the image has
+    /// not arrived or its format is not one we can read.
+    fn decode_image(&self, placement: &ImagePlacement) -> Option<rune::Pixels> {
+        use ghostty_vt::kitty::graphics::ImageFormat;
+        let graphics = self.term.kitty_graphics().ok()?;
+        let image = graphics.image(placement.image_id)?;
+        let (width, height) = (image.width().ok()?, image.height().ok()?);
+        let format = image.format().ok()?;
+        let data = image.data().ok()?;
+        let channels = match format {
+            ImageFormat::Rgb => 3,
+            ImageFormat::Rgba => 4,
+            ImageFormat::GrayAlpha => 2,
+            ImageFormat::Gray => 1,
+            _ => return None,
+        };
+        if width == 0 || height == 0 || data.len() < (width * height * channels) as usize {
+            return None;
+        }
+        let (sx, sy) = (
+            placement.source_x.min(width),
+            placement.source_y.min(height),
+        );
+        let sw = placement.source_width.min(width - sx);
+        let sh = placement.source_height.min(height - sy);
+        if sw == 0 || sh == 0 {
+            return None;
+        }
+        let mut rgba = Vec::with_capacity((sw * sh * 4) as usize);
+        for y in sy..sy + sh {
+            for x in sx..sx + sw {
+                let offset = ((y * width + x) * channels) as usize;
+                match format {
+                    ImageFormat::Rgb => rgba.extend_from_slice(&[
+                        data[offset],
+                        data[offset + 1],
+                        data[offset + 2],
+                        255,
+                    ]),
+                    ImageFormat::Rgba => rgba.extend_from_slice(&data[offset..offset + 4]),
+                    ImageFormat::GrayAlpha => {
+                        let (gray, alpha) = (data[offset], data[offset + 1]);
+                        rgba.extend_from_slice(&[gray, gray, gray, alpha]);
+                    }
+                    ImageFormat::Gray => {
+                        let gray = data[offset];
+                        rgba.extend_from_slice(&[gray, gray, gray, 255]);
+                    }
+                    _ => return None,
+                }
+            }
+        }
+        Some(rune::Pixels::from_rgba(sw, sh, rgba))
+    }
+
+    /// OSC 9;4 progress from the active program, `None` when removed.
+    pub fn osc_progress(&self) -> Option<(ProgressState, Option<u8>)> {
+        self.osc_progress
+    }
+
+    /// When a synchronized-output hold must be released, if one is active.
+    pub fn render_hold_deadline(&self) -> Option<Instant> {
+        self.render_hold.then_some(self.hold_deadline).flatten()
+    }
+
+    /// Releases a synchronized-output hold that outlived its timeout.
+    pub fn expire_render_hold(&mut self) {
+        if self.render_hold && self.hold_deadline.is_some_and(|d| Instant::now() >= d) {
+            self.render_hold = false;
+            self.hold_deadline = None;
+            let _ = self.term.set_mode(Mode::SYNC_OUTPUT, false);
+        }
+    }
+
+    /// Advances Kitty graphics animations and returns how long until the next frame is due.
+    pub fn tick_kitty_animations(&mut self) -> Option<Duration> {
+        let now = self.kitty_start.elapsed().as_millis() as u64;
+        let next = self.term.tick_kitty_animations(now).ok().flatten()?;
+        Some(Duration::from_millis(next.saturating_sub(now)))
     }
 }
 
@@ -1227,7 +1797,7 @@ mod tests {
         let back = s.scrolled_back();
 
         let (screen, top) = s.history_snapshot();
-        assert_eq!(top, history.saturating_sub(SCAN_ROWS));
+        assert_eq!(top, history.saturating_sub(10_000));
         assert!(screen.lines.len() >= history);
         assert!(screen.lines[0].text.starts_with("linha"));
         assert!(
@@ -1552,10 +2122,721 @@ mod tests {
         );
     }
 
+    fn feed_lines(session: &mut Session, prefix: &str, count: usize) {
+        for n in 0..count {
+            session.feed(format!("{prefix}{n}\r\n").as_bytes());
+        }
+    }
+
+    fn feed_numbered_block(session: &mut Session, command: &str, lines: usize) -> usize {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(
+            format!("\x1b]133;A\x07$ {command}\r\n\x1b]133;C;cmdline_url={command}\x07").as_bytes(),
+        );
+        for n in 0..lines {
+            bytes.extend_from_slice(format!("{command}-{n}\r\n").as_bytes());
+        }
+        bytes.extend_from_slice(b"\x1b]133;D;0\x07");
+        session.feed(&bytes);
+        session
+            .iter_blocks()
+            .rev()
+            .find(|block| block.end.is_some())
+            .expect("finished command block")
+            .id
+    }
+
+    fn numbered_output(command: &str, lines: usize) -> String {
+        (0..lines).map(|n| format!("{command}-{n}\n")).collect()
+    }
+
+    fn screen_text(session: &mut Session) -> String {
+        session
+            .snapshot()
+            .lines
+            .iter()
+            .map(|line| line.text.trim_end())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn history_text(session: &mut Session) -> String {
+        session
+            .history_snapshot()
+            .0
+            .lines
+            .iter()
+            .map(|line| line.text.trim_end())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn blocks_expire_and_surviving_rows_rebase_when_pages_prune() {
+        let mut session = Session::new(80, 50).unwrap();
+        session.apply_scrollback(None, Some(80));
+        let expired = feed_numbered_block(&mut session, "expired", 8);
+        assert_eq!(
+            session.block_text(expired).as_deref(),
+            Some(numbered_output("expired", 8).as_str())
+        );
+
+        let mut candidates = Vec::new();
+        let mut previous = session.history_rows();
+        let mut pruned = false;
+        for round in 0..90usize {
+            let command = format!("survivor{round}");
+            let id = feed_numbered_block(&mut session, &command, 2);
+            let prompt = session.block(id).map(|block| block.prompt);
+            candidates.push((id, prompt, command));
+            for n in 0..6 {
+                session.feed(format!("boundary-{round}-{n}\r\n").as_bytes());
+                let rows = session.history_rows();
+                if rows < previous {
+                    pruned = true;
+                    break;
+                }
+                previous = rows;
+            }
+            if pruned {
+                break;
+            }
+        }
+        assert!(pruned, "the block filler should cross a page prune");
+
+        assert!(
+            session.block(expired).is_none(),
+            "the old block should expire with its pruned prompt row"
+        );
+        assert!(session.block_text(expired).is_none());
+
+        let survivors = candidates
+            .iter()
+            .filter(|(id, prompt, _)| {
+                let (Some(before), Some(after)) = (prompt, session.block(*id)) else {
+                    return false;
+                };
+                after.prompt < *before
+            })
+            .collect::<Vec<_>>();
+        assert!(
+            !survivors.is_empty(),
+            "some pre-prune blocks should survive and rebase: {:?}",
+            candidates
+                .iter()
+                .map(|(id, prompt, _)| (*id, prompt, session.block(*id).map(|b| b.prompt)))
+                .collect::<Vec<_>>()
+        );
+        for (id, _, command) in survivors {
+            assert_eq!(
+                session.block_text(*id).as_deref(),
+                Some(numbered_output(command, 2).as_str()),
+                "a rebased block must read exactly its own surviving rows"
+            );
+        }
+    }
+
+    #[test]
+    fn oversized_running_block_expires_instead_of_returning_a_tail() {
+        let mut session = Session::new(80, 5).unwrap();
+        session.apply_scrollback(None, Some(80));
+        session.feed(b"\x1b]133;A\x07$ huge\r\n\x1b]133;C;cmdline_url=huge\x07");
+        let id = session.iter_blocks().next_back().expect("running block").id;
+        session.backdate_command_start_for_scene(Duration::from_secs(10));
+
+        let mut bytes = Vec::new();
+        for n in 0..700 {
+            bytes.extend_from_slice(format!("huge-{n}\r\n").as_bytes());
+        }
+        session.feed(&bytes);
+
+        assert!(session.block(id).is_none());
+        assert!(session.block_text(id).is_none());
+        session.feed(b"\x1b]133;D;1\x07");
+        let (duration, code) = session
+            .take_long_command()
+            .expect("expired running command still reports completion");
+        assert!(duration.as_secs() >= 10);
+        assert_eq!(code, 1);
+    }
+
+    #[test]
+    fn block_output_survives_resize_reflow() {
+        let mut session = Session::new(80, 5).unwrap();
+        for n in 0..24 {
+            session.feed(format!("{:0<52}-wide-{n}\r\n", "").as_bytes());
+        }
+        let id = feed_numbered_block(&mut session, "resize", 7);
+        let before = session.block(id).expect("block before resize");
+        let before_prompt = before.prompt;
+        session.resize(40, 5, 8, 17);
+
+        let after = session
+            .block(id)
+            .expect("block should survive resize reflow");
+        assert_ne!(
+            after.prompt, before_prompt,
+            "narrower reflow should move the command block rows"
+        );
+        assert_eq!(
+            session.block_text(id).as_deref(),
+            Some(numbered_output("resize", 7).as_str())
+        );
+    }
+
+    #[test]
+    fn alternate_screen_preserves_primary_blocks_without_reading_them() {
+        let mut session = Session::new(80, 5).unwrap();
+        let id = feed_numbered_block(&mut session, "primary", 6);
+        let expected = numbered_output("primary", 6);
+        assert_eq!(session.block_text(id).as_deref(), Some(expected.as_str()));
+
+        session.feed(b"\x1b[?1049h");
+        let primary_before: Vec<CommandBlock> = session.blocks();
+        session.feed(
+            b"\x1b]133;A\x07alt-prompt\r\n\x1b]133;C;cmdline_url=alt\x07alt-output\r\n\x1b]133;D;0\x07",
+        );
+        assert_eq!(
+            session.blocks(),
+            primary_before,
+            "OSC 133 marks on the alternate screen must not touch primary blocks"
+        );
+        assert!(
+            session.block(id).is_some(),
+            "primary metadata survives alternate screen"
+        );
+        assert!(
+            session.block_text(id).is_none(),
+            "primary rows must not be read through the alternate screen formatter"
+        );
+        session.feed(b"alt-screen-text\r\n");
+        session.feed(b"\x1b[?1049l");
+        assert_eq!(session.block_text(id).as_deref(), Some(expected.as_str()));
+    }
+
+    #[test]
+    fn block_output_reads_600_rows_in_chunks_without_moving_viewport() {
+        let mut session = Session::new(80, 10).unwrap();
+        let blanks = [1, 255, 256, 511, 599];
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"\x1b]133;A\x07$ chunks\r\n\x1b]133;C;cmdline_url=chunks\x07");
+        let mut expected = String::new();
+        for n in 0..620 {
+            if blanks.contains(&n) {
+                bytes.extend_from_slice(b"\r\n");
+            } else {
+                bytes.extend_from_slice(format!("row-{n:03}-é🙂\r\n").as_bytes());
+                expected.push_str(&format!("row-{n:03}-é🙂"));
+            }
+            expected.push('\n');
+        }
+        bytes.extend_from_slice(b"\x1b]133;D;0\x07");
+        session.feed(&bytes);
+        let id = session
+            .iter_blocks()
+            .rev()
+            .find(|block| block.end.is_some())
+            .expect("chunked block")
+            .id;
+
+        session.scroll_to(7);
+        let before_back = session.scrolled_back();
+        let before_top = session.viewport_top();
+        let text = session.block_text(id).expect("chunked output");
+        assert_eq!(text, expected);
+        assert_eq!(text.matches('\n').count(), 620);
+        assert_eq!(session.scrolled_back(), before_back);
+        assert_eq!(session.viewport_top(), before_top);
+    }
+
+    #[test]
+    fn scrollback_retains_five_thousand_lines_at_wide_width() {
+        let mut session = Session::new(240, 50).unwrap();
+        for n in 1..=5000 {
+            session.feed(format!("{n}\r\n").as_bytes());
+        }
+
+        session.scroll_to(0);
+        assert_eq!(session.snapshot().lines[0].text.trim_end(), "1");
+
+        let (screen, _) = session.history_snapshot();
+        assert!(
+            screen.lines.iter().any(|line| line.text.trim_end() == "1"),
+            "oldest line missing from history scan"
+        );
+        assert!(
+            screen
+                .lines
+                .iter()
+                .any(|line| line.text.trim_end() == "5000"),
+            "newest line missing from history scan"
+        );
+        assert!(
+            screen.lines.len() > session.rows as usize,
+            "the scan should include scrollback and the live viewport"
+        );
+    }
+
+    #[test]
+    fn macos_clear_sequence_split_across_reads_purges_history_and_stale_blocks() {
+        let mut session = Session::new(80, 10).unwrap();
+        session.feed(
+            b"\x1b]133;A\x07$ echo old\r\n\x1b]133;C;cmdline_url=echo%20old\x07old\r\n\x1b]133;D;0\x07",
+        );
+        feed_lines(&mut session, "old-", 30);
+        let old_max_id = session.blocks().iter().map(|block| block.id).max().unwrap();
+        let old_block_id = session.blocks()[0].id;
+        assert!(session.history_rows() > 0);
+
+        session.feed(b"\x1b]133;A\x07$ clear\r\n\x1b]133;C;cmdline_url=clear\x07");
+        session.feed(b"\x1b[3");
+        session.feed(
+            b"J\x1b[H\x1b[2J\x1b]133;D;0\x07\x1b]133;A\x07$ echo new\r\n\x1b]133;C;cmdline_url=echo%20new\x07new\r\n",
+        );
+
+        assert!(session.take_history_cleared());
+        assert!(!session.take_history_cleared());
+        assert_eq!(session.history_rows(), 0);
+        assert!(!history_text(&mut session).contains("old-0"));
+        assert!(!screen_text(&mut session).contains("old-0"));
+        assert!(screen_text(&mut session).contains("new"));
+        assert!(session.block_text(old_block_id).is_none());
+        let blocks = session.blocks();
+        assert!(!blocks.is_empty());
+        assert!(
+            blocks.iter().all(|block| block.id > old_max_id),
+            "block ids must remain monotonic after the purge: {blocks:?}"
+        );
+        assert!(
+            blocks
+                .iter()
+                .any(|block| block.command.as_deref() == Some("echo new")),
+            "the post-clear command should still be marked: {blocks:?}"
+        );
+        assert!(
+            blocks
+                .iter()
+                .all(|block| block.command.as_deref() != Some("echo old")),
+            "stale pre-clear metadata survived: {blocks:?}"
+        );
+    }
+
+    #[test]
+    fn macos_clear_sequence_erases_history_without_command_metadata() {
+        let mut session = Session::new(80, 10).unwrap();
+        feed_lines(&mut session, "unmarked-clear-", 30);
+        session.feed(b"\x1b]133;A\x07$ cls\r\n\x1b]133;C\x07");
+        assert!(session.history_rows() > 0);
+
+        for byte in b"\x1b[3J\x1b[H\x1b[2J" {
+            session.feed(&[*byte]);
+        }
+
+        assert_eq!(session.history_rows(), 0);
+        assert!(session.take_history_cleared());
+    }
+
+    #[test]
+    fn intervening_output_breaks_the_contiguous_clear_sequence() {
+        let mut session = Session::new(80, 10).unwrap();
+        feed_lines(&mut session, "before-ed3-", 30);
+        session.feed(b"\x1b[3J");
+        assert!(session.take_history_cleared());
+
+        feed_lines(&mut session, "new-output-", 30);
+        session.feed(b"\x1b[H\x1b[2J");
+
+        assert!(history_text(&mut session).contains("new-output-0"));
+        assert!(
+            !session.take_history_cleared(),
+            "generic HOME+ED2 after intervening output must not erase history"
+        );
+    }
+
+    #[test]
+    fn exact_marked_clear_ed2_erases_scrollback_across_split_reads() {
+        for encoded in ["clear", "command%20clear", "%2Fusr%2Fbin%2Fclear"] {
+            let mut session = Session::new(80, 10).unwrap();
+            feed_lines(&mut session, "line-", 30);
+            assert!(session.history_rows() > 0);
+            let mark = format!("\x1b]133;A\x07$ clear\r\n\x1b]133;C;cmdline_url={encoded}\x07");
+            session.feed(mark.as_bytes());
+            session.feed(b"\x1b[");
+            session.feed(b"2");
+            assert!(session.history_rows() > 0);
+            session.feed(b"J");
+
+            assert_eq!(
+                session.history_rows(),
+                0,
+                "marked {encoded} ED2 should receive ED3"
+            );
+            assert!(
+                session.take_history_cleared(),
+                "no purge flag for {encoded}"
+            );
+        }
+    }
+
+    #[test]
+    fn unmarked_ed2_clear_x_and_alt_screen_erases_do_not_purge_primary_history() {
+        let mut session = Session::new(80, 10).unwrap();
+        feed_lines(&mut session, "plain-", 30);
+        session.feed(b"\x1b[2J");
+        assert!(history_text(&mut session).contains("plain-0"));
+        assert!(!session.take_history_cleared());
+
+        let mut session = Session::new(80, 10).unwrap();
+        feed_lines(&mut session, "keep-x-", 30);
+        session.feed(b"\x1b]133;A\x07$ clear -x\r\n\x1b]133;C;cmdline_url=clear%20-x\x07");
+        session.feed(b"\x1b[2J");
+        assert!(history_text(&mut session).contains("keep-x-0"));
+        assert!(!session.take_history_cleared());
+
+        let mut session = Session::new(80, 10).unwrap();
+        feed_lines(&mut session, "alt-", 30);
+        session.feed(b"\x1b[?1049h\x1b[3J\x1b[2J");
+        assert!(!session.take_history_cleared());
+        session.feed(b"\x1b[?1049l");
+        assert!(history_text(&mut session).contains("alt-0"));
+    }
+
+    #[test]
+    fn ed2_echoed_before_output_start_does_not_count_as_clear() {
+        let mut session = Session::new(80, 10).unwrap();
+        feed_lines(&mut session, "echoed-", 30);
+        session.feed(b"\x1b]133;A\x07$ clear \x1b[2J\r\n\x1b]133;C;cmdline_url=clear\x07");
+        assert!(history_text(&mut session).contains("echoed-0"));
+        assert!(!session.take_history_cleared());
+    }
+
+    #[test]
+    fn explicit_ed3_purges_even_without_a_command_mark() {
+        let mut session = Session::new(80, 10).unwrap();
+        feed_lines(&mut session, "erase-me-", 30);
+        assert!(session.history_rows() > 0);
+        session.feed(b"\x1b[3J");
+        assert_eq!(session.history_rows(), 0);
+        assert!(session.take_history_cleared());
+    }
+
+    #[test]
+    fn full_reset_purges_block_metadata_without_reusing_ids() {
+        let mut session = Session::new(80, 10).unwrap();
+        session.feed(
+            b"\x1b]133;A\x07$ echo hi\r\n\x1b]133;C;cmdline_url=echo%20hi\x07hi\r\n\x1b]133;D;0\x07",
+        );
+        let old_max_id = session.blocks().iter().map(|block| block.id).max().unwrap();
+        session.feed(b"\x1bc");
+        assert!(session.take_history_cleared());
+        assert!(session.blocks().is_empty());
+        session.feed(b"\x1b]133;A\x07$ next\r\n");
+        let next_id = session.blocks().iter().map(|block| block.id).max().unwrap();
+        assert!(next_id > old_max_id);
+    }
+
+    #[test]
+    fn actual_user_bin_clear_erases_history() {
+        let Ok(output) = std::process::Command::new("/usr/bin/clear")
+            .env("TERM", "xterm-256color")
+            .output()
+        else {
+            return;
+        };
+        if !output.status.success() || output.stdout.is_empty() {
+            return;
+        }
+
+        let mut session = Session::new(80, 10).unwrap();
+        feed_lines(&mut session, "system-clear-", 30);
+        assert!(session.history_rows() > 0);
+        session.feed(b"\x1b]133;A\x07$ clear\r\n\x1b]133;C;cmdline_url=clear\x07");
+        session.feed(&output.stdout);
+        assert_eq!(
+            session.history_rows(),
+            0,
+            "actual /usr/bin/clear output {:?} did not erase history",
+            output.stdout
+        );
+        let (screen, _) = session.history_snapshot();
+        let text = screen
+            .lines
+            .iter()
+            .map(|line| line.text.trim_end())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(!text.contains("system-clear-0"));
+        assert!(session.take_history_cleared());
+    }
+
     #[test]
     fn unstarted_command_has_no_elapsed() {
         let mut session = Session::new(80, 24).unwrap();
         session.feed(b"\x1b]133;A\x07$ prompt");
         assert!(session.iter_blocks().next_back().unwrap().elapsed.is_none());
+    }
+
+    #[test]
+    fn underline_styles_and_colors_come_from_sgr() {
+        let mut session = Session::new(40, 4).unwrap();
+        session.feed(b"\x1b[4:3;58:2::255:0:0mcurly\x1b[0m \x1b[4:2mdouble\x1b[0m");
+        let screen = session.snapshot();
+        let line = &screen.lines[0];
+        let curly = crate::ui::terminal::style_at(line, 0);
+        assert_eq!(curly.underline, UnderlineStyle::Curly);
+        assert_eq!(curly.underline_color, Some([255, 0, 0]));
+        let double = crate::ui::terminal::style_at(line, 6);
+        assert_eq!(double.underline, UnderlineStyle::Double);
+        assert_eq!(double.underline_color, None);
+    }
+
+    #[test]
+    fn synchronized_output_holds_the_last_frame_until_released_or_timed_out() {
+        let mut session = Session::new(40, 4).unwrap();
+        session.feed(b"before");
+        let before = session.snapshot();
+        assert!(before.lines[0].text.starts_with("before"));
+
+        session.feed(b"\x1b[?2026h");
+        session.feed(b"\r\nafter");
+        session.flush_events_for_test();
+        let held = session.snapshot();
+        assert!(
+            held.lines[0].text.starts_with("before"),
+            "the frame stayed held: {:?}",
+            held.lines[0].text
+        );
+        assert!(session.render_hold_deadline().is_some());
+
+        session.feed(b"\x1b[?2026l");
+        session.flush_events_for_test();
+        assert!(session.render_hold_deadline().is_none());
+        let released = session.snapshot();
+        assert!(released.lines[1].text.starts_with("after"));
+
+        // A hold that never ends is released by the timeout.
+        session.feed(b"\x1b[?2026h");
+        session.flush_events_for_test();
+        assert!(session.render_hold_deadline().is_some());
+        session.hold_deadline = Some(Instant::now() - Duration::from_millis(1));
+        session.expire_render_hold();
+        assert!(session.render_hold_deadline().is_none());
+    }
+
+    #[test]
+    fn osc_9_4_progress_reaches_the_session() {
+        let mut session = Session::new(40, 4).unwrap();
+        session.feed(b"\x1b]9;4;1;42\x07");
+        session.flush_events_for_test();
+        assert_eq!(session.osc_progress(), Some((ProgressState::Set, Some(42))));
+        session.feed(b"\x1b]9;4;3\x07");
+        session.flush_events_for_test();
+        assert_eq!(
+            session.osc_progress(),
+            Some((ProgressState::Indeterminate, None))
+        );
+        session.feed(b"\x1b]9;4;0\x07");
+        session.flush_events_for_test();
+        assert_eq!(session.osc_progress(), None);
+    }
+
+    #[test]
+    fn kitty_graphics_placements_become_screen_images() {
+        use base64::Engine;
+        let mut session = Session::new(40, 4).unwrap();
+        let pixels = [255u8, 0, 0, 0, 255, 0];
+        let payload = base64::engine::general_purpose::STANDARD.encode(pixels);
+        let escape = format!("\x1b_Ga=T,f=24,s=2,v=1,i=7;{payload}\x1b\\");
+        session.feed(escape.as_bytes());
+        let screen = session.snapshot();
+        assert_eq!(screen.images.len(), 1, "one placement expected");
+        let image = &screen.images[0];
+        assert!(image.above_text);
+        assert!((image.w - 0.25).abs() < 1e-4, "w {}", image.w);
+        assert!((image.h - 1.0 / 17.0).abs() < 1e-4, "h {}", image.h);
+        // Re-snapshotting reuses the cached pixels and keeps the placement.
+        let again = session.snapshot();
+        assert_eq!(again.images.len(), 1);
+    }
+    #[test]
+    fn kitty_unicode_placeholder_cells_render_blank() {
+        use base64::Engine;
+        let mut session = Session::new(10, 2).unwrap();
+        let payload = base64::engine::general_purpose::STANDARD.encode([255u8, 0, 0]);
+        let escape = format!("\x1b_Ga=T,U=1,f=24,s=1,v=1,i=5,c=2,r=1;{payload}\x1b\\");
+        session.feed(escape.as_bytes());
+        session.feed("\x1b[38;5;5m\u{10EEEE}\u{0305}\u{0305}\u{10EEEE}\x1b[39m".as_bytes());
+        let screen = session.snapshot();
+        assert!(
+            screen
+                .lines
+                .iter()
+                .all(|line| !line.text.contains('\u{10EEEE}')),
+            "placeholder cells must not render as glyphs"
+        );
+        assert!(screen.lines[0].text.starts_with("  "));
+    }
+    #[test]
+    fn byte_limit_prunes_history_and_expires_old_blocks() {
+        let mut session = Session::new(210, 50).unwrap();
+        assert!(session.apply_scrollback(None, None), "unlimited applies");
+        let first = feed_numbered_block(&mut session, "keeper", 4);
+        assert_eq!(
+            session.block_text(first).as_deref(),
+            Some(numbered_output("keeper", 4).as_str())
+        );
+
+        let mut bytes = Vec::new();
+        for n in 0..5000 {
+            bytes.extend_from_slice(format!("filler-{n}\r\n").as_bytes());
+        }
+        session.feed(&bytes);
+        let before = session.history_rows();
+        assert!(before > 4900, "unlimited retains the filler: {before}");
+
+        assert!(
+            session.apply_scrollback(Some(1024 * 1024), None),
+            "lowering the byte limit reports a change"
+        );
+        assert_eq!(
+            session.scrollback_limits(),
+            (Some(1024 * 1024), None),
+            "the byte limit is applied with no line limit"
+        );
+        assert!(
+            !session.apply_scrollback(Some(1024 * 1024), None),
+            "reapplying unchanged limits reports no change"
+        );
+        let after = session.history_rows();
+        assert!(after < before, "history shrinks: {before} -> {after}");
+        assert!(session.block(first).is_none(), "the old block expires");
+        assert!(session.block_text(first).is_none());
+
+        let total = session.term.total_rows().unwrap();
+        let text = session.text_between(0, total).expect("rows readable");
+        assert!(
+            text.contains("filler-4999\n"),
+            "the newest output survives the prune"
+        );
+    }
+
+    #[test]
+    fn compression_schedules_after_idle_preserves_text_and_stops() {
+        let mut session = Session::new(80, 24).unwrap();
+        let start = Instant::now();
+        let mut budget = true;
+        assert_eq!(
+            session.poll_compression(true, start, &mut budget),
+            None,
+            "without history there is nothing to compress"
+        );
+        assert!(budget);
+
+        let mut bytes = Vec::new();
+        for n in 0..2000 {
+            bytes.extend_from_slice(format!("compress-me-{n}\r\n").as_bytes());
+        }
+        session.feed(&bytes);
+        assert!(session.history_rows() > 0);
+
+        assert_eq!(
+            session.poll_compression(false, start, &mut budget),
+            None,
+            "disabled compression never schedules"
+        );
+
+        let wait = session
+            .poll_compression(true, start, &mut budget)
+            .expect("activity schedules the idle delay");
+        assert_eq!(wait, Duration::from_secs(1));
+        assert!(budget, "no slice runs before the idle delay");
+
+        let mid = session
+            .poll_compression(true, start + Duration::from_millis(400), &mut budget)
+            .unwrap();
+        assert_eq!(mid, Duration::from_millis(600));
+        assert!(budget);
+
+        let at_due = start + Duration::from_secs(1);
+        let mut step_budget = true;
+        let first = session.poll_compression(true, at_due, &mut step_budget);
+        assert!(
+            !step_budget,
+            "a due compression slice consumes the shared budget"
+        );
+        if first == Some(Duration::from_millis(16)) {
+            let mut other_pane_budget = false;
+            assert_eq!(
+                session.poll_compression(true, at_due, &mut other_pane_budget),
+                Some(Duration::from_millis(16)),
+                "without budget the slice defers one frame"
+            );
+        }
+
+        let mut now = at_due;
+        let mut steps = 0;
+        loop {
+            let mut step_budget = true;
+            match session.poll_compression(true, now, &mut step_budget) {
+                None => break,
+                Some(wait) => now += wait.max(Duration::from_millis(1)),
+            }
+            steps += 1;
+            assert!(steps < 100_000, "incremental compression eventually stops");
+        }
+
+        let total = session.term.total_rows().unwrap();
+        let text = session.text_between(0, total).expect("rows readable");
+        assert!(
+            text.contains("compress-me-0\n"),
+            "oldest rows survive compression"
+        );
+        assert!(
+            text.contains("compress-me-1999\n"),
+            "newest rows survive compression"
+        );
+
+        session.feed(b"fresh output after compression\r\n");
+        assert!(
+            session.poll_compression(true, now, &mut budget).is_some(),
+            "new activity re-arms the idle compression delay"
+        );
+    }
+
+    #[test]
+    fn compression_does_not_start_early_and_clears_when_disabled() {
+        let mut session = Session::new(80, 24).unwrap();
+        session.feed("row\r\n".repeat(40).as_bytes());
+        let start = Instant::now();
+        let mut budget = true;
+        assert_eq!(
+            session.poll_compression(true, start, &mut budget),
+            Some(Duration::from_secs(1))
+        );
+        // Activity during the idle second re-arms the delay from that activity.
+        session.feed(b"late activity\r\n");
+        assert_eq!(
+            session.poll_compression(true, start + Duration::from_millis(500), &mut budget),
+            Some(Duration::from_secs(1)),
+            "new activity restarts the one-second idle delay"
+        );
+        assert!(budget, "no compression slice runs at the original deadline");
+        assert_eq!(
+            session.poll_compression(true, start + Duration::from_secs(1), &mut budget),
+            Some(Duration::from_millis(500)),
+            "the original deadline no longer compresses"
+        );
+        assert!(budget);
+        // Disabling clears the pending schedule entirely.
+        assert_eq!(
+            session.poll_compression(false, start + Duration::from_secs(2), &mut budget),
+            None
+        );
+        assert!(budget);
+        // Re-enabling starts the idle delay over rather than compressing immediately.
+        assert_eq!(
+            session.poll_compression(true, start + Duration::from_secs(2), &mut budget),
+            Some(Duration::from_secs(1))
+        );
     }
 }

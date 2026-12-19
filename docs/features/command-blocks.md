@@ -60,5 +60,20 @@ The same data is available on the control socket:
   a new session, so the ids restart.
 - Blocks live only in memory. They are not saved in `workspace.json` and do not
   survive a restart.
-- Reading output is bounded by the scrollback budget (8 MiB of line storage), so
-  a very old block can no longer be read even if its metadata is still listed.
+- Every block boundary is pinned to its terminal row. When scrollback pruning or a
+  reflow moves or drops those rows, the block's rows are re-based — or the block expires
+  and disappears from `blocks` entirely. Kern never reads rows a block no longer owns, so
+  an expired id errors instead of returning unrelated text.
+- Scrollback is limited per pane, by memory and optionally by rows
+  (`scrollback_limit_bytes`, default 64 MiB, and `scrollback_limit_lines`, default
+  unlimited); whichever limit is reached first prunes the oldest output. Because pruning
+  drops whole storage pages at once, the rows kept are approximate and depend on the
+  terminal's physical width and how much cell data each row uses. Setting either limit
+  to `unlimited` removes that ceiling — memory use is then bounded only by the other
+  limit, or by nothing at all.
+- When the terminal is idle, `scrollback_compression` (default on) compresses scrollback
+  pages in small idle steps to reduce memory use. Compression never changes the text.
+- History search reads the whole scrollback newest-first in bounded chunks, so Enter
+  stays responsive even with a very long history; results appear as the scan walks
+  backward and pressing Enter again walks the matches already found. New output, a
+  resize or switching panes cancels a scan in flight.

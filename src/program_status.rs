@@ -69,6 +69,10 @@ pub enum OscAction {
     OutputStart(Option<String>),
     /// OSC 133;D: the command finished, with its exit code when the shell reported one.
     CommandDone(Option<i32>),
+    /// CSI 2 J or CSI 3 J finished here: erase the display, and for mode 3 the scrollback.
+    EraseDisplay(u8),
+    /// The contiguous macOS clear sequence ED3, home, ED2 finished here.
+    ClearScreenAndHistory,
     FullReset,
     /// A private-range OSC plugins can subscribe to (OSC 7502 and other `7xxx` payloads).
     CustomOsc {
@@ -81,6 +85,8 @@ pub enum OscAction {
 enum ScanState {
     Ground,
     Escape,
+    Csi,
+    CsiErase(u8),
     Osc,
     OscEscape,
 }
@@ -90,6 +96,7 @@ pub struct OscScanner {
     state: ScanState,
     osc: Vec<u8>,
     oversized: bool,
+    after_ed3: Option<usize>,
 }
 
 impl Default for OscScanner {
@@ -98,9 +105,12 @@ impl Default for OscScanner {
             state: ScanState::Ground,
             osc: Vec::new(),
             oversized: false,
+            after_ed3: None,
         }
     }
 }
+
+const CLEAR_TAIL: &[u8] = b"\x1b[H\x1b[2J";
 
 impl OscScanner {
     #[cfg(test)]
@@ -118,6 +128,9 @@ impl OscScanner {
         let mut actions = Vec::new();
         for (index, &byte) in bytes.iter().enumerate() {
             let end = index + 1;
+            if let Some(tail) = self.after_ed3 {
+                self.after_ed3 = (CLEAR_TAIL.get(tail) == Some(&byte)).then_some(tail + 1);
+            }
             match self.state {
                 ScanState::Ground => {
                     if byte == 0x1b {
@@ -134,7 +147,34 @@ impl OscScanner {
                         self.state = ScanState::Ground;
                         actions.push((end, OscAction::FullReset));
                     }
+                    b'[' => self.state = ScanState::Csi,
                     0x1b => {}
+                    _ => self.state = ScanState::Ground,
+                },
+                ScanState::Csi => match byte {
+                    digit @ (b'2' | b'3') => self.state = ScanState::CsiErase(digit - b'0'),
+                    0x1b => self.state = ScanState::Escape,
+                    _ => self.state = ScanState::Ground,
+                },
+                ScanState::CsiErase(mode) => match byte {
+                    b'J' => {
+                        self.state = ScanState::Ground;
+                        if mode == 2 {
+                            let action = if self.after_ed3 == Some(CLEAR_TAIL.len()) {
+                                OscAction::ClearScreenAndHistory
+                            } else {
+                                OscAction::EraseDisplay(mode)
+                            };
+                            self.after_ed3 = None;
+                            actions.push((end, action));
+                        } else {
+                            if mode == 3 {
+                                self.after_ed3 = Some(0);
+                            }
+                            actions.push((end, OscAction::EraseDisplay(mode)));
+                        }
+                    }
+                    0x1b => self.state = ScanState::Escape,
                     _ => self.state = ScanState::Ground,
                 },
                 ScanState::Osc => match byte {
@@ -600,6 +640,59 @@ mod tests {
         assert_eq!(
             ProgramStatusStore::FEATURE_REPLY,
             b"\x1b]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth\x1b\\"
+        );
+    }
+
+    #[test]
+    fn scanner_recognizes_only_exact_erase_display_sequences() {
+        let actions = scanned(&[
+            b"before\x1b[".as_slice(),
+            b"2".as_slice(),
+            b"Jafter\x1b[3J".as_slice(),
+        ]);
+        assert_eq!(
+            actions,
+            vec![OscAction::EraseDisplay(2), OscAction::EraseDisplay(3)]
+        );
+
+        for sequence in [
+            b"\x1b[J".as_slice(),
+            b"\x1b[1J".as_slice(),
+            b"\x1b[22J".as_slice(),
+            b"\x1b[?3J".as_slice(),
+            b"\x1b[2;3J".as_slice(),
+        ] {
+            assert_eq!(scanned(&[sequence]), vec![], "{sequence:?}");
+        }
+    }
+
+    #[test]
+    fn scanner_detects_only_contiguous_clear_screen_and_history() {
+        let sequence = b"\x1b[3J\x1b[H\x1b[2J";
+        let mut scanner = OscScanner::default();
+        let mut actions = Vec::new();
+        for byte in sequence {
+            actions.extend(scanner.scan(&[*byte]));
+        }
+        assert_eq!(
+            actions,
+            vec![OscAction::EraseDisplay(3), OscAction::ClearScreenAndHistory]
+        );
+
+        let interrupted = b"\x1b[3Jnew\r\n\x1b[H\x1b[2J";
+        assert_eq!(
+            scanned(&[interrupted]),
+            vec![OscAction::EraseDisplay(3), OscAction::EraseDisplay(2)]
+        );
+    }
+
+    #[test]
+    fn erase_display_scanning_restarts_at_escape() {
+        let mut scanner = OscScanner::default();
+        assert!(scanner.scan_at(b"\x1b[2").is_empty());
+        assert_eq!(
+            scanner.scan_at(b"\x1b[3J"),
+            vec![(4, OscAction::EraseDisplay(3))]
         );
     }
 

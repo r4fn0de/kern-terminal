@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 use rune::{
-    Color, Cursor, El, LineCap, Path, Phase, ScrollSpec, Shape, TextStyle, canvas, col, el, row,
-    text,
+    Beat, Color, Cursor, Easing, El, LineCap, Path, Phase, ScrollSpec, Sequence, Shape, TextStyle,
+    canvas, col, el, row, text,
 };
 use rune_kit::{Kit, TextInput};
 
@@ -14,6 +14,12 @@ use crate::ui::app_icon::{
     AppKind, app_icon, custom_app_icon, detect_app, pane_app_kind, stacked_icon,
 };
 use crate::ui::icons::{plus_icon, settings_icon, sidebar_icon};
+
+const PIN_BACKING: &[Beat] = &[
+    Beat::new(0.0),
+    Beat::new(0.12),
+    Beat::new(0.22).opacity(0.0).easing(Easing::EASE_OUT),
+];
 
 pub(crate) fn format_age(elapsed: Duration) -> String {
     let secs = elapsed.as_secs();
@@ -118,6 +124,74 @@ fn status_priority(state: ProgramState) -> u8 {
         ProgramState::Done => 3,
         ProgramState::Idle => 4,
     }
+}
+
+/// OSC 9;4 progress reported by a pane in `group`, preferring a failure over running work.
+pub(crate) fn group_osc_progress(
+    s: &State,
+    group: usize,
+) -> Option<(ghostty_vt::terminal::ProgressState, Option<u8>)> {
+    use ghostty_vt::terminal::ProgressState;
+    let rank = |state: ProgressState| match state {
+        ProgressState::Error => 0,
+        ProgressState::Pause => 1,
+        ProgressState::Set => 2,
+        ProgressState::Indeterminate => 3,
+        ProgressState::Remove => 4,
+    };
+    s.panes
+        .iter()
+        .filter(|pane| pane.group == group)
+        .filter_map(|pane| pane.session.osc_progress())
+        .min_by_key(|(state, _)| rank(*state))
+}
+
+pub(crate) fn osc_progress_icon(
+    state: ghostty_vt::terminal::ProgressState,
+    progress: Option<u8>,
+    pal: &ChromePalette,
+) -> Option<El> {
+    use ghostty_vt::terminal::ProgressState;
+    let arc = |from: f32, to: f32, color: Color| {
+        Shape::new().stroke_path(
+            &Path::arc([7.0, 7.0], 4.8, from, to),
+            1.7,
+            LineCap::Round,
+            color,
+        )
+    };
+    let shape = match state {
+        ProgressState::Remove => return None,
+        ProgressState::Set => {
+            let frac = (progress.unwrap_or(0) as f32 / 100.0).clamp(0.0, 1.0);
+            if frac <= 0.0 {
+                Shape::new().stroke_path(
+                    &circle_path(7.0, 7.0, 4.8),
+                    1.2,
+                    LineCap::Round,
+                    pal.text_muted,
+                )
+            } else {
+                arc(-1.3, -1.3 + 4.35 * frac, pal.text)
+            }
+        }
+        ProgressState::Indeterminate => arc(-1.3, 0.4, pal.text),
+        ProgressState::Pause => Shape::new().stroke_path(
+            &circle_path(7.0, 7.0, 4.8),
+            1.5,
+            LineCap::Round,
+            pal.text_muted,
+        ),
+        ProgressState::Error => {
+            Shape::new().stroke_path(&circle_path(7.0, 7.0, 4.8), 1.7, LineCap::Round, pal.danger)
+        }
+    };
+    Some(
+        canvas(shape.view_box(14.0, 14.0))
+            .w(14.0)
+            .h(14.0)
+            .a11y_hidden(),
+    )
 }
 
 pub(crate) fn group_program_status(s: &State, group: usize) -> Option<ProgramSummary> {
@@ -343,6 +417,18 @@ fn section_header(title: &'static str, count: usize, needs: usize, pal: &ChromeP
     header
 }
 
+pub(super) fn rename_input(s: &State, k: &Kit) -> El {
+    TextInput::new(&s.rename_edit)
+        .label("Rename session")
+        .height(24.0)
+        .width(None)
+        .on_edit(|s: &mut State| &mut s.rename_edit)
+        .build(k)
+        .key("sidebar-rename-input")
+        .grow(1.0)
+        .min_w(0.0)
+}
+
 fn session_row(s: &State, group: usize, k: &Kit, pal: &ChromePalette) -> El {
     let active = group == s.active_group();
     let panes = s.panes.iter().filter(|pane| pane.group == group).count();
@@ -368,15 +454,7 @@ fn session_row(s: &State, group: usize, k: &Kit, pal: &ChromePalette) -> El {
         });
 
     let content: El = if s.renaming_group == Some(group) {
-        TextInput::new(&s.rename_edit)
-            .label("Rename session")
-            .height(24.0)
-            .width(None)
-            .on_edit(|s: &mut State| &mut s.rename_edit)
-            .build(k)
-            .key("sidebar-rename-input")
-            .grow(1.0)
-            .min_w(0.0)
+        rename_input(s, k)
     } else {
         let mut content_row = row()
             .grow(1.0)
@@ -482,11 +560,35 @@ fn session_row(s: &State, group: usize, k: &Kit, pal: &ChromePalette) -> El {
             s.begin_rename_group(group);
             tx.focus_when_shown("sidebar-rename-input", false);
         })
-        .on_secondary_press(move |s: &mut State, _press, tx: &mut rune::Tx| {
-            tx.animated();
-            s.toggle_pin_group(group);
-        })
-        .child(content);
+        .on_secondary_press_local(move |s: &mut State, ev, tx| {
+            crate::ui::tab_bar::tab_menu(s, group, ev.window(), tx);
+        });
+    let row_el = if meta.is_some_and(|meta| meta.pin_changed) {
+        let backing_fill = if active {
+            if k.dark {
+                rgb([44, 44, 47])
+            } else {
+                Color::WHITE
+            }
+        } else {
+            pal.sidebar_bg.alpha(1.0)
+        };
+        row_el
+            .child(
+                el().key(format!("pin-backing-{group}"))
+                    .absolute(0.0, 0.0)
+                    .w_full()
+                    .h_full()
+                    .radius(8.0)
+                    .fill(backing_fill)
+                    .a11y_hidden()
+                    .transition(rune::Transition::none())
+                    .sequence(Sequence::new(PIN_BACKING)),
+            )
+            .child(content)
+    } else {
+        row_el.child(content)
+    };
     let row_el = row_el.border(
         1.0,
         if active {
@@ -514,6 +616,7 @@ fn section(
     col()
         .key(key)
         .motion(rune::tok::motion::SNAPPY)
+        .transition(rune::Transition::none())
         .w_full()
         .gap(3.0)
         .child(

@@ -16,6 +16,8 @@ columns. Every pane owns a shell session, a title, and a working directory.
   `tab_layout = horizontal` shows them in the titlebar strip. A tab with
   several panes stacks blank backplates behind its app icon instead of adding a
   visible pane count to the title; the count remains in accessibility text.
+- Right-clicking a tab opens a menu for pinning, renaming, splitting, or
+  closing it; opening or dismissing the menu does not change the session.
 
 ## Splitting
 

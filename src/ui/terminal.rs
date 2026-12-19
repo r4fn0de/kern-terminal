@@ -2,7 +2,7 @@ use rune::tok::{Family, TextStyle};
 use rune::{Color, El, PointerButton, Shape, Span, Tx, canvas, col, el, rich, text};
 use rune_kit::Kit;
 
-use crate::screen::{Caret, Line, RowStyle};
+use crate::screen::{Caret, Line, RowStyle, UnderlineStyle};
 use crate::state::{BAR_W, CELL_H, PROBE, Pane, Selection, State};
 use crate::theme::{Colors, cell_colors, color, colors_bits};
 
@@ -24,9 +24,11 @@ pub(crate) fn selection_cols(
 /// ordinary viewport-cell selection. `viewport_top_cache` is refreshed outside the
 /// per-cell paint path.
 pub(crate) fn row_selection(pane: &Pane, y: u16) -> Option<(u16, u16)> {
-    if let Some((start, end, _)) = &pane.block_selection {
+    if pane.block_selection.is_some()
+        && let Some((start, end)) = pane.block_selection_rows
+    {
         let row = pane.viewport_top_cache + y as usize;
-        if row >= *start && row < *end {
+        if row >= start && row < end {
             return Some((0, pane.session.cols));
         }
     }
@@ -119,7 +121,6 @@ struct SpanKey {
     fg: Color,
     bold: bool,
     italic: bool,
-    underline: bool,
 }
 
 /// One span per run of equal foreground style. Cell backgrounds paint in the canvas below.
@@ -138,7 +139,6 @@ pub(crate) fn line_spans(line: &Line, y: u16, index: usize, s: &State, c: Colors
             fg,
             bold: st.bold,
             italic: st.italic,
-            underline: st.underline,
         };
         match key {
             Some(last) if last == next => {}
@@ -171,9 +171,6 @@ pub(crate) fn span(st: RowStyle, fg: Color, start: u32, end: u32) -> Span {
     if st.italic {
         sp = sp.italic();
     }
-    if st.underline {
-        sp = sp.underline(fg);
-    }
     sp
 }
 
@@ -183,6 +180,7 @@ pub(crate) fn background_shape(s: &State, index: usize, c: Colors, line_h: f32) 
     let cw = s.cell[0].max(1.0);
     let mut shape = Shape::new();
     for (y, line) in pane.screen.lines.iter().enumerate() {
+        shape = underline_shape(shape, line, y, index, s, c, cw, line_h);
         let mut open: Option<(Color, u16, u16)> = None;
         let cols = line.offsets.len().saturating_sub(1);
         for col in 0..cols {
@@ -239,6 +237,116 @@ pub(crate) fn background_shape(s: &State, index: usize, c: Colors, line_h: f32) 
     shape
 }
 
+/// Paints every styled underline in one row: straight, double, curly, dotted or dashed, in
+/// the cell's underline color when SGR 58 set one.
+#[allow(clippy::too_many_arguments)]
+fn underline_shape(
+    mut shape: Shape,
+    line: &Line,
+    y: usize,
+    index: usize,
+    s: &State,
+    c: Colors,
+    cw: f32,
+    line_h: f32,
+) -> Shape {
+    let cols = line.offsets.len().saturating_sub(1);
+    let mut open: Option<(UnderlineStyle, Color, u16, u16)> = None;
+    let flush = |shape: Shape, run: (UnderlineStyle, Color, u16, u16)| {
+        paint_underline(shape, run, y as f32 * line_h, line_h, cw)
+    };
+    for col in 0..cols {
+        let st = style_at(line, col);
+        let x0 = visual_col(line, col);
+        let x1 = line
+            .col_starts
+            .get(col + 1)
+            .copied()
+            .unwrap_or(x0.saturating_add(1));
+        if st.underline == UnderlineStyle::None {
+            if let Some(run) = open.take() {
+                shape = flush(shape, run);
+            }
+            continue;
+        }
+        let (fg, _) = cell_paint(line, y as u16, index, col, s, c);
+        let color = st.underline_color.map(color).unwrap_or(fg);
+        match open {
+            Some((style, open_color, start, end))
+                if style == st.underline && open_color == color && end == x0 =>
+            {
+                open = Some((style, color, start, x1));
+            }
+            Some(run) => {
+                shape = flush(shape, run);
+                open = Some((st.underline, color, x0, x1));
+            }
+            None => open = Some((st.underline, color, x0, x1)),
+        }
+    }
+    if let Some(run) = open.take() {
+        shape = flush(shape, run);
+    }
+    shape
+}
+
+fn paint_underline(
+    mut shape: Shape,
+    (style, color, start, end): (UnderlineStyle, Color, u16, u16),
+    top: f32,
+    line_h: f32,
+    cw: f32,
+) -> Shape {
+    let x0 = start as f32 * cw;
+    let x1 = end as f32 * cw;
+    let width = (x1 - x0).max(1.0);
+    let thickness = (line_h * 0.07).clamp(1.0, 2.0);
+    let base = top + line_h - 2.0;
+    match style {
+        UnderlineStyle::None => {}
+        UnderlineStyle::Single => {
+            shape = shape.rect([x0, base, width, thickness], color);
+        }
+        UnderlineStyle::Double => {
+            shape = shape
+                .rect([x0, base - 2.0 * thickness, width, thickness], color)
+                .rect([x0, base, width, thickness], color);
+        }
+        UnderlineStyle::Curly => {
+            let amplitude = thickness * 1.4;
+            let period = (thickness * 5.0).max(5.0);
+            let steps = ((width / 2.0).ceil() as usize).max(2);
+            let points: Vec<[f32; 2]> = (0..=steps)
+                .map(|i| {
+                    let x = x0 + width * i as f32 / steps as f32;
+                    let phase = (x - x0) / period * std::f32::consts::TAU;
+                    [x, base - amplitude * phase.sin()]
+                })
+                .collect();
+            shape = shape.stroke(points, thickness, color);
+        }
+        UnderlineStyle::Dotted => {
+            let step = thickness * 2.5;
+            let mut x = x0;
+            while x < x1 {
+                shape = shape.rect([x, base, thickness, thickness], color);
+                x += step;
+            }
+        }
+        UnderlineStyle::Dashed => {
+            let dash = thickness * 3.0;
+            let gap = thickness * 2.0;
+            let mut x = x0;
+            while x < x1 {
+                let w = dash.min(x1 - x);
+                shape = shape.rect([x, base, w, thickness], color);
+                x += dash + gap;
+            }
+        }
+    }
+    shape
+}
+
 pub(crate) fn terminal_line_height(font_size: f32, zoom: f32, line_height: f32) -> f32 {
     CELL_H * zoom * (font_size.clamp(10.0, 24.0) / 13.0) * line_height.clamp(0.8, 2.0)
 }
@@ -259,6 +367,19 @@ pub(crate) fn font(s: &State) -> TextStyle {
         s.zoom,
         s.config.line_height,
     ))
+}
+
+fn image_el(
+    index: usize,
+    i: usize,
+    image: &crate::screen::ScreenImage,
+    cw: f32,
+    line_h: f32,
+) -> El {
+    el().key(format!("img-{index}-{i}"))
+        .absolute(image.x * cw, image.y * line_h)
+        .size(image.w * cw, image.h * line_h)
+        .pixels(&image.pixels)
 }
 
 pub(crate) fn visual_cell(line: &Line, x: u16) -> Option<(usize, u16)> {
@@ -343,6 +464,17 @@ pub(crate) fn pane_grid(s: &State, index: usize, k: &Kit, colors: Colors) -> El 
         );
     }
 
+    let cw = s.cell[0].max(1.0);
+    for (i, image) in pane
+        .screen
+        .images
+        .iter()
+        .enumerate()
+        .filter(|(_, image)| !image.above_text)
+    {
+        cell = cell.child(image_el(index, i, image, cw, line_h));
+    }
+
     for (y, line) in pane.screen.lines.iter().enumerate() {
         let y16 = y as u16;
         let selection = row_selection(pane, y16);
@@ -370,10 +502,21 @@ pub(crate) fn pane_grid(s: &State, index: usize, k: &Kit, colors: Colors) -> El 
         cell = cell.child(rune::memo(format!("row-{index}-{y}"), version, || {
             rich(line.text.clone(), line_spans(line, y16, index, s, colors))
                 .key(format!("row-{index}-{y}"))
+                .nowrap()
                 .font(font)
                 .radius(0.0)
                 .h(line_h)
         }));
+    }
+
+    for (i, image) in pane
+        .screen
+        .images
+        .iter()
+        .enumerate()
+        .filter(|(_, image)| image.above_text)
+    {
+        cell = cell.child(image_el(index, i, image, cw, line_h));
     }
 
     // An invisible row of repeated glyphs: its laid-out width is the font's advance. Use as
@@ -404,6 +547,21 @@ pub(crate) fn pane_grid(s: &State, index: usize, k: &Kit, colors: Colors) -> El 
                 s.fit_all();
             }),
     );
+
+    // Inline history completion sits at the cursor in muted ink; Tab or Right accepts it.
+    if index == s.active
+        && let Some(suffix) = s.active_suggestion()
+        && let Some((x, y)) = pane.screen.cursor
+    {
+        cell = cell.child(
+            text(suffix)
+                .key(format!("suggest-{index}"))
+                .absolute(x as f32 * cw, y as f32 * line_h)
+                .h(line_h)
+                .font(font)
+                .color(k.c.text_muted.alpha(0.55)),
+        );
+    }
 
     // Every caret shape is an overlay whose opacity is live, so blinking never rebuilds rows.
     if let Some((x, y)) = pane.screen.cursor.filter(|_| index == s.active) {

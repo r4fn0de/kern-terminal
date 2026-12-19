@@ -206,6 +206,12 @@ pub struct Config {
     pub osc52_clipboard: ClipboardWrite,
     /// Whether trackpad and wheel scrolling glides line by line with momentum.
     pub smooth_scrolling: bool,
+    /// Scrollback memory budget per pane in bytes; `None` is unlimited.
+    pub scrollback_limit_bytes: Option<usize>,
+    /// Scrollback row budget per pane; `None` is unlimited.
+    pub scrollback_limit_lines: Option<usize>,
+    /// Whether idle scrollback is compressed to reduce memory use.
+    pub scrollback_compression: bool,
     /// Whether supported shells report commands and working directories.
     pub shell_integration: bool,
     /// Which finished commands show a success or failure mark.
@@ -247,6 +253,9 @@ impl Default for Config {
             notifications: true,
             osc52_clipboard: ClipboardWrite::Allow,
             smooth_scrolling: true,
+            scrollback_limit_bytes: Some(DEFAULT_SCROLLBACK_BYTES),
+            scrollback_limit_lines: None,
+            scrollback_compression: true,
             shell_integration: true,
             command_indicators: CommandIndicators::ErrorsOnly,
             tab_layout: TabLayout::Sidebar,
@@ -259,6 +268,27 @@ impl Default for Config {
             resume_trust: Vec::new(),
         }
     }
+}
+
+/// Default scrollback memory budget per pane, in bytes of line storage.
+pub(crate) const DEFAULT_SCROLLBACK_BYTES: usize = 64 * 1024 * 1024;
+
+/// Parses a scrollback limit: a positive integer, or `unlimited` for none. Invalid,
+/// zero and overflowing values keep the previous setting.
+fn parse_limit(value: &str, previous: Option<usize>) -> Option<usize> {
+    if value.eq_ignore_ascii_case("unlimited") {
+        None
+    } else {
+        value
+            .parse::<usize>()
+            .ok()
+            .filter(|&v| v > 0 && v < usize::MAX)
+            .or(previous)
+    }
+}
+
+fn limit_string(value: Option<usize>) -> String {
+    value.map_or_else(|| String::from("unlimited"), |v| v.to_string())
 }
 
 fn bool_value(value: &str) -> Option<bool> {
@@ -402,6 +432,16 @@ impl Config {
                 "smooth_scrolling" => {
                     self.smooth_scrolling = bool_value(value).unwrap_or(self.smooth_scrolling);
                 }
+                "scrollback_limit_bytes" => {
+                    self.scrollback_limit_bytes = parse_limit(value, self.scrollback_limit_bytes);
+                }
+                "scrollback_limit_lines" => {
+                    self.scrollback_limit_lines = parse_limit(value, self.scrollback_limit_lines);
+                }
+                "scrollback_compression" => {
+                    self.scrollback_compression =
+                        bool_value(value).unwrap_or(self.scrollback_compression);
+                }
                 "shell_integration" => {
                     self.shell_integration = bool_value(value).unwrap_or(self.shell_integration);
                 }
@@ -453,6 +493,18 @@ impl Config {
             self.osc52_clipboard.as_str()
         ));
         out.push_str(&format!("smooth_scrolling = {}\n", self.smooth_scrolling));
+        out.push_str(&format!(
+            "scrollback_limit_bytes = {}\n",
+            limit_string(self.scrollback_limit_bytes)
+        ));
+        out.push_str(&format!(
+            "scrollback_limit_lines = {}\n",
+            limit_string(self.scrollback_limit_lines)
+        ));
+        out.push_str(&format!(
+            "scrollback_compression = {}\n",
+            self.scrollback_compression
+        ));
         out.push_str(&format!("shell_integration = {}\n", self.shell_integration));
         out.push_str(&format!(
             "command_indicators = {}\n",
@@ -541,6 +593,45 @@ mod tests {
     }
 
     #[test]
+    fn scrollback_limits_parse_and_keep_previous_on_invalid_values() {
+        let mut config = Config::default();
+        config.apply("scrollback_limit_bytes = 33554432\nscrollback_limit_lines = 25000\n");
+        assert_eq!(config.scrollback_limit_bytes, Some(32 * 1024 * 1024));
+        assert_eq!(config.scrollback_limit_lines, Some(25_000));
+
+        config.apply("scrollback_limit_bytes = unlimited\nscrollback_limit_lines = Unlimited\n");
+        assert_eq!(config.scrollback_limit_bytes, None);
+        assert_eq!(config.scrollback_limit_lines, None);
+
+        config.apply("scrollback_limit_bytes = 1000\nscrollback_limit_lines = 500\n");
+        assert_eq!(config.scrollback_limit_bytes, Some(1000));
+        assert_eq!(config.scrollback_limit_lines, Some(500));
+        for bad in ["0", "-5", "abc", "99999999999999999999999999999"] {
+            config.apply(&format!(
+                "scrollback_limit_bytes = {bad}\nscrollback_limit_lines = {bad}\n"
+            ));
+            assert_eq!(
+                config.scrollback_limit_bytes,
+                Some(1000),
+                "bytes keep previous for {bad}"
+            );
+            assert_eq!(
+                config.scrollback_limit_lines,
+                Some(500),
+                "lines keep previous for {bad}"
+            );
+        }
+
+        let mut quoted = Config::default();
+        quoted.apply("scrollback_limit_bytes = \"unlimited\"\n");
+        assert_eq!(quoted.scrollback_limit_bytes, None);
+
+        let mut compression = Config::default();
+        compression.apply("scrollback_compression = no\n");
+        assert!(!compression.scrollback_compression);
+    }
+
+    #[test]
     fn command_indicators_parse_and_invalid_values_keep_the_default() {
         let mut config = Config::default();
         config.apply("command_indicators = always\n");
@@ -580,6 +671,9 @@ mod tests {
             notifications: false,
             osc52_clipboard: ClipboardWrite::Deny,
             smooth_scrolling: false,
+            scrollback_limit_bytes: Some(128 * 1024 * 1024),
+            scrollback_limit_lines: Some(50_000),
+            scrollback_compression: false,
             shell_integration: false,
             command_indicators: CommandIndicators::Never,
             tab_layout: TabLayout::Horizontal,
@@ -610,6 +704,18 @@ mod tests {
         assert_eq!(round_trip.notifications, config.notifications);
         assert_eq!(round_trip.osc52_clipboard, config.osc52_clipboard);
         assert_eq!(round_trip.smooth_scrolling, config.smooth_scrolling);
+        assert_eq!(
+            round_trip.scrollback_limit_bytes,
+            config.scrollback_limit_bytes
+        );
+        assert_eq!(
+            round_trip.scrollback_limit_lines,
+            config.scrollback_limit_lines
+        );
+        assert_eq!(
+            round_trip.scrollback_compression,
+            config.scrollback_compression
+        );
         assert_eq!(round_trip.shell_integration, config.shell_integration);
         assert_eq!(round_trip.command_indicators, config.command_indicators);
         assert_eq!(round_trip.tab_layout, config.tab_layout);

@@ -927,12 +927,22 @@ fn secondary_click_pins_group_into_pinned_section() {
     });
     settle_motion(&mut rt);
     assert!(rt.find("sidebar-section-pinned").is_none());
+    assert!(
+        rt.find("pin-backing-1").is_none(),
+        "ordinary rows do not mount the pin backing"
+    );
     let (old_rect, _, _, _, _) = element_motion(&rt, "sidebar-tab-1");
     let sibling_old_y = element_rect(&rt, "sidebar-tab-0")[1];
 
     let (x, y) = rt.find("sidebar-tab-1").expect("second sidebar row");
     rt.secondary_down(x, y);
     rt.secondary_up(x, y);
+    rt.frame(0.0);
+
+    let menu = rt.popup_menu().expect("sidebar tab menu");
+    assert_eq!(menu_item(menu, "pin").title(), "Pin Tab");
+    assert!(!rt.state.tabs.get(&1).is_some_and(|meta| meta.pinned));
+    rt.resolve_popup(Some("pin")).unwrap();
     motion_frame(&mut rt);
 
     assert!(rt.state.tabs.get(&1).is_some_and(|meta| meta.pinned));
@@ -961,7 +971,18 @@ fn secondary_click_pins_group_into_pinned_section() {
         1,
         "pinning does not duplicate the row"
     );
+    let (backing_rect, _, backing_opacity, backing_scale, _) = element_motion(&rt, "pin-backing-1");
+    assert_eq!(backing_opacity, 1.0, "pin backing covers the flight");
+    assert_eq!(backing_scale, 1.0);
+    for index in 0..4 {
+        assert!(
+            (backing_rect[index] - rect[index]).abs() < 0.01,
+            "backing covers the flying row: backing={backing_rect:?} row={rect:?}"
+        );
+    }
     settle_motion(&mut rt);
+    let (_, _, backing_opacity, _, _) = element_motion(&rt, "pin-backing-1");
+    assert_eq!(backing_opacity, 0.0, "pin backing disappears after landing");
     let pinned_rect = element_rect(&rt, "sidebar-tab-1");
     assert_eq!(
         pinned_rect, target,
@@ -972,6 +993,11 @@ fn secondary_click_pins_group_into_pinned_section() {
     let (x, y) = rt.find("sidebar-tab-1").expect("pinned sidebar row");
     rt.secondary_down(x, y);
     rt.secondary_up(x, y);
+    rt.frame(0.0);
+    let menu = rt.popup_menu().expect("pinned sidebar tab menu");
+    assert_eq!(menu_item(menu, "pin").title(), "Unpin Tab");
+    assert!(rt.state.tabs.get(&1).is_some_and(|meta| meta.pinned));
+    rt.resolve_popup(Some("pin")).unwrap();
     motion_frame(&mut rt);
     let (rect, target, opacity, scale, exiting) = element_motion(&rt, "sidebar-tab-1");
     assert!(!exiting);
@@ -980,6 +1006,11 @@ fn secondary_click_pins_group_into_pinned_section() {
     assert!(
         pinned_rect[1] < rect[1] && rect[1] < target[1],
         "row travels back downward after one frame: pinned={pinned_rect:?} rect={rect:?} target={target:?}"
+    );
+    let (_, _, backing_opacity, _, _) = element_motion(&rt, "pin-backing-1");
+    assert_eq!(
+        backing_opacity, 1.0,
+        "unpinning restarts the temporary backing"
     );
     settle_motion(&mut rt);
     let settled = element_rect(&rt, "sidebar-tab-1");
@@ -1020,7 +1051,7 @@ fn pin_row_motion_honors_reduced_motion() {
 
     rt.update(|s, tx| {
         tx.animated();
-        s.toggle_pin_group(1);
+        s.set_group_pinned(1, true);
     });
     motion_frame(&mut rt);
     let (rect, target, opacity, scale, exiting) = element_motion(&rt, "sidebar-tab-1");
@@ -1034,6 +1065,11 @@ fn pin_row_motion_honors_reduced_motion() {
     assert!(
         rt.matched_handovers().is_empty(),
         "reduced motion skips the matched cross-section flight"
+    );
+    let (_, _, backing_opacity, _, _) = element_motion(&rt, "pin-backing-1");
+    assert_eq!(
+        backing_opacity, 0.0,
+        "reduced motion does not flash the pin backing"
     );
 }
 
@@ -1049,7 +1085,7 @@ fn pin_row_motion_reverses_without_popping() {
 
     rt.update(|s, tx| {
         tx.animated();
-        s.toggle_pin_group(1);
+        s.set_group_pinned(1, true);
     });
     motion_frame(&mut rt);
     let before_reversal = element_rect(&rt, "sidebar-tab-1");
@@ -1060,7 +1096,7 @@ fn pin_row_motion_reverses_without_popping() {
 
     rt.update(|s, tx| {
         tx.animated();
-        s.toggle_pin_group(1);
+        s.set_group_pinned(1, false);
     });
     motion_frame(&mut rt);
     let (rect, target, opacity, scale, exiting) = element_motion(&rt, "sidebar-tab-1");
@@ -1091,6 +1127,183 @@ fn pin_row_motion_reverses_without_popping() {
         "rapid reversal settles back at the original position: {settled:?} vs {original:?}"
     );
     assert_eq!(rt.state.active_group(), 0);
+}
+
+#[test]
+fn tab_menu_cancel_does_not_mutate_inactive_tab_in_either_layout() {
+    for horizontal in [false, true] {
+        let mut rt = configured_runtime();
+        rt.update(|s, _| {
+            s.new_tab();
+            s.select_group(0);
+            if horizontal {
+                s.config.tab_layout = TabLayout::Horizontal;
+                s.scene_tab_layout = None;
+            }
+        });
+        rt.frame(0.0);
+        let key = if horizontal { "tab-1" } else { "sidebar-tab-1" };
+        let (x, y) = rt.find(key).expect("inactive tab");
+        rt.secondary_down(x, y);
+        rt.secondary_up(x, y);
+        rt.frame(1.0 / 60.0);
+
+        let menu = rt.popup_menu().expect("inactive tab menu");
+        assert_eq!(
+            menu_item(menu, "pin").title(),
+            if horizontal {
+                "Pin in Sidebar"
+            } else {
+                "Pin Tab"
+            }
+        );
+        assert_eq!(rt.state.active_group(), 0);
+        assert!(!rt.state.tabs.get(&1).is_some_and(|meta| meta.pinned));
+        assert_eq!(rt.state.panes.len(), 2);
+
+        rt.resolve_popup(None).unwrap();
+        rt.frame(2.0 / 60.0);
+        assert!(rt.popup_menu().is_none());
+        assert_eq!(rt.state.active_group(), 0);
+        assert!(!rt.state.tabs.get(&1).is_some_and(|meta| meta.pinned));
+        assert_eq!(rt.state.panes.len(), 2);
+    }
+}
+
+#[test]
+fn horizontal_tab_menu_rename_enter_persists_for_the_clicked_group() {
+    let mut rt = configured_runtime();
+    rt.update(|s, _| {
+        s.new_tab();
+        s.select_group(0);
+        s.config.tab_layout = TabLayout::Horizontal;
+        s.scene_tab_layout = None;
+    });
+    rt.frame(0.0);
+    let original_active_title = rt.state.tab_display_title(0);
+
+    let (x, y) = rt.find("tab-1").expect("inactive horizontal tab");
+    rt.secondary_down(x, y);
+    rt.secondary_up(x, y);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.active_group(), 0);
+    rt.resolve_popup(Some("rename")).unwrap();
+    rt.frame(2.0 / 60.0);
+
+    assert_eq!(rt.state.renaming_group, Some(1));
+    assert_eq!(rt.state.active_group(), 0);
+    assert!(rt.find("sidebar-rename-input").is_some());
+    rt.state.rename_edit.replace_text("agent-review");
+    rt.key(KeyEvent {
+        key: Key::Enter,
+        mods: Mods::default(),
+    });
+    rt.frame(3.0 / 60.0);
+
+    assert_eq!(rt.state.renaming_group, None);
+    assert_eq!(rt.state.tab_display_title(1), "agent-review");
+    assert_eq!(rt.state.tab_display_title(0), original_active_title);
+    assert_eq!(rt.state.active_group(), 0);
+}
+
+#[test]
+fn tab_menu_split_below_targets_the_clicked_inactive_group() {
+    let mut rt = configured_runtime();
+    rt.update(|s, _| {
+        s.new_tab();
+        s.select_group(0);
+    });
+    rt.frame(0.0);
+
+    let (x, y) = rt.find("sidebar-tab-1").expect("inactive sidebar tab");
+    rt.secondary_down(x, y);
+    rt.secondary_up(x, y);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.active_group(), 0);
+    assert_eq!(rt.state.panes.len(), 2);
+    rt.resolve_popup(Some("split-below")).unwrap();
+    rt.frame(2.0 / 60.0);
+
+    assert_eq!(rt.state.active_group(), 1);
+    assert_eq!(rt.state.panes.len(), 3);
+    assert_eq!(
+        rt.state.panes.iter().filter(|pane| pane.group == 0).count(),
+        1,
+        "the previously active tab is not split"
+    );
+    assert_eq!(
+        rt.state.panes.iter().filter(|pane| pane.group == 1).count(),
+        2,
+        "the clicked tab receives the split"
+    );
+}
+
+#[test]
+fn tab_menu_disables_close_for_the_last_pane() {
+    let mut rt = configured_runtime();
+    rt.frame(0.0);
+    let (x, y) = rt.find("sidebar-tab-0").expect("only sidebar tab");
+    rt.secondary_down(x, y);
+    rt.secondary_up(x, y);
+    rt.frame(1.0 / 60.0);
+
+    let menu = rt.popup_menu().expect("only tab menu");
+    assert!(!menu_item(menu, "close").is_enabled());
+    assert!(rt.resolve_popup(Some("close")).is_err());
+    assert_eq!(rt.state.panes.len(), 1);
+    rt.resolve_popup(None).unwrap();
+}
+
+#[test]
+fn tab_menu_split_with_a_stale_target_is_a_noop() {
+    let mut rt = configured_runtime();
+    rt.update(|s, _| {
+        s.new_tab();
+        s.split();
+        s.select_group(0);
+    });
+    rt.frame(0.0);
+    let target_motion_id = rt
+        .state
+        .panes
+        .iter()
+        .find(|pane| pane.group == 1)
+        .expect("first pane of inactive tab")
+        .motion_id;
+
+    let (x, y) = rt.find("sidebar-tab-1").expect("inactive sidebar tab");
+    rt.secondary_down(x, y);
+    rt.secondary_up(x, y);
+    rt.frame(1.0 / 60.0);
+    assert!(rt.popup_menu().is_some());
+    assert_eq!(rt.state.panes.len(), 3);
+
+    rt.update(|s, _| {
+        let index = s
+            .panes
+            .iter()
+            .position(|pane| pane.group == 1 && pane.motion_id == target_motion_id)
+            .expect("menu target before it closes");
+        s.focus(index);
+        s.close_pane();
+    });
+    rt.frame(2.0 / 60.0);
+    assert_eq!(rt.state.panes.len(), 2);
+    assert_eq!(
+        rt.state.panes.iter().filter(|pane| pane.group == 1).count(),
+        1
+    );
+    let active_before_pick = rt.state.active;
+
+    rt.resolve_popup(Some("split-below")).unwrap();
+    rt.frame(3.0 / 60.0);
+    assert_eq!(rt.state.panes.len(), 2, "stale target must not split");
+    assert_eq!(
+        rt.state.panes.iter().filter(|pane| pane.group == 1).count(),
+        1,
+        "the surviving pane in the clicked tab is not a substitute target"
+    );
+    assert_eq!(rt.state.active, active_before_pick);
 }
 
 #[test]
@@ -1539,6 +1752,55 @@ fn ipc_lists_command_blocks() {
     );
     assert_eq!(response["ok"], true);
     assert!(response["data"]["text"].is_string());
+}
+
+#[test]
+fn ipc_block_output_errors_after_the_block_expires() {
+    fn answer(state: &mut State, line: &str) -> serde_json::Value {
+        serde_json::from_str(&state.answer_ipc(line)).unwrap()
+    }
+
+    let mut state = State::new();
+    state.panes[0]
+        .session
+        .feed(b"\x1b]133;A\x1b\\$ echo hi\r\n\x1b]133;C\x1b\\hi\r\n\x1b]133;D;0\x1b\\");
+    let response = answer(&mut state, r#"{"cmd":"blocks","args":{}}"#);
+    assert_eq!(response["ok"], true);
+    let id = response["data"]["blocks"][0]["id"].as_u64().unwrap();
+    let response = answer(
+        &mut state,
+        &format!(r#"{{"cmd":"block","args":{{"id":{id}}}}}"#),
+    );
+    assert_eq!(response["ok"], true);
+    assert_eq!(response["data"]["text"].as_str().unwrap(), "hi\n");
+
+    state.panes[0].session.apply_scrollback(None, Some(20));
+    for round in 0..200 {
+        let mut bytes = Vec::new();
+        for n in 0..50 {
+            bytes.extend_from_slice(format!("expiry filler {round}-{n}\r\n").as_bytes());
+        }
+        state.panes[0].session.feed(&bytes);
+        if state.panes[0].session.block(id as usize).is_none() {
+            break;
+        }
+    }
+
+    let response = answer(&mut state, r#"{"cmd":"blocks","args":{}}"#);
+    assert_eq!(response["ok"], true);
+    assert!(
+        !response["data"]["blocks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|block| block["id"].as_u64() == Some(id)),
+        "the expired block is gone from blocks"
+    );
+    let response = answer(
+        &mut state,
+        &format!(r#"{{"cmd":"block","args":{{"id":{id}}}}}"#),
+    );
+    assert_eq!(response["ok"], false, "reading an expired id errors");
 }
 
 #[test]
@@ -3061,13 +3323,15 @@ fn select_output_covers_scrollback_and_copy_or_click_clears_it() {
         selected.contains("line-44\n"),
         "selection includes output beyond one viewport"
     );
-    let (start, end, _) = rt
+    let (id, _) = rt
         .state
         .pane()
         .block_selection
         .clone()
         .expect("block selection");
-    assert!(end > start + rt.state.rows() as usize);
+    let block = rt.state.pane().session.block(id).expect("selected block");
+    let end = block.end.expect("finished selected block");
+    assert!(end > block.start + rt.state.rows() as usize);
 
     rt.update(|s, _| {
         s.pane_mut().session.scroll_to(0);
@@ -3112,6 +3376,38 @@ fn select_output_covers_scrollback_and_copy_or_click_clears_it() {
         rt.state.pane().block_selection.is_none(),
         "ordinary click clears it"
     );
+}
+
+#[test]
+fn block_selection_and_hover_expire_when_their_rows_are_pruned() {
+    let mut state = State::new();
+    feed_multiline_command(&mut state);
+    let id = state
+        .pane()
+        .session
+        .iter_blocks()
+        .rev()
+        .find(|block| block.started && block.end.is_some())
+        .expect("finished block")
+        .id;
+    state.pane_mut().block_selection = Some((id, String::from("retained copy")));
+    state.pane_mut().hovered_prompt = Some(id);
+    state.pane_mut().refresh_screen();
+    assert!(state.pane().block_selection.is_some());
+    assert!(state.pane().hovered_prompt.is_some());
+
+    state.pane_mut().session.apply_scrollback(None, Some(80));
+    for n in 0..600 {
+        state
+            .pane_mut()
+            .session
+            .feed(format!("expiry-filler-{n}\r\n").as_bytes());
+    }
+    state.pane_mut().refresh_screen();
+
+    assert!(state.pane().block_selection.is_none());
+    assert!(state.pane().hovered_prompt.is_none());
+    assert!(state.pane().session.block(id).is_none());
 }
 
 #[test]
@@ -3200,6 +3496,45 @@ fn unsafe_run_again_is_disabled_and_safe_run_again_only_inserts_for_review() {
                 .any(|window| window == b"cargo test\n"),
         "no Return is synthesized"
     );
+}
+
+#[test]
+fn poll_clear_invalidates_row_dependent_ui_state_and_search() {
+    let mut state = State::new();
+    for n in 0..30 {
+        state
+            .pane_mut()
+            .session
+            .feed(format!("needle-{n}\r\n").as_bytes());
+    }
+    state.refresh();
+    state.pane_mut().selection = Some(Selection {
+        anchor: (0, 0),
+        head: (4, 0),
+    });
+    state.pane_mut().block_selection = Some((1, String::from("stale")));
+    state.pane_mut().hovered_prompt = Some(1);
+    state.search = Some(crate::state::Search {
+        query: String::from("needle"),
+        hits: vec![0],
+        scanned: String::from("needle"),
+        ..crate::state::Search::default()
+    });
+    state.matches = vec![(0, 0, 3)];
+    state.pane_mut().session.feed(b"\x1b[3J\x1b[H\x1b[2J");
+
+    let mut rt = rune::Runtime::new(state, view, (900.0, 560.0), rune::Env::new(true, 1.0));
+    rt.update(|s, tx| {
+        crate::poll(s, 0.0, tx);
+    });
+
+    assert!(rt.state.pane().selection.is_none());
+    assert!(rt.state.pane().block_selection.is_none());
+    assert!(rt.state.pane().hovered_prompt.is_none());
+    let search = rt.state.search.as_ref().expect("search remains open");
+    assert!(search.hits.is_empty());
+    assert!(search.scanned.is_empty());
+    assert!(rt.state.matches.is_empty());
 }
 
 #[test]
@@ -3620,4 +3955,472 @@ fn ordinary_tab_switches_do_not_animate_pane_cards() {
         assert_eq!(rect, target, "{key} remounts instantly on tab switch");
         assert_eq!(opacity, 1.0, "{key} does not fade in on tab switch");
     }
+}
+
+#[test]
+fn inline_history_completion_shows_and_accepts_with_tab() {
+    let mut state = State::new();
+    state.history = crate::history::HistoryCache::from_commands(vec![
+        "cd Documents/Developer/landing-pages/linen".into(),
+    ]);
+    state.pane_mut().session.type_input(b"cd Docume");
+    // The shell echoes the line before the ghost text is drawn at the cursor.
+    state.pane_mut().session.feed(b"cd Docume");
+    state.refresh();
+    let mut rt = rune::Runtime::new(state, view, (900.0, 560.0), rune::Env::new(true, 1.0));
+    rt.on_key = Some(on_key);
+    rt.frame(0.0);
+    assert!(
+        rt.find("suggest-0").is_some(),
+        "ghost suggestion should be drawn"
+    );
+    rt.key(KeyEvent {
+        key: Key::Tab,
+        mods: Mods::default(),
+    });
+    rt.frame(0.0);
+    assert_eq!(
+        rt.state.pane().session.typed_line(),
+        "cd Documents/Developer/landing-pages/linen"
+    );
+    rt.state
+        .pane_mut()
+        .session
+        .feed(b"nts/Developer/landing-pages/linen");
+    rt.state.refresh();
+    rt.frame(0.0);
+    assert!(
+        rt.find("suggest-0").is_none(),
+        "accepted suggestion disappears"
+    );
+}
+
+fn enter_key(shift: bool) -> KeyEvent {
+    KeyEvent {
+        key: Key::Enter,
+        mods: Mods {
+            shift,
+            ..Mods::default()
+        },
+    }
+}
+
+#[test]
+fn search_scans_whole_scrollback_in_bounded_steps() {
+    let mut rt = configured_runtime();
+    rt.update(|s, _| {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice("CAFÉ Naïve NEEDLE\r\n".as_bytes());
+        for n in 0..12_000 {
+            bytes.extend_from_slice(format!("filler row {n}\r\n").as_bytes());
+        }
+        s.pane_mut().session.feed(&bytes);
+        s.refresh();
+    });
+    rt.frame(0.0);
+    assert!(rt.state.pane().session.history_rows() > 11_000);
+
+    rt.update(|s, _| {
+        s.search = Some(crate::state::Search {
+            query: String::from("café naïve"),
+            ..crate::state::Search::default()
+        });
+        s.find_matches();
+    });
+    rt.frame(0.1);
+
+    let viewport_before = rt.state.pane().viewport_top_cache;
+    rt.key(enter_key(false));
+    rt.frame(0.2);
+
+    let search = rt.state.search.as_ref().expect("search open");
+    assert!(search.remaining > 0, "first step leaves the scan pending");
+    assert!(search.hits.is_empty(), "the only match is in the first row");
+    assert_eq!(
+        rt.state.pane().viewport_top_cache,
+        viewport_before,
+        "scanning itself never moves the viewport"
+    );
+
+    let mut frames = 0;
+    while rt
+        .state
+        .search
+        .as_ref()
+        .is_some_and(|search| search.remaining > 0)
+    {
+        rt.frame(0.2 + frames as f64 * 0.02);
+        frames += 1;
+        assert!(frames < 400, "the bounded scan finishes");
+    }
+    let search = rt.state.search.as_ref().expect("search open");
+    assert_eq!(search.hits.len(), 1, "exactly one accented match");
+    assert_eq!(search.hits[0], 0, "the match is the first row");
+    let top = rt.state.pane().viewport_top_cache;
+    assert_eq!(
+        top, 0,
+        "the viewport parks on the hit once scanning completes"
+    );
+    assert!(
+        rt.state.pane().screen.lines[0]
+            .text
+            .contains("CAFÉ Naïve NEEDLE"),
+        "parked row visible: {:?}",
+        rt.state.pane().screen.lines[0].text
+    );
+}
+
+#[test]
+fn search_navigates_hits_across_chunks_in_both_directions() {
+    let mut rt = configured_runtime();
+    rt.update(|s, _| {
+        let mut bytes = Vec::new();
+        for n in 0..2_000 {
+            if n == 100 || n == 900 || n == 1_500 {
+                bytes.extend_from_slice(format!("target hit row {n}\r\n").as_bytes());
+            } else {
+                bytes.extend_from_slice(format!("plain row {n}\r\n").as_bytes());
+            }
+        }
+        s.pane_mut().session.feed(&bytes);
+        s.refresh();
+        s.search = Some(crate::state::Search {
+            query: String::from("target hit"),
+            ..crate::state::Search::default()
+        });
+        s.find_matches();
+    });
+    rt.frame(0.0);
+
+    rt.key(enter_key(false));
+    rt.frame(0.1);
+    let mut frames = 0;
+    while rt
+        .state
+        .search
+        .as_ref()
+        .is_some_and(|search| search.remaining > 0)
+    {
+        rt.frame(0.1 + frames as f64 * 0.02);
+        frames += 1;
+        assert!(frames < 400, "scan finishes");
+    }
+    {
+        let search = rt.state.search.as_ref().expect("search open");
+        assert_eq!(search.hits.len(), 3, "hits in several scan chunks");
+        assert!(
+            search.hits[0] > search.hits[1] && search.hits[1] > search.hits[2],
+            "hits stored newest first: {:?}",
+            search.hits
+        );
+        assert_eq!(search.hit, 0, "scan parks on the newest hit");
+    }
+    let newest = rt.state.pane().viewport_top_cache;
+
+    // Shift+Enter walks toward older hits.
+    rt.key(enter_key(true));
+    rt.frame(1.0);
+    {
+        let search = rt.state.search.as_ref().expect("search open");
+        assert_eq!(search.hit, 1);
+    }
+    assert_ne!(
+        rt.state.pane().viewport_top_cache,
+        newest,
+        "viewport follows the older hit"
+    );
+
+    rt.key(enter_key(true));
+    rt.frame(2.0);
+    assert_eq!(rt.state.search.as_ref().unwrap().hit, 2);
+
+    // One more backward step wraps to the newest hit.
+    rt.key(enter_key(true));
+    rt.frame(3.0);
+    assert_eq!(rt.state.search.as_ref().unwrap().hit, 0);
+
+    // Enter walks forward again: from the newest it wraps to the oldest.
+    rt.key(enter_key(false));
+    rt.frame(4.0);
+    assert_eq!(rt.state.search.as_ref().unwrap().hit, 2);
+    rt.key(enter_key(false));
+    rt.frame(5.0);
+    assert_eq!(rt.state.search.as_ref().unwrap().hit, 1);
+
+    let (index, count) = rt.state.search_position();
+    assert_eq!(count, 3);
+    assert_eq!(index, 1, "display positions count from the oldest hit");
+}
+
+#[test]
+fn search_scan_cancels_on_query_edit_output_resize_and_pane_switch() {
+    let mut rt = configured_runtime();
+    rt.update(|s, _| {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice("needle at top\r\n".as_bytes());
+        for n in 0..4_000 {
+            bytes.extend_from_slice(format!("filler {n}\r\n").as_bytes());
+        }
+        s.pane_mut().session.feed(&bytes);
+        s.refresh();
+        s.search = Some(crate::state::Search {
+            query: String::from("needle"),
+            ..crate::state::Search::default()
+        });
+        s.next_match(true);
+        assert!(
+            s.search.as_ref().unwrap().remaining > 0,
+            "a single scan step leaves most rows unscanned"
+        );
+    });
+
+    // Editing the query cancels the scan.
+    rt.update(|s, _| {
+        if let Some(search) = &mut s.search {
+            search.query.push('x');
+        }
+        s.find_matches();
+    });
+    rt.frame(0.1);
+    {
+        let search = rt.state.search.as_ref().unwrap();
+        assert_eq!(search.remaining, 0, "edited query invalidates the scan");
+        assert!(search.source.is_none());
+        assert!(search.hits.is_empty());
+    }
+
+    // Output arriving mid-scan cancels through the revision: the scan never finishes with
+    // its source intact.
+    rt.update(|s, _| {
+        if let Some(search) = &mut s.search {
+            search.query = String::from("needle");
+        }
+        s.next_match(true);
+    });
+    rt.update(|s, _| {
+        s.pane_mut().session.feed(b"new output mid-scan\r\n");
+    });
+    rt.frame(0.3);
+    {
+        let search = rt.state.search.as_ref().unwrap();
+        assert!(search.source.is_none(), "output invalidates the scan");
+        assert_eq!(search.remaining, 0);
+        assert!(search.hits.is_empty());
+    }
+
+    // Resize invalidates too.
+    rt.update(|s, _| {
+        s.next_match(true);
+    });
+    rt.update(|s, _| {
+        let rows = s.pane().session.rows;
+        let cols = s.pane().session.cols;
+        s.pane_mut()
+            .session
+            .resize(cols.saturating_sub(10), rows, 8, 17);
+    });
+    rt.frame(0.5);
+    assert!(
+        rt.state.search.as_ref().unwrap().source.is_none(),
+        "resize invalidates the scan"
+    );
+
+    // Switching panes invalidates.
+    rt.update(|s, _| {
+        s.next_match(true);
+    });
+    rt.update(|s, _| {
+        s.split();
+    });
+    rt.frame(0.7);
+    assert!(
+        rt.state.search.as_ref().unwrap().source.is_none(),
+        "pane switch invalidates the scan"
+    );
+}
+
+#[test]
+fn search_in_alternate_screen_only_sees_alternate_text() {
+    let mut rt = configured_runtime();
+    rt.update(|s, _| {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice("primary-only-needle\r\n".as_bytes());
+        for n in 0..200 {
+            bytes.extend_from_slice(format!("filler {n}\r\n").as_bytes());
+        }
+        bytes.extend_from_slice(b"\x1b[?1049h");
+        bytes.extend_from_slice(b"alt screen contents\r\n");
+        s.pane_mut().session.feed(&bytes);
+        s.refresh();
+    });
+    // Let layout settle so no resize revision invalidates the scan mid-test.
+    for frame in 0..5 {
+        rt.frame(frame as f64 * 0.02);
+    }
+    rt.update(|s, _| {
+        s.search = Some(crate::state::Search {
+            query: String::from("needle"),
+            ..crate::state::Search::default()
+        });
+        s.next_match(true);
+        while s.advance_search() {}
+    });
+    assert!(
+        rt.state.search.as_ref().unwrap().hits.is_empty(),
+        "primary scrollback is invisible while the alternate screen is live"
+    );
+    assert_eq!(rt.state.search.as_ref().unwrap().remaining, 0);
+
+    rt.update(|s, _| {
+        s.pane_mut().session.feed(b"alt needle row\r\n");
+        s.next_match(true);
+        while s.advance_search() {}
+    });
+    assert_eq!(
+        rt.state.search.as_ref().unwrap().hits.len(),
+        1,
+        "the alternate screen's own rows are searched: {:?}",
+        rt.state
+            .search
+            .as_ref()
+            .map(|search| (search.hits.clone(), search.source))
+    );
+}
+
+#[test]
+fn settings_scrollback_controls_apply_live_to_existing_and_new_panes() {
+    let mut rt = configured_runtime();
+    rt.key(command_key(Key::Command(',')));
+    rt.frame(0.0);
+    assert!(rt.shared_window_keys().contains(&"settings"));
+    rt.update(|s, _| {
+        s.settings_edit.replace_text("scrollback");
+        s.settings_query = String::from("scrollback");
+    });
+    rt.with_window("settings", |settings| {
+        settings.frame(0.2);
+        for key in [
+            "scrollback-bytes",
+            "scrollback-lines",
+            "scrollback-compression",
+        ] {
+            assert!(settings.find(key).is_some(), "control {key} renders");
+        }
+
+        // The byte-limit picker lists presets, checks the current 64 MiB, and applies a pick.
+        let (x, y) = settings.find("scrollback-bytes").expect("bytes button");
+        settings.pointer_down(x, y);
+        settings.pointer_up(x, y);
+        settings.frame(0.3);
+        let menu = settings.popup_menu().expect("bytes popup menu");
+        assert!(
+            menu_item(menu, "preset-16777216")
+                .title()
+                .contains("16 MiB")
+        );
+        assert!(
+            menu_item(menu, "preset-67108864").is_checked(),
+            "64 MiB starts checked"
+        );
+        assert!(menu_item(menu, "unlimited").title().contains("Unlimited"));
+        settings.resolve_popup(Some("preset-16777216")).unwrap();
+        settings.frame(0.4);
+        assert_eq!(
+            settings.state.config.scrollback_limit_bytes,
+            Some(16 * 1024 * 1024)
+        );
+
+        // The line-limit picker checks Unlimited by default and applies a numeric pick.
+        let (x, y) = settings.find("scrollback-lines").expect("lines button");
+        settings.pointer_down(x, y);
+        settings.pointer_up(x, y);
+        settings.frame(0.5);
+        let menu = settings.popup_menu().expect("lines popup menu");
+        assert!(
+            menu_item(menu, "unlimited").is_checked(),
+            "lines start unlimited"
+        );
+        assert_eq!(menu_item(menu, "preset-10000").title(), "10,000");
+        settings.resolve_popup(Some("preset-10000")).unwrap();
+        settings.frame(0.6);
+        assert_eq!(settings.state.config.scrollback_limit_lines, Some(10_000));
+
+        // Cancelling a menu does nothing.
+        let (x, y) = settings.find("scrollback-lines").expect("lines button");
+        settings.pointer_down(x, y);
+        settings.pointer_up(x, y);
+        settings.frame(0.7);
+        assert!(settings.popup_menu().is_some());
+        settings.resolve_popup(None).unwrap();
+        settings.frame(0.8);
+        assert_eq!(settings.state.config.scrollback_limit_lines, Some(10_000));
+
+        // The compression switch toggles the preference.
+        assert!(settings.state.config.scrollback_compression);
+        let (x, y) = settings
+            .find("scrollback-compression")
+            .expect("compression switch");
+        settings.pointer_down(x, y);
+        settings.pointer_up(x, y);
+        settings.frame(0.9);
+        assert!(
+            !settings.state.config.scrollback_compression,
+            "switch toggles compression off"
+        );
+    })
+    .expect("settings window");
+
+    // Existing panes pick the new limits up live.
+    rt.frame(1.0);
+    rt.update(|s, _| {
+        let mut bytes = Vec::new();
+        for n in 0..12_000 {
+            bytes.extend_from_slice(format!("settings prune row {n}\r\n").as_bytes());
+        }
+        s.pane_mut().session.feed(&bytes);
+    });
+    rt.frame(1.1);
+    assert!(
+        rt.state.pane().session.history_rows() < 11_000,
+        "the 10,000-line limit prunes live: {}",
+        rt.state.pane().session.history_rows()
+    );
+
+    // The existing pane picked up both limits live.
+    assert_eq!(
+        rt.state.panes[0].session.scrollback_limits(),
+        (Some(16 * 1024 * 1024), Some(10_000)),
+        "existing pane limits apply live"
+    );
+
+    // New panes start with the configured limits too, and Unlimited restores growth.
+    rt.update(|s, _| {
+        s.split();
+    });
+    rt.frame(1.15);
+    assert_eq!(
+        rt.state.pane().session.scrollback_limits(),
+        (Some(16 * 1024 * 1024), Some(10_000)),
+        "newly split pane starts with the configured limits"
+    );
+    rt.update(|s, _| {
+        s.update_config(|config| {
+            config.scrollback_limit_lines = None;
+            config.scrollback_limit_bytes = None;
+        });
+    });
+    rt.frame(1.2);
+    rt.update(|s, _| {
+        let mut bytes = Vec::new();
+        for n in 0..11_000 {
+            bytes.extend_from_slice(format!("unlimited row {n}\r\n").as_bytes());
+        }
+        s.pane_mut().session.feed(&bytes);
+    });
+    rt.frame(1.3);
+    assert!(
+        rt.state.pane().session.history_rows() > 10_500,
+        "unlimited lines keeps everything: {}",
+        rt.state.pane().session.history_rows()
+    );
 }

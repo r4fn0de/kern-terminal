@@ -51,6 +51,7 @@ impl Selection {
 pub(crate) struct TabMeta {
     pub(crate) custom_name: Option<String>,
     pub(crate) pinned: bool,
+    pub(crate) pin_changed: bool,
     pub(crate) last_activity: Instant,
     pub(crate) last_output: Option<Instant>,
     pub(crate) unread: bool,
@@ -61,6 +62,7 @@ impl TabMeta {
         Self {
             custom_name: None,
             pinned: false,
+            pin_changed: false,
             last_activity: Instant::now(),
             last_output: None,
             unread: false,
@@ -91,8 +93,10 @@ pub(crate) struct Pane {
     pub(crate) motion_id: u64,
     /// The command block whose prompt row is hovered.
     pub(crate) hovered_prompt: Option<usize>,
-    /// Scrollback-wide command output selection: absolute [start, end) plus its captured text.
-    pub(crate) block_selection: Option<(usize, usize, String)>,
+    /// Scrollback-wide command output selection: stable block id plus its captured text.
+    pub(crate) block_selection: Option<(usize, String)>,
+    /// The selected block's current row range, resolved once per refresh.
+    pub(crate) block_selection_rows: Option<(usize, usize)>,
     /// Viewport top cached once per refresh so cell painting never re-enters ghostty.
     pub(crate) viewport_top_cache: usize,
 }
@@ -102,6 +106,21 @@ impl Pane {
     pub(crate) fn refresh_screen(&mut self) {
         self.screen = self.session.snapshot();
         self.viewport_top_cache = self.session.viewport_top();
+        self.block_selection_rows = self.block_selection.as_ref().and_then(|(id, _)| {
+            self.session
+                .iter_blocks()
+                .find(|block| block.id == *id)
+                .and_then(|block| block.end.map(|end| (block.start, end)))
+        });
+        if self.block_selection.is_some() && self.block_selection_rows.is_none() {
+            self.block_selection = None;
+        }
+        let hover_expired = self
+            .hovered_prompt
+            .is_some_and(|id| !self.session.iter_blocks().any(|block| block.id == id));
+        if hover_expired {
+            self.hovered_prompt = None;
+        }
         if self.session.alt_screen() || self.session.mouse_tracking() {
             self.block_selection = None;
             self.hovered_prompt = None;
@@ -118,6 +137,8 @@ pub struct State {
     pub(crate) renaming_group: Option<usize>,
     pub(crate) rename_edit: TextEdit,
     pub(crate) keys: Keys,
+    /// Shell history from disk for inline completion.
+    pub(crate) history: crate::history::HistoryCache,
     /// Kept from `setup` so a new tab can start its shell and wake the app.
     pub(crate) waker: Option<Waker>,
     /// Whether deferred restored shells are being started one at a time.
@@ -217,12 +238,18 @@ pub struct State {
 pub(crate) struct Search {
     pub(crate) query: String,
     pub(crate) current: usize,
-    /// Matching history rows (absolute from the top of the scrollback), scanned on Enter.
+    /// Matching history rows, newest first: appending older rows never moves a chosen hit.
     pub(crate) hits: Vec<usize>,
     /// The hit parked in the viewport.
     pub(crate) hit: usize,
-    /// The query `hits` was scanned for; a different query invalidates them.
+    /// The query `hits` is scanned for; a different query invalidates them.
     pub(crate) scanned: String,
+    /// The pane and history revision the scan belongs to, or `None` before/after scanning.
+    pub(crate) source: Option<(u64, u64)>,
+    /// Scanning covers rows `[0, remaining)`, newest first; zero once finished.
+    pub(crate) remaining: usize,
+    /// The lowercased query matched against lowercased rows.
+    pub(crate) needle: String,
 }
 
 /// Whether a settings change can alter ghostty's snapshot or the terminal grid contents.
@@ -271,6 +298,7 @@ impl State {
             motion_id: 0,
             hovered_prompt: None,
             block_selection: None,
+            block_selection_rows: None,
             viewport_top_cache: 0,
         };
         State {
@@ -281,6 +309,7 @@ impl State {
             renaming_group: None,
             rename_edit: TextEdit::default(),
             keys: Keys::new().expect("a key encoder"),
+            history: crate::history::HistoryCache::new(),
             waker: None,
             restoring: false,
             restore_ready: cfg!(test) || rune::is_headless(),
@@ -450,9 +479,7 @@ impl State {
                 self.tab_meta_mut(group).custom_name = (!name.trim().is_empty()).then_some(name);
             }
             HostEffect::PinTab(group, pinned) => {
-                let meta = self.tab_meta_mut(group);
-                if meta.pinned != pinned {
-                    meta.pinned = pinned;
+                if self.set_group_pinned(group, pinned) {
                     tx.animated();
                 }
             }
@@ -725,6 +752,24 @@ impl State {
         self.find_matches();
     }
 
+    /// The inline history completion for the active pane's current input line, if any.
+    pub(crate) fn active_suggestion(&self) -> Option<String> {
+        let pane = self.panes.get(self.active)?;
+        let session = &pane.session;
+        if session.alt_screen() {
+            return None;
+        }
+        let typed = session.typed_line();
+        let suffix = self.history.suggest(typed)?;
+        // Only draw the ghost text once the shell has echoed the typed line, so it never
+        // sits at the previous cursor cell for a frame and jumps when the echo arrives.
+        let (x, y) = pane.screen.cursor?;
+        let line = pane.screen.lines.get(y as usize)?;
+        let (col, _) = crate::ui::terminal::visual_cell(line, x)?;
+        let before = line.cells_text(0, col as u16);
+        before.ends_with(typed).then(|| suffix.to_string())
+    }
+
     /// Answers IPC and reports whether the command should animate pane layout.
     pub(crate) fn answer_ipc_with_motion(&mut self, line: &str) -> (String, bool) {
         let mut animate = false;
@@ -937,62 +982,123 @@ impl State {
         }
     }
 
-    /// Moves to the next (or previous) match. The first time for a query it scans the whole
-    /// scrollback and parks the viewport on the newest hit; after that it walks the hits.
-    pub(crate) fn next_match(&mut self, forward: bool) {
-        let (fresh, hit) = match &self.search {
-            Some(search) if search.scanned != search.query => (true, 0),
-            Some(search) if !search.hits.is_empty() => {
-                let n = search.hits.len();
-                (
-                    false,
-                    if forward {
-                        (search.hit + 1) % n
-                    } else {
-                        (search.hit + n - 1) % n
-                    },
-                )
-            }
-            _ => return,
-        };
-        if fresh {
-            self.scan_history();
-        } else if let Some(search) = &mut self.search {
-            search.hit = hit;
+    /// Drops scan state that no longer matches the query or the pane it scanned,
+    /// preserving the query itself.
+    pub(crate) fn invalidate_search(&mut self) {
+        if let Some(search) = &mut self.search {
+            search.scanned = String::new();
+            search.needle = String::new();
+            search.hits.clear();
+            search.hit = 0;
+            search.current = 0;
+            search.remaining = 0;
+            search.source = None;
         }
-        let Some(&row) = self
-            .search
-            .as_ref()
-            .and_then(|search| search.hits.get(search.hit))
-        else {
+    }
+
+    fn search_is_stale(&self) -> bool {
+        let Some(search) = &self.search else {
+            return false;
+        };
+        if search.scanned != search.query {
+            return true;
+        }
+        search.source.is_some_and(|(motion, revision)| {
+            let pane = self.pane();
+            pane.motion_id != motion || pane.session.history_revision != revision
+        })
+    }
+
+    fn invalidate_stale_search(&mut self) {
+        if self.search_is_stale() {
+            self.invalidate_search();
+        }
+    }
+
+    /// Moves to the next (or previous) match. The first Enter for a query starts a bounded
+    /// newest-first scrollback scan; later Enters walk the hits gathered so far.
+    pub(crate) fn next_match(&mut self, forward: bool) {
+        self.invalidate_stale_search();
+        let Some(search) = &self.search else {
             return;
         };
+        if search.query.is_empty() {
+            return;
+        }
+        if search.scanned != search.query {
+            let Some(search) = &mut self.search else {
+                return;
+            };
+            let pane = &self.panes[self.active];
+            search.scanned.clone_from(&search.query);
+            search.needle = search.query.to_lowercase();
+            search.source = Some((pane.motion_id, pane.session.history_revision));
+            search.remaining = pane.session.history_rows() + usize::from(pane.session.rows);
+            search.hits.clear();
+            search.hit = 0;
+            self.advance_search();
+            return;
+        }
+        if search.hits.is_empty() {
+            return;
+        }
+        let n = search.hits.len();
+        // Hits are newest first: forward walks toward newer rows, backward toward older.
+        let hit = if forward {
+            (search.hit + n - 1) % n
+        } else {
+            (search.hit + 1) % n
+        };
+        let row = search.hits[hit];
+        if let Some(search) = &mut self.search {
+            search.hit = hit;
+        }
         self.park_on(row);
     }
 
-    /// Scans the scrollback once for the query and keeps the matching history rows.
-    fn scan_history(&mut self) {
-        let Some(query) = self.search.as_ref().map(|search| search.query.clone()) else {
-            return;
+    /// Reads one bounded chunk of unscanned history, newest rows first. Returns whether the
+    /// label, hits or position changed, or the scan finished or was cancelled.
+    pub(crate) fn advance_search(&mut self) -> bool {
+        let Some(search) = &mut self.search else {
+            return false;
         };
-        let needle = query.to_lowercase();
-        if needle.is_empty() {
-            return;
+        let pane = &self.panes[self.active];
+        let source = Some((pane.motion_id, pane.session.history_revision));
+        if search.source != source || search.scanned != search.query {
+            if search.source.is_some() {
+                self.invalidate_search();
+                return true;
+            }
+            return false;
         }
-        let (screen, top) = self.pane_mut().session.history_snapshot();
-        let hits: Vec<usize> = screen
-            .lines
-            .iter()
-            .enumerate()
-            .filter(|(_, line)| line.text.to_lowercase().contains(&needle))
-            .map(|(index, _)| top + index)
-            .collect();
-        if let Some(search) = &mut self.search {
-            search.scanned = query;
-            search.hits = hits;
-            // Start on the newest hit, nearest the prompt the user is looking at.
-            search.hit = search.hits.len().saturating_sub(1);
+        if search.remaining == 0 || search.needle.is_empty() {
+            return false;
         }
+        let cols = usize::from(pane.session.cols).max(1);
+        let rows = (32768usize / cols).clamp(1, 256);
+        let end = search.remaining;
+        let start = end.saturating_sub(rows);
+        let Some(text) = pane.session.text_between(start, end) else {
+            self.invalidate_search();
+            return true;
+        };
+        let before = search.hits.len();
+        let needle = &search.needle;
+        search.hits.extend(
+            text.lines()
+                .enumerate()
+                .filter(|(_, line)| line.to_lowercase().contains(needle))
+                .map(|(index, _)| start + index),
+        );
+        search.hits[before..].reverse();
+        search.remaining = start;
+        let added = search.hits.len() != before;
+        if before == 0
+            && let Some(&row) = search.hits.first()
+        {
+            self.park_on(row);
+        }
+        added || start == 0
     }
 
     /// Scrolls the viewport so history row `row` sits a third of the way down, then re-reads it.
@@ -1014,11 +1120,12 @@ impl State {
         }
     }
 
-    /// The match the search bar shows: position and count, from the history scan once it ran.
+    /// The match the search bar shows: position and count, oldest first for display even
+    /// though hits are stored newest first.
     pub(crate) fn search_position(&self) -> (usize, usize) {
         match &self.search {
             Some(search) if search.scanned == search.query && !search.hits.is_empty() => {
-                (search.hit, search.hits.len())
+                (search.hits.len() - 1 - search.hit, search.hits.len())
             }
             Some(search) => (search.current, self.matches.len()),
             None => (0, 0),
@@ -1027,6 +1134,7 @@ impl State {
 
     /// Collects every place the query appears in the viewport, for highlighting.
     pub(crate) fn find_matches(&mut self) {
+        self.invalidate_stale_search();
         self.matches.clear();
         let Some(query) = self.search.as_ref().map(|search| search.query.clone()) else {
             return;
@@ -1034,12 +1142,6 @@ impl State {
         let needle = query.to_lowercase();
         if needle.is_empty() {
             return;
-        }
-        if let Some(search) = &mut self.search
-            && search.scanned != search.query
-        {
-            search.hits.clear();
-            search.hit = 0;
         }
         let mut found = Vec::new();
         for (y, line) in self.pane().screen.lines.iter().enumerate() {
@@ -1115,9 +1217,14 @@ impl State {
         self.tabs.entry(group).or_insert_with(TabMeta::new)
     }
 
-    pub(crate) fn toggle_pin_group(&mut self, group: usize) {
+    pub(crate) fn set_group_pinned(&mut self, group: usize, pinned: bool) -> bool {
         let meta = self.tab_meta_mut(group);
-        meta.pinned = !meta.pinned;
+        if meta.pinned == pinned {
+            return false;
+        }
+        meta.pinned = pinned;
+        meta.pin_changed = true;
+        true
     }
 
     pub(crate) fn begin_rename_group(&mut self, group: usize) {
@@ -1204,6 +1311,10 @@ impl State {
             session.apply_theme(dark, fg, bg, cursor, ansi);
         }
         session.apply_cursor_prefs(self.config.cursor_style, self.config.cursor_blink);
+        session.apply_scrollback(
+            self.config.scrollback_limit_bytes,
+            self.config.scrollback_limit_lines,
+        );
         session.seed_cwd(cwd);
         let same_group = group == self.active_group();
         if !fit || !same_group {
@@ -1261,6 +1372,7 @@ impl State {
             motion_id: self.next_pane_id,
             hovered_prompt: None,
             block_selection: None,
+            block_selection_rows: None,
             viewport_top_cache: 0,
         };
         self.next_pane_id = self.next_pane_id.wrapping_add(1);
@@ -2138,7 +2250,7 @@ impl State {
     }
 
     pub(crate) fn selected_text(&self) -> String {
-        if let Some((_, _, text)) = &self.pane().block_selection {
+        if let Some((_, text)) = &self.pane().block_selection {
             return text.clone();
         }
         let Some(sel) = self.pane().selection else {
@@ -2272,12 +2384,24 @@ pub(crate) fn apply_config(s: &mut State, config: Config) {
     }
     s.zoom = config.zoom;
     s.cell[1] = terminal_line_height(config.font_size, config.zoom, config.line_height);
+    let mut scrollback_changed = false;
     for pane in &mut s.panes {
         pane.session
             .apply_cursor_prefs(config.cursor_style, config.cursor_blink);
+        if pane
+            .session
+            .apply_scrollback(config.scrollback_limit_bytes, config.scrollback_limit_lines)
+        {
+            pane.selection = None;
+            pane.refresh_screen();
+            scrollback_changed = true;
+        }
     }
     s.config = config;
     s.fit_all();
+    if scrollback_changed {
+        s.find_matches();
+    }
 }
 
 /// Rebuilds the saved window frame as the placement the app reopens at.

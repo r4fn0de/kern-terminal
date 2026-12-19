@@ -5,6 +5,7 @@
 
 mod config;
 mod fsutil;
+mod history;
 mod input;
 mod ipc;
 mod keymap;
@@ -210,10 +211,17 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
 
     if let Some(search) = &s.search {
         let (index, count) = s.search_position();
+        let pending = search.remaining > 0;
         let label = if search.query.is_empty() {
             String::from("Search…")
         } else if count == 0 {
-            format!("{}   no results", search.query)
+            if pending {
+                format!("{}   Searching…", search.query)
+            } else {
+                format!("{}   no results", search.query)
+            }
+        } else if pending {
+            format!("{}   {}/{}…", search.query, index + 1, count)
         } else {
             format!("{}   {}/{}", search.query, index + 1, count)
         };
@@ -355,6 +363,7 @@ fn notify_status(summary: &ProgramSummary) {
 
 fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
+    s.history.refresh();
     let requests: Vec<ipc::Request> = s.ipc.as_ref().map(ipc::Server::drain).unwrap_or_default();
     for request in requests {
         let (response, animates_panes) = s.answer_ipc_with_motion(&request.line);
@@ -386,6 +395,9 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     }
     let active_group = s.active_group();
     let plugins_enabled = s.config.plugins_enabled;
+    let compression_enabled = s.config.scrollback_compression;
+    let compression_now = std::time::Instant::now();
+    let mut compression_budget = true;
     let mut icon_changed = false;
     for i in 0..s.panes.len() {
         let group = s.panes[i].group;
@@ -394,7 +406,8 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             s.panes[i].session.capture_plugin_output = s.plugins.wants_output_capture();
         }
         changed |= s.panes[i].session.refresh_foreground_command();
-        if s.panes[i].session.drain() {
+        let drained = s.panes[i].session.drain();
+        if drained {
             if i == s.active && STARTUP.get().is_some() {
                 FIRST_OUTPUT.call_once(|| startup_mark("output"));
                 if s.panes[i].session.prompt_started() {
@@ -410,6 +423,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                 .or_insert_with(|| crate::state::TabMeta {
                     custom_name: None,
                     pinned: false,
+                    pin_changed: false,
                     last_activity: now,
                     last_output: None,
                     unread: false,
@@ -426,6 +440,46 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             if group == active_group {
                 s.panes[i].refresh_screen();
             }
+            if i == s.active {
+                s.find_matches();
+            }
+        }
+        if let Some(deadline) = s.panes[i].session.render_hold_deadline() {
+            let now = std::time::Instant::now();
+            if now >= deadline {
+                s.panes[i].session.expire_render_hold();
+                if group == active_group {
+                    s.panes[i].refresh_screen();
+                }
+                changed = true;
+            } else {
+                tx.wake_after(deadline - now);
+            }
+        }
+        if let Some(wait) = s.panes[i].session.tick_kitty_animations() {
+            tx.wake_after(wait.max(std::time::Duration::from_millis(1)));
+            if group == active_group {
+                s.panes[i].refresh_screen();
+            }
+            changed = true;
+        }
+        if s.panes[i].session.take_history_cleared() {
+            s.panes[i].selection = None;
+            s.panes[i].block_selection = None;
+            s.panes[i].hovered_prompt = None;
+            s.panes[i].refresh_screen();
+            if i == s.active {
+                s.invalidate_search();
+                s.find_matches();
+            }
+            changed = true;
+        }
+        if let Some(wait) = s.panes[i].session.poll_compression(
+            compression_enabled,
+            compression_now,
+            &mut compression_budget,
+        ) {
+            tx.wake_after(wait);
         }
         let title = s.panes[i].session.title.clone();
         if title != s.panes[i].title {
@@ -531,6 +585,10 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                 notify(&title, &body);
             }
         }
+    }
+    changed |= s.advance_search();
+    if s.search.as_ref().is_some_and(|search| search.remaining > 0) {
+        tx.wake_after(std::time::Duration::from_millis(1));
     }
     for (&group, meta) in &mut s.tabs {
         if let Some(at) = meta.last_output {

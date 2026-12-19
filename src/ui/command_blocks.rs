@@ -312,13 +312,10 @@ impl State {
                     }
                 }
                 "select-output" => {
-                    if let Some(output) = output_text(s, index, target.block)
-                        && let Some((start, end)) = block(&s.panes[index], target.block)
-                            .map(|block| (block.start, block.end.unwrap_or(block.start)))
-                    {
+                    if let Some(output) = output_text(s, index, target.block) {
                         let pane = &mut s.panes[index];
                         pane.selection = None;
-                        pane.block_selection = Some((start, end, output));
+                        pane.block_selection = Some((target.block, output));
                         s.sel_anchor = None;
                         if index == s.active {
                             s.refresh();
