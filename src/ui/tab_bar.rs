@@ -4,7 +4,7 @@ use rune_kit::Kit;
 use crate::config::TabLayout;
 use crate::program_status::ProgramState;
 use crate::state::State;
-use crate::theme::{chrome_palette, elevate_selected};
+use crate::theme::{chrome_palette, color, elevate_selected};
 use crate::ui::icons::{close_icon, plus_icon, settings_icon};
 use crate::ui::sidebar::{
     group_icon, group_osc_progress, group_program_status, group_working, osc_progress_icon,
@@ -177,12 +177,20 @@ fn horizontal_tab(s: &State, group: usize, tab_count: usize, k: &Kit) -> El {
         .gap(7.0)
         .center_y()
         .fill(if active {
-            pal.row_selected
+            if k.dark {
+                color([44, 44, 50])
+            } else {
+                color([255, 255, 255])
+            }
         } else {
             Color::TRANSPARENT
         })
         .hover(if active {
-            pal.row_selected_hover
+            if k.dark {
+                color([52, 52, 58])
+            } else {
+                color([255, 255, 255])
+            }
         } else {
             pal.row_hover
         })
@@ -226,7 +234,11 @@ fn horizontal_tab(s: &State, group: usize, tab_count: usize, k: &Kit) -> El {
     let tab = tab.border(
         1.0,
         if active {
-            pal.row_selected_border
+            if k.dark {
+                Color::WHITE.alpha(0.18)
+            } else {
+                Color::BLACK.alpha(0.16)
+            }
         } else {
             Color::TRANSPARENT
         },

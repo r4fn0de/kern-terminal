@@ -5,7 +5,7 @@ use rune::{
     Color, El, Key, KeyEvent, PopupItem, PopupMenu, ScrollSpec, SystemMaterial, TextStyle, Tx, col,
     el, row, text,
 };
-use rune_kit::{Button, ControlSize, Kit, SegmentedControl, Switch, TextInput};
+use rune_kit::{Button, ControlSize, Kit, SegmentedControl, SegmentedMetrics, Switch, TextInput};
 
 use crate::State;
 use crate::config::{CommandIndicators, Config, CursorShape, TabLayout, ThemeMode};
@@ -525,6 +525,23 @@ fn scrollback_limit_control(
         .key(key)
         .label(accessible)
 }
+/// The width at which a segmented control's labels all read whole: with
+/// `Kit::segments_fit_labels` the kit then sizes each segment to its label instead of cutting
+/// long ones in narrow windows, where an equal share would not fit the widest label.
+fn segmented_width(labels: &[&str], k: &Kit) -> f32 {
+    let metrics = SegmentedMetrics::kit(k);
+    let font = TextStyle {
+        line_height: k.text_size(13.0),
+        ..k.ty.ui
+    };
+    let text: f32 = labels
+        .iter()
+        .map(|label| rune::text::measure(label, &[], font, None).0)
+        .sum();
+    let count = labels.len().max(1) as f32;
+    text + 2.0 * metrics.padding_x * count + 2.0 * metrics.inset + metrics.gap * (count - 1.0) + 2.0
+}
+
 fn control_for(spec: &RowSpec, s: &State, k: &Kit) -> El {
     match spec.control {
         ControlKind::ConfigPath => text("~/.config/kern/config.conf")
@@ -605,9 +622,13 @@ fn control_for(spec: &RowSpec, s: &State, k: &Kit) -> El {
                 Some("JetBrains Mono") => 3,
                 _ => 0,
             };
-            SegmentedControl::new(&["System", "SF Mono", "Menlo", "JetBrains"], Some(index))
+            let labels = ["System", "SF Mono", "Menlo", "JetBrains"];
+            let mut fit_k = k.clone();
+            fit_k.segments_fit_labels = true;
+            let width = segmented_width(&labels, &fit_k);
+            SegmentedControl::new(&labels, Some(index))
                 .label("Font family")
-                .fit()
+                .width(Some(width))
                 .on_pick(|s: &mut State, index, _tx| {
                     let font = match index {
                         1 => Some(String::from("SF Mono")),
@@ -617,7 +638,7 @@ fn control_for(spec: &RowSpec, s: &State, k: &Kit) -> El {
                     };
                     s.update_config(|config| config.font = font);
                 })
-                .build(k)
+                .build(&fit_k)
         }
         ControlKind::FontSize => {
             let size = s.config.font_size.round() as i32;
@@ -646,23 +667,24 @@ fn control_for(spec: &RowSpec, s: &State, k: &Kit) -> El {
                 700 => 4,
                 _ => 1,
             };
-            SegmentedControl::new(
-                &["Light", "Regular", "Medium", "Semibold", "Bold"],
-                Some(index),
-            )
-            .label("Font weight")
-            .fit()
-            .on_pick(|s: &mut State, index, _tx| {
-                let weight = match index {
-                    0 => 300.0,
-                    2 => 500.0,
-                    3 => 600.0,
-                    4 => 700.0,
-                    _ => 400.0,
-                };
-                s.update_config(|config| config.font_weight = weight);
-            })
-            .build(k)
+            let labels = ["Light", "Regular", "Medium", "Semibold", "Bold"];
+            let mut fit_k = k.clone();
+            fit_k.segments_fit_labels = true;
+            let width = segmented_width(&labels, &fit_k);
+            SegmentedControl::new(&labels, Some(index))
+                .label("Font weight")
+                .width(Some(width))
+                .on_pick(|s: &mut State, index, _tx| {
+                    let weight = match index {
+                        0 => 300.0,
+                        2 => 500.0,
+                        3 => 600.0,
+                        4 => 700.0,
+                        _ => 400.0,
+                    };
+                    s.update_config(|config| config.font_weight = weight);
+                })
+                .build(&fit_k)
         }
         ControlKind::LineHeight => {
             let value = format!("{:.2}×", s.config.line_height);
@@ -795,35 +817,39 @@ fn control_for(spec: &RowSpec, s: &State, k: &Kit) -> El {
 }
 
 fn setting_row(spec: &RowSpec, s: &State, k: &Kit) -> El {
-    row()
+    let labels = col()
+        .gap(2.0)
+        .child(
+            text(spec.title)
+                .font(TextStyle::new(13.0, 500.0))
+                .color(k.c.text_base)
+                .wrap()
+                .w_full(),
+        )
+        .child(
+            text(spec.description)
+                .font(TextStyle::new(11.5, 400.0).lh(15.0))
+                .color(k.c.text_muted)
+                .wrap()
+                .w_full(),
+        );
+    let layout = if matches!(
+        spec.control,
+        ControlKind::FontFamily | ControlKind::FontWeight
+    ) {
+        col().gap(8.0).child(labels.w_full())
+    } else {
+        row()
+            .gap(14.0)
+            .center_y()
+            .child(labels.grow(1.0).shrink().min_w(0.0))
+    };
+    layout
         .key(format!("settings-row-{}", spec.key))
         .w_full()
         .min_h(52.0)
         .px(14.0)
         .py(10.0)
-        .gap(14.0)
-        .center_y()
-        .child(
-            col()
-                .grow(1.0)
-                .shrink()
-                .min_w(0.0)
-                .gap(2.0)
-                .child(
-                    text(spec.title)
-                        .font(TextStyle::new(13.0, 500.0))
-                        .color(k.c.text_base)
-                        .wrap()
-                        .w_full(),
-                )
-                .child(
-                    text(spec.description)
-                        .font(TextStyle::new(11.5, 400.0).lh(15.0))
-                        .color(k.c.text_muted)
-                        .wrap()
-                        .w_full(),
-                ),
-        )
         .child(control_for(spec, s, k))
 }
 
