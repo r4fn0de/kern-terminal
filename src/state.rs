@@ -91,6 +91,8 @@ pub(crate) struct Pane {
     pub(crate) token: std::rc::Rc<()>,
     /// Stable visual identity across pane insertion, removal and reparenting.
     pub(crate) motion_id: u64,
+    /// Zero-based visual position within the tab; drag reordering changes only this.
+    pub(crate) slot: usize,
     /// The command block whose prompt row is hovered.
     pub(crate) hovered_prompt: Option<usize>,
     /// Scrollback-wide command output selection: stable block id plus its captured text.
@@ -132,6 +134,11 @@ pub struct State {
     pub(crate) panes: Vec<Pane>,
     pub(crate) active: usize,
     pub(crate) tabs: HashMap<usize, TabMeta>,
+    /// Visual tab order: group ids in the order the user sees them. Dragging tabs reorders
+    /// only this vector; the physical pane vector never moves.
+    pub(crate) tab_order: Vec<usize>,
+    /// The live drag-and-drop insertion hint, owned by the target under the pointer.
+    pub(crate) drop_hint: Option<crate::ui::reorder::DropHint>,
     /// Binary split trees, keyed by tab group; a missing tree is one unsplit leaf.
     pub(crate) layouts: HashMap<usize, crate::pane_layout::Layout>,
     pub(crate) renaming_group: Option<usize>,
@@ -141,6 +148,8 @@ pub struct State {
     pub(crate) history: crate::history::HistoryCache,
     /// Kept from `setup` so a new tab can start its shell and wake the app.
     pub(crate) waker: Option<Waker>,
+    /// Background Git status for pane badges; see `git_status::GitMonitor`.
+    pub(crate) git: crate::git_status::GitMonitor,
     /// Whether deferred restored shells are being started one at a time.
     pub(crate) restoring: bool,
     /// Whether restoration may start in this host. Native startup waits for `on_ready`;
@@ -296,6 +305,7 @@ impl State {
             plugin_cwd: None,
             token: std::rc::Rc::new(()),
             motion_id: 0,
+            slot: 0,
             hovered_prompt: None,
             block_selection: None,
             block_selection_rows: None,
@@ -305,12 +315,15 @@ impl State {
             panes: vec![pane],
             active: 0,
             tabs: HashMap::from([(0, TabMeta::new())]),
+            tab_order: vec![0],
+            drop_hint: None,
             layouts: HashMap::new(),
             renaming_group: None,
             rename_edit: TextEdit::default(),
             keys: Keys::new().expect("a key encoder"),
             history: crate::history::HistoryCache::new(),
             waker: None,
+            git: crate::git_status::GitMonitor::default(),
             restoring: false,
             restore_ready: cfg!(test) || rune::is_headless(),
             cell: [config.font_size * 0.6, CELL_H],
@@ -1248,10 +1261,9 @@ impl State {
     }
 
     pub(crate) fn tab_raw_title(&self, group: usize) -> &str {
-        self.panes
-            .iter()
-            .find(|pane| pane.group == group)
-            .map(|pane| pane.title.as_str())
+        self.first_in_group(group)
+            .or_else(|| self.panes.iter().position(|pane| pane.group == group))
+            .map(|index| self.panes[index].title.as_str())
             .unwrap_or("")
     }
 
@@ -1323,16 +1335,26 @@ impl State {
         let split_insert = if fit && same_group {
             self.group_ordinal(self.active).map(|ordinal| {
                 let before_weights: Vec<f32> = self
-                    .panes
+                    .group_local_indexes(group)
                     .iter()
-                    .filter(|pane| pane.group == group)
-                    .map(|pane| pane.weight)
+                    .map(|index| self.panes[*index].weight)
                     .collect();
                 (ordinal, before_weights)
             })
         } else {
             None
         };
+        // Visual order bookkeeping: the new pane takes the slot after the active pane in its
+        // tab (or the first slot of a new tab) and shifts later slots up.
+        let slot = if same_group { self.pane().slot + 1 } else { 0 };
+        for pane in &mut self.panes {
+            if pane.group == group && pane.slot >= slot {
+                pane.slot += 1;
+            }
+        }
+        if !self.tab_order.contains(&group) {
+            self.tab_order.push(group);
+        }
         let at = if same_group {
             self.active + 1
         } else {
@@ -1370,6 +1392,7 @@ impl State {
             plugin_cwd: None,
             token: std::rc::Rc::new(()),
             motion_id: self.next_pane_id,
+            slot,
             hovered_prompt: None,
             block_selection: None,
             block_selection_rows: None,
@@ -1443,7 +1466,9 @@ impl State {
             return;
         };
         let waker = self.waker.take();
+        self.tab_order = vec![first.id];
         self.panes[0].group = first.id;
+        self.panes[0].slot = 0;
         self.panes[0].weight = first.panes[0].weight.clamp(0.2, 8.0);
         self.panes[0]
             .session
@@ -1462,7 +1487,7 @@ impl State {
                     .session
                     .set_resume(pane.resume.clone());
             }
-            self.tab_meta_mut(tab.id);
+            self.tab_meta_mut(tab.id).pinned = tab.pinned;
             let weights: Vec<f32> = tab.panes.iter().map(|pane| pane.weight).collect();
             let count = tab.panes.len();
             if count > 1 {
@@ -1641,7 +1666,13 @@ impl State {
         if let Some(layout) = self.layouts.get_mut(&closed_group) {
             layout.remove(closed_ordinal);
         }
+        let closed_slot = self.panes[closed_index].slot;
         self.panes.remove(closed_index);
+        for pane in &mut self.panes {
+            if pane.group == closed_group && pane.slot > closed_slot {
+                pane.slot -= 1;
+            }
+        }
         self.reindex_pending_shells();
         let group_indexes = self.group_local_indexes(closed_group);
         if group_indexes.is_empty() {
@@ -1665,7 +1696,28 @@ impl State {
         }
         if group_indexes.is_empty() {
             self.pane_motion_instant.set(true);
-            if self.active >= self.panes.len() {
+            // Focus the neighboring tab in visible order at the closed tab's former position,
+            // falling back to the previous one.
+            let position = self
+                .tab_order
+                .iter()
+                .position(|group| *group == closed_group)
+                .unwrap_or(0);
+            self.tab_order.retain(|group| *group != closed_group);
+            let neighbor = self
+                .tab_order
+                .get(position)
+                .or_else(|| {
+                    position
+                        .checked_sub(1)
+                        .and_then(|at| self.tab_order.get(at))
+                })
+                .copied();
+            if let Some(group) = neighbor
+                && let Some(index) = self.first_in_group(group)
+            {
+                self.active = index;
+            } else if self.active >= self.panes.len() {
                 self.active = self.panes.len() - 1;
             }
         } else {
@@ -1761,9 +1813,62 @@ impl State {
 
     /// Focuses the first pane of a tab.
     pub(crate) fn select_group(&mut self, group: usize) {
-        if let Some(index) = self.panes.iter().position(|pane| pane.group == group) {
+        if let Some(index) = self
+            .first_in_group(group)
+            .or_else(|| self.panes.iter().position(|pane| pane.group == group))
+        {
             self.select(index);
         }
+    }
+
+    /// Reorders tabs by drag: the group at visual position `from` moves before or after the
+    /// one at `target` (positions in the current visible order). Physical panes never move.
+    pub(crate) fn reorder_tab(&mut self, from: usize, target: usize, after: bool) -> bool {
+        let order = self.groups();
+        let (Some(src), Some(dst)) = (
+            order.iter().position(|group| *group == from),
+            order.iter().position(|group| *group == target),
+        ) else {
+            return false;
+        };
+        if src == dst {
+            return false;
+        }
+        if !self.tab_order.contains(&from) || !self.tab_order.contains(&target) {
+            return false;
+        }
+        // The sidebar keeps pinned and unpinned tabs in separate sections: a drag may not
+        // cross between them.
+        if self.tab_layout() == crate::config::TabLayout::Sidebar {
+            let pinned = |group: usize| self.tabs.get(&group).is_some_and(|meta| meta.pinned);
+            if pinned(from) != pinned(target) {
+                return false;
+            }
+        }
+        // Positions in the pinned-sorted visible order translate back into raw tab_order
+        // positions before the insert.
+        let raw_position = |group: usize| {
+            self.tab_order
+                .iter()
+                .position(|candidate| *candidate == group)
+                .unwrap_or(0)
+        };
+        let moving = order[src];
+        let destination = order[dst];
+        let (mut src_raw, mut dst_raw) = (raw_position(moving), raw_position(destination));
+        if self.tab_layout() == crate::config::TabLayout::Sidebar {
+            // Within one pin section the visible order is the raw order filtered to that
+            // section, so raw positions compare and insert consistently.
+        }
+        let to = dst_raw + usize::from(after);
+        let to = if src_raw < to { to - 1 } else { to };
+        if src_raw == to {
+            return false;
+        }
+        self.tab_order.remove(src_raw);
+        self.tab_order.insert(to, moving);
+        let _ = (&mut src_raw, &mut dst_raw);
+        true
     }
 
     /// Focuses the next or previous tab group, wrapping at either end.
@@ -1832,15 +1937,23 @@ impl State {
         }
     }
 
-    /// The tab group ids, in the order they were opened.
+    /// The tab group ids in visible order. The sidebar surfaces pinned tabs first; the
+    /// horizontal strip and Ctrl/⌘ digit navigation follow the drag order as-is.
     pub(crate) fn groups(&self) -> Vec<usize> {
-        let mut out: Vec<usize> = Vec::new();
-        for pane in &self.panes {
-            if !out.contains(&pane.group) {
-                out.push(pane.group);
-            }
+        let mut order = self.tab_order.clone();
+        if self.tab_layout() == crate::config::TabLayout::Sidebar {
+            order.sort_by_key(|group| {
+                usize::from(!self.tabs.get(group).is_some_and(|meta| meta.pinned))
+            });
         }
-        out
+        order
+    }
+
+    /// The pane index of a tab's first visual slot, for titles, icons and tab targeting.
+    pub(crate) fn first_in_group(&self, group: usize) -> Option<usize> {
+        self.panes
+            .iter()
+            .position(|pane| pane.group == group && pane.slot == 0)
     }
 
     /// Caches the pane strip's target size for the flat absolute pane layout.

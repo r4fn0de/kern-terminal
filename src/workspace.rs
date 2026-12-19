@@ -23,6 +23,8 @@ pub struct Workspace {
 pub struct SavedTab {
     pub id: usize,
     #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
     pub panes: Vec<SavedPane>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) layout: Option<crate::pane_layout::Layout>,
@@ -57,22 +59,34 @@ impl Workspace {
     }
 
     pub fn from_state(s: &State) -> Workspace {
+        // Tabs serialize in the user's visible (drag) order — raw, not the sidebar's
+        // pinned-first view — and panes in their visual slot order inside each tab.
+        let mut flattened = 0;
+        let mut active_pane = 0;
         let tabs = s
-            .groups()
-            .into_iter()
+            .tab_order
+            .iter()
+            .copied()
             .map(|id| {
-                let panes: Vec<SavedPane> = s
-                    .panes
+                let indexes = s.group_local_indexes(id);
+                let panes: Vec<SavedPane> = indexes
                     .iter()
-                    .filter(|pane| pane.group == id)
-                    .map(|pane| SavedPane {
-                        cwd: pane.session.cwd().map(str::to_string),
-                        weight: pane.weight,
-                        resume: pane.session.resume().cloned(),
+                    .map(|index| {
+                        if *index == s.active {
+                            active_pane = flattened;
+                        }
+                        flattened += 1;
+                        let pane = &s.panes[*index];
+                        SavedPane {
+                            cwd: pane.session.cwd().map(str::to_string),
+                            weight: pane.weight,
+                            resume: pane.session.resume().cloned(),
+                        }
                     })
                     .collect();
                 SavedTab {
                     id,
+                    pinned: s.tabs.get(&id).is_some_and(|meta| meta.pinned),
                     layout: s
                         .layouts
                         .get(&id)
@@ -82,9 +96,6 @@ impl Workspace {
                 }
             })
             .collect();
-        Workspace {
-            tabs,
-            active_pane: s.active,
-        }
+        Workspace { tabs, active_pane }
     }
 }

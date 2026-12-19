@@ -32,6 +32,32 @@ Nested splits store ratios in the workspace. Pane **weights** remain part of
 the CLI and plugin API for compatibility and are used to reconstruct older
 saved layouts; they are clamped to `0.2 … 8.0`.
 
+## Dragging tabs and panes
+
+Tabs reorder by dragging: sidebar rows vertically, horizontal pills sideways. A
+thin accent line shows where the tab will land; in the sidebar, pinned tabs only
+reorder among themselves. Panes move inside their tab by dragging the pane
+header title onto another pane: dropping on the center swaps their positions,
+dropping near an edge splits the target in that direction with the dragged pane
+inside it. Neither operation restarts anything — the shell processes, scrollback
+and focus stay exactly where they are; only the visual order changes. The new
+order is saved with the workspace.
+
+## Git status
+
+When a pane's working directory is inside a Git repository, its header (or the
+session header and horizontal tab strip for single panes) shows a compact badge
+with the branch — prefixed by the worktree name for linked worktrees — the
+number of changed files, and how many commits the branch is ahead of or behind
+its upstream. Long branch names truncate; the counts never do. Outside a
+repository the badge is hidden entirely.
+
+The status is collected by a background worker directly from `git` and refreshes
+every three seconds without blocking the terminal. Kern never fetches: ahead and
+behind counts reflect the last fetch the user made. Clicking the badge opens a
+menu to copy the branch name (disabled on a detached HEAD) or to open the
+repository root in Finder.
+
 ## Zoom, resize, balance
 
 | Keys | Action |

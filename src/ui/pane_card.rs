@@ -151,7 +151,7 @@ fn status_tooltip(status: &crate::program_status::ProgramSummary) -> String {
 fn pane_header(s: &State, index: usize, dark: bool, header_pal: ChromePalette) -> El {
     let pane = &s.panes[index];
     let active = index == s.active;
-    let first_in_group = s.panes.iter().position(|p| p.group == pane.group) == Some(index);
+    let first_in_group = pane.slot == 0;
     let compact_title = compact_tab_title(&pane.title);
     let mut name = if first_in_group {
         s.tab_display_title(pane.group)
@@ -221,10 +221,22 @@ fn pane_header(s: &State, index: usize, dark: bool, header_pal: ChromePalette) -
         title = title.child(marker);
     }
 
+    let title = crate::ui::reorder::pane_title_drag(title, pane.motion_id)
+        .help("Click to focus, drag to move pane");
+
     let mut header = header_row(&header_pal)
         .key(format!("pane-header-{index}"))
         .px(14.0)
         .child(title);
+
+    let badge_budget = if active {
+        (pane.grid[2] - 218.0).clamp(0.0, 220.0)
+    } else {
+        (pane.grid[2] - 105.0).clamp(0.0, 220.0)
+    };
+    if let Some(badge) = crate::ui::git_badge::git_badge(s, index, &header_pal, badge_budget) {
+        header = header.child(badge);
+    }
 
     if active {
         let width = pane.grid[2];
@@ -341,5 +353,15 @@ pub(crate) fn pane_card(
                 .padding(8.0)
                 .child(pane_grid(s, index, k, colors).opacity(if active { 1.0 } else { 0.65 })),
         );
+    let card = crate::ui::reorder::pane_drop_target(card, motion_id);
+    let card = if let Some(hint) = crate::ui::reorder::hint_overlay(
+        s,
+        crate::ui::reorder::Item::Pane(motion_id),
+        k.c.text_accent,
+    ) {
+        card.child(hint)
+    } else {
+        card
+    };
     elevate_card(card, k, dark)
 }

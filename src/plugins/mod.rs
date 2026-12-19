@@ -486,6 +486,17 @@ pub struct SidebarBadge {
 }
 
 #[derive(Clone, Debug)]
+pub struct StatusItem {
+    pub plugin: PluginId,
+    pub text: String,
+    pub tone: String,
+    pub tooltip: String,
+    /// `left` or `right`.
+    pub align: String,
+    pub on_click: Option<u64>,
+}
+
+#[derive(Clone, Debug)]
 pub struct AppIconReg {
     pub plugin: PluginId,
     pub id: String,
@@ -524,6 +535,7 @@ pub struct PluginShared {
     pub header_badges: HashMap<String, HeaderBadge>,
     /// `(tab_group, badge_id)` -> badge.
     pub sidebar_badges: HashMap<(usize, String), SidebarBadge>,
+    pub status_items: HashMap<String, StatusItem>,
     pub themes: HashMap<String, crate::theme::CustomTheme>,
     pub active_theme: Option<String>,
     pub icons: Vec<AppIconReg>,
@@ -1361,6 +1373,7 @@ impl PluginManager {
         });
         shared.header_badges.retain(|_, badge| badge.plugin != id);
         shared.sidebar_badges.retain(|_, badge| badge.plugin != id);
+        shared.status_items.retain(|_, item| item.plugin != id);
         shared.icons.retain(|icon| icon.plugin != id);
         shared.link_matchers.retain(|matcher| matcher.plugin != id);
         shared.callbacks.retain(|_, plugin| plugin != id);
@@ -1493,6 +1506,32 @@ impl PluginManager {
             .collect();
         out.sort_by(|a, b| a.0.cmp(&b.0));
         out
+    }
+
+    /// Status bar items, sorted by id for stable layout.
+    pub fn status_items(&self) -> Vec<(String, StatusItem)> {
+        let shared = self.shared.borrow();
+        let mut out: Vec<(String, StatusItem)> = shared
+            .status_items
+            .iter()
+            .map(|(id, item)| (id.clone(), item.clone()))
+            .collect();
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out
+    }
+
+    /// Fires a status item's click callback.
+    pub fn click_status_item(&mut self, id: &str) {
+        let hit = {
+            let shared = self.shared.borrow();
+            shared
+                .status_items
+                .get(id)
+                .and_then(|item| item.on_click.map(|cb| (item.plugin.clone(), cb)))
+        };
+        if let Some((plugin, callback)) = hit {
+            self.invoke_callback(&plugin, callback, mlua::Value::Nil);
+        }
     }
 
     /// Fires a header badge's click callback.

@@ -369,19 +369,21 @@ impl Layout {
 }
 
 impl State {
+    /// A tab's pane indexes in visual (slot) order — the order the split tree's leaf
+    /// ordinals refer to.
     pub(crate) fn group_local_indexes(&self, group: usize) -> Vec<usize> {
-        self.panes
+        let mut indexes: Vec<usize> = self
+            .panes
             .iter()
             .enumerate()
             .filter_map(|(index, pane)| (pane.group == group).then_some(index))
-            .collect()
+            .collect();
+        indexes.sort_by_key(|index| self.panes[*index].slot);
+        indexes
     }
 
     pub(crate) fn group_ordinal(&self, index: usize) -> Option<usize> {
-        let group = self.panes.get(index)?.group;
-        self.group_local_indexes(group)
-            .iter()
-            .position(|i| *i == index)
+        self.panes.get(index).map(|pane| pane.slot)
     }
 
     pub(crate) fn layout_for_group(&self, group: usize) -> Layout {
@@ -392,10 +394,9 @@ impl State {
             .cloned()
             .unwrap_or_else(|| {
                 let weights: Vec<f32> = self
-                    .panes
+                    .group_local_indexes(group)
                     .iter()
-                    .filter(|pane| pane.group == group)
-                    .map(|pane| pane.weight)
+                    .map(|index| self.panes[*index].weight)
                     .collect();
                 Layout::legacy(&weights)
             })
@@ -413,10 +414,9 @@ impl State {
             .is_some_and(|layout| layout.valid(count))
         {
             let weights: Vec<f32> = self
-                .panes
+                .group_local_indexes(group)
                 .iter()
-                .filter(|pane| pane.group == group)
-                .map(|pane| pane.weight)
+                .map(|index| self.panes[*index].weight)
                 .collect();
             self.layouts.insert(group, Layout::legacy(&weights));
         }
@@ -568,6 +568,52 @@ impl State {
         let group = self.active_group();
         self.materialize_layout(group)
             .is_some_and(|layout| layout.set_ratio(boundary, 0.5))
+    }
+
+    /// Moves a pane within its tab by drag. `edge` `None` swaps the two panes' positions
+    /// without touching the split tree; an edge reparents the dragged leaf beside the target
+    /// along that direction. Physical pane indexes, processes, focus and zoom never change.
+    pub(crate) fn move_pane(&mut self, from: u64, target: u64, edge: Option<Direction>) -> bool {
+        if self.zoomed.is_some() {
+            return false;
+        }
+        let group = self.active_group();
+        let mut order = self.group_local_indexes(group);
+        let motion = |index: usize| self.panes[index].motion_id;
+        let Some(src) = order.iter().position(|index| motion(*index) == from) else {
+            return false;
+        };
+        let Some(dst) = order.iter().position(|index| motion(*index) == target) else {
+            return false;
+        };
+        if src == dst {
+            return false;
+        }
+        match edge {
+            None => {
+                order.swap(src, dst);
+            }
+            Some(direction) => {
+                let mut tree = self.layout_for_group(group);
+                let at = dst - usize::from(src < dst);
+                if !tree.remove(src)
+                    || !tree.split(at, direction.axis())
+                    || !tree.valid(order.len())
+                {
+                    return false;
+                }
+                let item = order.remove(src);
+                order.insert(
+                    at + usize::from(matches!(direction, Direction::Right | Direction::Down)),
+                    item,
+                );
+                self.layouts.insert(group, tree);
+            }
+        }
+        for (slot, index) in order.into_iter().enumerate() {
+            self.panes[index].slot = slot;
+        }
+        true
     }
 }
 

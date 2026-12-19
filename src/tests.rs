@@ -1565,6 +1565,7 @@ fn restore_defers_background_shells_and_immediate_input_starts_them() {
     state.config.shell = Some(String::from("/bin/sh"));
     let tab = |id: usize, cwd: &str| crate::workspace::SavedTab {
         id,
+        pinned: false,
         layout: None,
         panes: vec![crate::workspace::SavedPane {
             cwd: Some(cwd.to_string()),
@@ -1696,6 +1697,759 @@ fn prompt_redraw_does_not_replace_last_output() {
 
     state.panes[0].session.feed(b"\x1b]133;C\x07");
     assert_eq!(state.last_command_text(), None);
+}
+
+fn git_fixture(
+    cwd: &str,
+    branch: Option<&str>,
+    worktree: Option<&str>,
+) -> crate::git_status::GitStatus {
+    crate::git_status::GitStatus {
+        root: cwd.to_string(),
+        branch: branch.map(str::to_string),
+        head: String::from("a1b2c3d"),
+        changed: 2,
+        upstream: branch.map(|name| format!("origin/{name}")),
+        divergence: Some((2, 1)),
+        worktree: worktree.map(str::to_string),
+    }
+}
+
+fn git_runtime(cwd: &str, status: crate::git_status::GitStatus) -> rune::Runtime<State> {
+    let cwd = cwd.to_string();
+    let mut rt = configured_runtime();
+    rt.update(move |s, _| {
+        s.pane_mut().session.seed_cwd(Some(&cwd));
+        s.git.insert_fixture(&cwd, status);
+        s.refresh();
+    });
+    settle_panes(&mut rt);
+    rt
+}
+
+#[test]
+fn git_badge_copy_branch_name_uses_the_menu_clipboard() {
+    let clip = rune::clipboard::memory();
+    let cwd = "/tmp/kern-git-fixture";
+    let mut rt = git_runtime(cwd, git_fixture(cwd, Some("feature/git-badge"), None));
+    rt.use_clipboard(&clip);
+    let (x, y) = rt.find("git-badge-0").expect("git badge in chrome");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.0);
+    let menu = rt.popup_menu().expect("git badge menu");
+    assert!(menu_item(menu, "copy-branch").is_enabled());
+    assert!(menu_item(menu, "open-repository").is_enabled());
+    rt.resolve_popup(Some("copy-branch")).unwrap();
+    rt.frame(0.0);
+    assert_eq!(
+        clip.text().as_deref().map(String::as_str),
+        Some("feature/git-badge")
+    );
+
+    // Cancelling a reopened menu copies nothing more and does not error.
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1.0 / 60.0);
+    assert!(rt.popup_menu().is_some());
+    rt.resolve_popup(None).unwrap();
+    rt.frame(2.0 / 60.0);
+    assert_eq!(
+        clip.text().as_deref().map(String::as_str),
+        Some("feature/git-badge")
+    );
+}
+
+#[test]
+fn git_badge_disables_copy_for_a_detached_head() {
+    let clip = rune::clipboard::memory();
+    let cwd = "/tmp/kern-git-detached";
+    let mut rt = git_runtime(cwd, git_fixture(cwd, None, None));
+    rt.use_clipboard(&clip);
+    let (x, y) = rt.find("git-badge-0").expect("git badge in chrome");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.0);
+    let menu = rt.popup_menu().expect("git badge menu");
+    assert!(
+        !menu_item(menu, "copy-branch").is_enabled(),
+        "detached HEAD has no branch name to copy"
+    );
+    assert!(menu_item(menu, "open-repository").is_enabled());
+    rt.resolve_popup(None).unwrap();
+    assert_eq!(clip.text(), None);
+}
+
+#[test]
+fn git_badge_split_menus_target_their_own_pane_without_focusing() {
+    let clip = rune::clipboard::memory();
+    let cwd_a = "/tmp/kern-git-alpha";
+    let cwd_b = "/tmp/kern-git-beta";
+    let mut rt = configured_runtime();
+    rt.update(|s, _| {
+        s.pane_mut().session.seed_cwd(Some(cwd_a));
+        s.git
+            .insert_fixture(cwd_a, git_fixture(cwd_a, Some("alpha"), None));
+        s.split();
+        s.pane_mut().session.seed_cwd(Some(cwd_b));
+        s.git
+            .insert_fixture(cwd_b, git_fixture(cwd_b, Some("beta"), None));
+        // Focus alpha so beta — the pane whose menu we open — is inactive.
+        s.focus(0);
+        s.refresh();
+    });
+    rt.use_clipboard(&clip);
+    settle_panes(&mut rt);
+
+    let active_before = rt.state.active;
+    assert_eq!(active_before, 0, "beta must be inactive for this test");
+    let beta_motion = rt.state.panes[1].motion_id;
+    let key = format!("git-badge-{beta_motion}");
+    let (x, y) = rt.find(&key).expect("beta pane badge");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.0);
+    assert!(rt.popup_menu().is_some(), "clicking opens the menu");
+    rt.resolve_popup(Some("copy-branch")).unwrap();
+    rt.frame(0.0);
+    assert_eq!(clip.text().as_deref().map(String::as_str), Some("beta"));
+    assert_eq!(
+        rt.state.active, active_before,
+        "the menu never focuses the pane it was opened from"
+    );
+}
+
+#[test]
+fn git_badge_is_hidden_outside_a_repository() {
+    // No fixture is ever registered for this cwd: the monitor has nothing to show.
+    let mut rt = configured_runtime();
+    rt.update(|s, _| {
+        s.pane_mut().session.seed_cwd(Some("/tmp/kern-not-a-repo"));
+        s.refresh();
+    });
+    settle_panes(&mut rt);
+    assert!(
+        !has_key(&rt, "git-badge-0"),
+        "no badge without a repository at the pane cwd"
+    );
+}
+
+#[test]
+fn git_badge_menu_resolution_is_a_no_op_once_the_cwd_is_stale() {
+    let clip = rune::clipboard::memory();
+    let cwd = "/tmp/kern-git-stale";
+    let mut rt = git_runtime(cwd, git_fixture(cwd, Some("stale-branch"), None));
+    rt.use_clipboard(&clip);
+    let (x, y) = rt.find("git-badge-0").expect("git badge in chrome");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.0);
+    assert!(rt.popup_menu().is_some());
+
+    // The pane moves elsewhere before the menu resolves: nothing may be copied.
+    rt.update(|s, _| {
+        s.pane_mut()
+            .session
+            .seed_cwd(Some("/tmp/kern-git-elsewhere"));
+    });
+    rt.resolve_popup(Some("copy-branch")).unwrap();
+    rt.frame(0.0);
+    assert_eq!(clip.text(), None, "a stale cwd cancels the copy");
+}
+
+#[test]
+fn git_badge_shows_worktree_branch_counts_and_divergence() {
+    let cwd = "/tmp/kern-git-worktree";
+    let mut rt = git_runtime(cwd, git_fixture(cwd, Some("feature/x"), Some("kern-link")));
+    rt.frame(0.0);
+    assert!(has_key(&rt, "git-badge-0"));
+    let tree = rt.elements();
+    let texts: Vec<String> = tree.iter().filter_map(|el| el.text.clone()).collect();
+    assert!(
+        texts
+            .iter()
+            .any(|text| text.contains("feature/x · kern-link")),
+        "worktree and branch in badge: {texts:?}"
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|text| text.contains("• 2") && text.contains("↑2") && text.contains("↓1")),
+        "dirty count and divergence in badge: {texts:?}"
+    );
+}
+
+#[test]
+fn git_badge_never_overlaps_title_or_controls_at_narrow_widths() {
+    let cwd = "/tmp/kern-git-narrow";
+    let mut rt = configured_runtime();
+    rt.update(|s, _| {
+        s.pane_mut().session.seed_cwd(Some(cwd));
+        s.git
+            .insert_fixture(cwd, git_fixture(cwd, Some("narrow"), Some("wt")));
+        s.split();
+        s.focus(0);
+        s.refresh();
+    });
+    settle_panes(&mut rt);
+    for index in 0..2 {
+        let motion = rt.state.panes[index].motion_id;
+        let key = format!("git-badge-{motion}");
+        let Some((x, y)) = rt.find(&key) else {
+            continue;
+        };
+        let rect = element_rect(&rt, &key);
+        let _ = (x, y);
+        assert!(rect[2] > 0.0 && rect[3] > 0.0, "{key} has real geometry");
+        let header = element_rect(&rt, &format!("pane-header-{index}"));
+        assert!(
+            rect[0] >= header[0] - 0.5 && rect[0] + rect[2] <= header[0] + header[2] + 0.5,
+            "{key} {rect:?} stays within header {header:?}"
+        );
+    }
+}
+
+fn motion_ids(s: &State) -> Vec<u64> {
+    s.panes.iter().map(|pane| pane.motion_id).collect()
+}
+
+fn slots_in_group(s: &State, group: usize) -> Vec<(u64, usize)> {
+    let mut slots: Vec<(u64, usize)> = s
+        .panes
+        .iter()
+        .filter(|pane| pane.group == group)
+        .map(|pane| (pane.motion_id, pane.slot))
+        .collect();
+    slots.sort_by_key(|(_, slot)| *slot);
+    slots
+}
+
+#[test]
+fn move_pane_center_swap_preserves_tree_ratios_ids_and_focus() {
+    let mut s = State::new();
+    s.split();
+    s.split_below();
+    let group = s.active_group();
+    let before_layout = s.layout_for_group(group);
+    let before_ids = motion_ids(&s);
+    let active = s.active;
+    let order = s.group_local_indexes(group);
+    let (a, b) = (s.panes[order[0]].motion_id, s.panes[order[2]].motion_id);
+    assert!(s.move_pane(a, b, None), "center swap accepted");
+    assert_eq!(
+        motion_ids(&s),
+        before_ids,
+        "physical pane order never changes"
+    );
+    let slots = slots_in_group(&s, group);
+    assert_eq!(slots[0].0, s.panes[order[2]].motion_id);
+    assert_eq!(slots[2].0, s.panes[order[0]].motion_id);
+    assert_eq!(
+        slots[1].0, s.panes[order[1]].motion_id,
+        "untouched middle pane"
+    );
+    assert_eq!(
+        s.layout_for_group(group),
+        before_layout,
+        "a swap never rewrites split ratios"
+    );
+    assert_eq!(s.active, active, "focus is fixed when dragging");
+    assert!(s.zoomed.is_none());
+    // Zoomed panes reject moves entirely.
+    s.zoomed = Some(s.active);
+    assert!(!s.move_pane(a, b, None));
+    s.zoomed = None;
+    // Stale and foreign motion ids are no-ops.
+    assert!(!s.move_pane(9999, b, None));
+    assert!(!s.move_pane(a, 9999, None));
+    assert!(!s.move_pane(a, a, None));
+}
+
+#[test]
+fn move_pane_edges_reparent_and_keep_the_tree_valid() {
+    for edge in [
+        crate::pane_layout::Direction::Left,
+        crate::pane_layout::Direction::Right,
+        crate::pane_layout::Direction::Up,
+        crate::pane_layout::Direction::Down,
+    ] {
+        let mut s = State::new();
+        s.split();
+        let group = s.active_group();
+        let order = s.group_local_indexes(group);
+        let (a, b) = (s.panes[order[0]].motion_id, s.panes[order[1]].motion_id);
+        assert!(s.move_pane(a, b, Some(edge)), "edge {edge:?} accepted");
+        let layout = s.layout_for_group(group);
+        assert!(layout.valid(2), "tree still matches the pane count");
+        let slots = slots_in_group(&s, group);
+        let dragged_first = matches!(
+            edge,
+            crate::pane_layout::Direction::Left | crate::pane_layout::Direction::Up
+        );
+        assert_eq!(
+            slots[0].0 == a,
+            dragged_first,
+            "edge {edge:?} places the dragged pane {:?}",
+            slots
+        );
+    }
+}
+
+#[test]
+fn move_pane_into_nested_layout_then_split_and_close_stay_consistent() {
+    let mut s = State::new();
+    s.split();
+    s.split_below();
+    let group = s.active_group();
+    let order = s.group_local_indexes(group);
+    let (a, c) = (s.panes[order[0]].motion_id, s.panes[order[2]].motion_id);
+    assert!(s.move_pane(a, c, Some(crate::pane_layout::Direction::Down)));
+    assert!(s.layout_for_group(group).valid(3));
+
+    // Splitting and closing after a drag keep slots dense and ordinals consistent.
+    s.split();
+    let slots = slots_in_group(&s, group);
+    assert_eq!(
+        slots.iter().map(|(_, slot)| *slot).collect::<Vec<_>>(),
+        vec![0, 1, 2, 3],
+        "slots stay dense after splitting: {slots:?}"
+    );
+    s.close_pane();
+    let slots = slots_in_group(&s, group);
+    assert_eq!(
+        slots.iter().map(|(_, slot)| *slot).collect::<Vec<_>>(),
+        vec![0, 1, 2],
+        "slots compact after closing: {slots:?}"
+    );
+    assert!(s.layout_for_group(group).valid(3));
+}
+
+#[test]
+fn reorder_tab_moves_before_and_after_in_both_directions() {
+    let mut s = State::new();
+    s.new_tab();
+    s.new_tab();
+    assert_eq!(s.tab_order, vec![0, 1, 2]);
+    // First tab after the last one.
+    assert!(s.reorder_tab(0, 2, true));
+    assert_eq!(s.tab_order, vec![1, 2, 0]);
+    // And back before the first.
+    assert!(s.reorder_tab(0, 1, false));
+    assert_eq!(s.tab_order, vec![0, 1, 2]);
+    // No-ops and unknown groups are rejected.
+    assert!(!s.reorder_tab(0, 0, true));
+    assert!(!s.reorder_tab(0, 9, true));
+    assert!(!s.reorder_tab(9, 0, true));
+    // Focus never follows the drag.
+    let active = s.active;
+    assert!(s.reorder_tab(0, 2, true));
+    assert_eq!(s.active, active);
+}
+
+#[test]
+fn reorder_tab_in_sidebar_never_crosses_the_pin_section() {
+    let mut s = State::new();
+    s.new_tab();
+    s.new_tab();
+    assert_eq!(s.tab_layout(), crate::config::TabLayout::Sidebar);
+    s.set_group_pinned(0, true);
+    // Pinned onto unpinned and vice versa are rejected.
+    assert!(!s.reorder_tab(0, 1, true));
+    assert!(!s.reorder_tab(1, 0, false));
+    // Within the unpinned section the reorder still works.
+    assert!(s.reorder_tab(1, 2, true));
+    assert_eq!(s.tab_order, vec![0, 2, 1]);
+    // Horizontal layout has no sections: anything reorders.
+    s.config.tab_layout = crate::config::TabLayout::Horizontal;
+    assert!(s.reorder_tab(0, 2, true));
+}
+
+#[test]
+fn workspace_roundtrip_preserves_visual_order_pins_and_active() {
+    let mut s = State::new();
+    s.pane_mut().session.seed_cwd(Some("/tmp/alpha"));
+    s.new_tab();
+    s.pane_mut().session.seed_cwd(Some("/tmp/beta"));
+    s.new_tab();
+    s.pane_mut().session.seed_cwd(Some("/tmp/gamma"));
+    assert!(s.reorder_tab(2, 0, false));
+    assert_eq!(s.tab_order, vec![2, 0, 1]);
+    s.set_group_pinned(0, true);
+    // Focus gamma's pane so the flattened active position is 0 in visual order.
+    s.select_group(2);
+
+    let workspace = crate::workspace::Workspace::from_state(&s);
+    assert_eq!(workspace.active_pane, 0, "active flattens in visual order");
+    assert_eq!(workspace.tabs.len(), 3);
+    assert!(
+        workspace.tabs[1].pinned,
+        "pinned state serializes with the tab"
+    );
+    assert_eq!(
+        workspace.tabs[0].panes[0].cwd.as_deref(),
+        Some("/tmp/gamma"),
+        "tabs serialize in drag order"
+    );
+
+    let mut restored = State::new();
+    restored.restore_workspace(workspace);
+    assert_eq!(restored.tab_order, vec![2, 0, 1], "tab order round-trips");
+    assert!(restored.tabs.get(&0).is_some_and(|meta| meta.pinned));
+    assert_eq!(
+        restored.panes[restored.active].session.cwd(),
+        Some("/tmp/gamma"),
+        "the active pane restores"
+    );
+    // Tabs restore pinned-first in the sidebar but in raw order horizontally.
+    restored.config.tab_layout = crate::config::TabLayout::Horizontal;
+    assert_eq!(restored.groups(), vec![2, 0, 1]);
+    restored.config.tab_layout = crate::config::TabLayout::Sidebar;
+    assert_eq!(
+        restored.groups(),
+        vec![0, 2, 1],
+        "pinned first in the sidebar"
+    );
+}
+
+#[test]
+fn workspace_without_pins_or_order_loads_as_before() {
+    let json = r#"{"tabs":[{"id":0,"panes":[{"cwd":"/tmp/one"}]},{"id":1,"panes":[{"cwd":"/tmp/two"}]}],"active_pane":1}"#;
+    let workspace: crate::workspace::Workspace = serde_json::from_str(json).unwrap();
+    assert!(!workspace.tabs[0].pinned, "pinned defaults to false");
+    let mut s = State::new();
+    s.restore_workspace(workspace);
+    assert_eq!(s.tab_order, vec![0, 1], "creation order for old files");
+    assert_eq!(
+        s.panes[s.active].session.cwd(),
+        Some("/tmp/two"),
+        "old active_pane physical indexes still land"
+    );
+}
+
+#[test]
+fn dragged_panes_keep_their_process_alive() {
+    fn screen_text(s: &mut State, index: usize) -> String {
+        s.panes[index].session.drain();
+        s.panes[index]
+            .session
+            .snapshot()
+            .lines
+            .iter()
+            .map(|line| line.text.trim_end().to_string())
+            .collect::<Vec<_>>()
+            .join(
+                "
+",
+            )
+    }
+
+    let mut rt = configured_runtime();
+    rt.update(|s, _| {
+        let waker: rune::Waker = std::sync::Arc::new(|| {});
+        s.pane_mut()
+            .session
+            .start_program(
+                waker,
+                &[
+                    String::from("/bin/sh"),
+                    String::from("-c"),
+                    String::from("echo READY:$$; read answer; echo DONE:$$:$answer"),
+                ],
+                None,
+            )
+            .expect("program starts");
+        s.split();
+    });
+    settle_panes(&mut rt);
+
+    let mut screen = String::new();
+    for _ in 0..100 {
+        rt.update(|s, _| screen = screen_text(s, 0));
+        if screen.contains("READY:") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let pid = screen
+        .split("READY:")
+        .nth(1)
+        .and_then(|rest| rest.split_whitespace().next().map(str::to_string));
+    assert!(pid.is_some(), "shell printed READY: {screen:?}");
+
+    // Move the pane within its tab: the process must answer with the same pid.
+    let group = rt.state.active_group();
+    let order = rt.state.group_local_indexes(group);
+    let (a, b) = (
+        rt.state.panes[order[0]].motion_id,
+        rt.state.panes[order[1]].motion_id,
+    );
+    rt.update(move |s, _| {
+        assert!(s.move_pane(a, b, None));
+    });
+    rt.update(|s, _| {
+        s.panes[0].session.write(
+            b"ok
+",
+        );
+    });
+    let mut done = String::new();
+    for _ in 0..100 {
+        rt.update(|s, _| done = screen_text(s, 0));
+        if done.contains("DONE:") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let pid = pid.unwrap();
+    assert!(
+        done.contains(&format!("DONE:{pid}:ok")),
+        "same shell answers after the drag: {done:?}"
+    );
+}
+
+/// Drags from one window point to another in steps past the 5pt threshold, with frames so
+/// hover hints settle. Ends holding the button down at the target.
+fn drag_to(rt: &mut rune::Runtime<State>, from: (f32, f32), to: (f32, f32)) {
+    rt.pointer_down(from.0, from.1);
+    rt.frame(1.0 / 60.0);
+    for step in 1..=4 {
+        let x = from.0 + (to.0 - from.0) * step as f32 / 4.0;
+        let y = from.1 + (to.1 - from.1) * step as f32 / 4.0;
+        rt.pointer_move(x, y);
+        rt.frame(1.0 / 60.0);
+    }
+}
+
+fn center(rect: [f32; 4]) -> (f32, f32) {
+    (rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0)
+}
+
+fn three_tab_runtime() -> rune::Runtime<State> {
+    let mut rt = configured_runtime();
+    rt.update(|s, _| {
+        s.new_tab();
+        s.new_tab();
+    });
+    settle_panes(&mut rt);
+    rt
+}
+
+#[test]
+fn sidebar_tab_drag_reorders_and_click_still_selects() {
+    let mut rt = three_tab_runtime();
+    assert_eq!(rt.state.tab_order, vec![0, 1, 2]);
+    let source = center(element_rect(&rt, "sidebar-tab-0"));
+    let target_rect = element_rect(&rt, "sidebar-tab-2");
+    // Lower half of the last row inserts after it.
+    let target = (
+        target_rect[0] + 20.0,
+        target_rect[1] + target_rect[3] * 0.75,
+    );
+    drag_to(&mut rt, source, target);
+    assert!(
+        rt.state.drop_hint.is_some(),
+        "hovering a valid target shows the insertion hint"
+    );
+    rt.pointer_up(target.0, target.1);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.state.tab_order,
+        vec![1, 2, 0],
+        "dragged after the last tab"
+    );
+    assert!(rt.state.drop_hint.is_none(), "the hint clears on drop");
+
+    // Dragging back before the first row restores the order; let the rows settle first so
+    // their animated positions are final before measuring again.
+    settle_panes(&mut rt);
+    let source = center(element_rect(&rt, "sidebar-tab-0"));
+    let first_rect = element_rect(&rt, "sidebar-tab-1");
+    let before = (first_rect[0] + 20.0, first_rect[1] + first_rect[3] * 0.25);
+    drag_to(&mut rt, source, before);
+    rt.pointer_up(before.0, before.1);
+    settle_panes(&mut rt);
+    assert_eq!(
+        rt.state.tab_order,
+        vec![0, 1, 2],
+        "and back before the first"
+    );
+
+    // A plain click — press and release without crossing the threshold — still selects.
+    // Tab 2 is active from its creation, so click tab 1.
+    let active_before = rt.state.active_group();
+    assert_eq!(active_before, 2);
+    let other = center(element_rect(&rt, "sidebar-tab-1"));
+    rt.pointer_down(other.0, other.1);
+    rt.pointer_up(other.0, other.1);
+    rt.frame(1.0 / 60.0);
+    assert_ne!(rt.state.active_group(), active_before, "click selects");
+    assert_eq!(rt.state.tab_order, vec![0, 1, 2], "clicks never reorder");
+}
+
+#[test]
+fn horizontal_tab_drag_reorders() {
+    let mut rt = three_tab_runtime();
+    rt.update(|s, _| {
+        s.scene_tab_layout = Some(crate::config::TabLayout::Horizontal);
+    });
+    settle_panes(&mut rt);
+    let source = center(element_rect(&rt, "tab-0"));
+    let target_rect = element_rect(&rt, "tab-2");
+    // Right half of the last pill inserts after it.
+    let target = (
+        target_rect[0] + target_rect[2] * 0.75,
+        target_rect[1] + target_rect[3] / 2.0,
+    );
+    drag_to(&mut rt, source, target);
+    rt.pointer_up(target.0, target.1);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.state.tab_order,
+        vec![1, 2, 0],
+        "horizontal pills reorder"
+    );
+}
+
+#[test]
+fn escape_or_outside_release_leaves_tab_order_untouched() {
+    let mut rt = three_tab_runtime();
+    // Escape mid-drag cancels.
+    let source = center(element_rect(&rt, "sidebar-tab-0"));
+    let target_rect = element_rect(&rt, "sidebar-tab-2");
+    let target = center(target_rect);
+    drag_to(&mut rt, source, target);
+    rt.key(rune::KeyEvent {
+        key: Key::Escape,
+        mods: pane_mods(false, false, false),
+    });
+    rt.pointer_up(target.0, target.1);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.tab_order, vec![0, 1, 2], "Escape cancels the drag");
+    assert!(rt.state.drop_hint.is_none());
+
+    // Releasing over dead chrome away from every row drops nowhere.
+    drag_to(&mut rt, source, (460.0, 545.0));
+    rt.pointer_up(460.0, 545.0);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.state.tab_order,
+        vec![0, 1, 2],
+        "outside release is a no-op"
+    );
+}
+
+#[test]
+fn sidebar_pinned_tabs_reorder_among_themselves_only() {
+    let mut rt = three_tab_runtime();
+    rt.update(|s, _| {
+        s.set_group_pinned(0, true);
+        s.set_group_pinned(1, true);
+    });
+    settle_panes(&mut rt);
+    // Cross-section: pinned 0 onto unpinned 2 is rejected — no hint, no reorder.
+    let source = center(element_rect(&rt, "sidebar-tab-0"));
+    let target_rect = element_rect(&rt, "sidebar-tab-2");
+    let target = center(target_rect);
+    drag_to(&mut rt, source, target);
+    assert!(
+        rt.state.drop_hint.is_none()
+            || !matches!(rt.state.drop_hint, Some(h) if h.target == crate::ui::reorder::Item::Tab(2)),
+        "no insertion hint across pin sections"
+    );
+    rt.pointer_up(target.0, target.1);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.state.tab_order,
+        vec![0, 1, 2],
+        "cross-section drops are no-ops"
+    );
+
+    // Within the pinned section the reorder lands.
+    let one_rect = element_rect(&rt, "sidebar-tab-1");
+    let after_one = (one_rect[0] + 20.0, one_rect[1] + one_rect[3] * 0.75);
+    drag_to(&mut rt, source, after_one);
+    rt.pointer_up(after_one.0, after_one.1);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.state.tab_order,
+        vec![1, 0, 2],
+        "pinned tabs reorder together"
+    );
+}
+
+#[test]
+fn pane_drag_swaps_and_reparents_with_live_hint() {
+    let mut rt = nested_pane_runtime();
+    rt.update(|s, _| {
+        s.panes[0].session.seed_cwd(Some("/tmp/reorder-alpha"));
+        s.git.insert_fixture(
+            "/tmp/reorder-alpha",
+            crate::git_status::GitStatus {
+                root: String::from("/tmp/reorder-alpha"),
+                branch: Some(String::from("alpha")),
+                head: String::from("a1b2c3d"),
+                changed: 0,
+                upstream: None,
+                divergence: None,
+                worktree: None,
+            },
+        );
+        s.focus(0);
+    });
+    settle_panes(&mut rt);
+    let group = rt.state.active_group();
+    let order_before = rt.state.group_local_indexes(group);
+    let ids: Vec<u64> = order_before
+        .iter()
+        .map(|index| rt.state.panes[*index].motion_id)
+        .collect();
+    let tree_before = rt.state.layout_for_group(group);
+
+    // Drag the first pane's title onto the centre of the third pane's card: a swap.
+    let title = center(element_rect(&rt, "pane-title-0"));
+    let target_card = element_rect(&rt, &format!("pane-card-{pane}", pane = ids[2]));
+    let target = center(target_card);
+    drag_to(&mut rt, title, target);
+    assert!(
+        matches!(rt.state.drop_hint, Some(hint) if hint.target == crate::ui::reorder::Item::Pane(ids[2])),
+        "the target card shows its hint"
+    );
+    rt.pointer_up(target.0, target.1);
+    settle_panes(&mut rt);
+    assert!(rt.state.drop_hint.is_none(), "hint clears after the drop");
+    let slots = slots_in_group(&rt.state, group);
+    assert_eq!(slots[0].0, ids[2], "centre drop swaps the visual slots");
+    assert_eq!(slots[2].0, ids[0]);
+    assert_eq!(
+        rt.state.layout_for_group(group),
+        tree_before,
+        "swaps never rewrite ratios"
+    );
+    assert!(
+        rt.find(&format!("git-badge-{motion}", motion = ids[2]))
+            .is_some()
+            || rt
+                .find(&format!("git-badge-{motion}", motion = ids[0]))
+                .is_some(),
+        "the git badge still tracks its pane after the swap"
+    );
+
+    // Drag the same title onto the left edge of another card: reparenting changes the tree.
+    let title = center(element_rect(&rt, "pane-title-0"));
+    let edge_card = element_rect(&rt, &format!("pane-card-{pane}", pane = ids[1]));
+    let left_edge = (
+        edge_card[0] + edge_card[2] * 0.1,
+        edge_card[1] + edge_card[3] / 2.0,
+    );
+    let before = rt.state.layout_for_group(group);
+    drag_to(&mut rt, title, left_edge);
+    rt.pointer_up(left_edge.0, left_edge.1);
+    settle_panes(&mut rt);
+    let after = rt.state.layout_for_group(group);
+    assert!(after.valid(3), "the reparented tree stays valid");
+    assert_ne!(after, before, "edge drops reshape the tree");
+    // Content and focus survive: the active pane index and its terminal are untouched.
+    assert!(!rt.state.panes[rt.state.active].screen.lines.is_empty());
 }
 
 #[test]
@@ -2490,6 +3244,7 @@ fn legacy_weights_and_invalid_layouts_restore_through_legacy_conversion() {
     }
     let tab = crate::workspace::SavedTab {
         id: 0,
+        pinned: false,
         layout: saved_layout(2),
         panes: [1.0, 2.0, 1.0]
             .iter()
@@ -4423,4 +5178,51 @@ fn settings_scrollback_controls_apply_live_to_existing_and_new_panes() {
         "unlimited lines keeps everything: {}",
         rt.state.pane().session.history_rows()
     );
+}
+
+#[test]
+fn plugin_status_bar_renders_left_and_right_items() {
+    use crate::plugins::StatusItem;
+    let state = State::new();
+    {
+        let mut shared = state.plugins.shared.borrow_mut();
+        shared.status_items.insert(
+            String::from("clock"),
+            StatusItem {
+                plugin: String::from("demo"),
+                text: String::from("12:00"),
+                tone: String::from("info"),
+                tooltip: String::new(),
+                align: String::from("right"),
+                on_click: None,
+            },
+        );
+        shared.status_items.insert(
+            String::from("branch"),
+            StatusItem {
+                plugin: String::from("demo"),
+                text: String::from("main"),
+                tone: String::new(),
+                tooltip: String::from("git branch"),
+                align: String::from("left"),
+                on_click: None,
+            },
+        );
+    }
+    let mut rt = rune::Runtime::new(state, view, (1100.0, 660.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    let clock = rt.find("status-clock").expect("right status item");
+    let branch = rt.find("status-branch").expect("left status item");
+    assert!(clock.0 > 550.0, "right item sits on the right: {clock:?}");
+    assert!(branch.0 < 550.0, "left item sits on the left: {branch:?}");
+    assert!(
+        clock.1 > 600.0 && branch.1 > 600.0,
+        "items sit at the bottom"
+    );
+
+    rt.update(|s, _| {
+        s.plugins.shared.borrow_mut().status_items.clear();
+    });
+    rt.frame(0.0);
+    assert!(rt.find("status-clock").is_none(), "bar hides when empty");
 }

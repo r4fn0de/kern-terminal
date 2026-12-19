@@ -92,6 +92,20 @@ kern.ui.clear_sidebar_badge(tab, "ci")
 `tone` is one of `neutral`, `info`, `success`, `warning`, `danger`
 (anything else renders neutral). Re-setting the same id replaces the badge.
 
+**Status bar items** pin pills to a slim bar along the bottom of the window,
+grouped left or right:
+
+```lua
+kern.ui.set_status("clock", {
+    text = "12:00", tone = "neutral", align = "right",
+    tooltip = "Local time", on_click = function() end,
+})
+kern.ui.clear_status("clock")
+```
+
+The bar stays hidden while no plugin has registered an item. Items are sorted by
+id within each side, so a plugin's own layout is stable across redraws.
+
 ## Custom themes
 
 `kern.themes.register(name, palette)` + `kern.themes.apply(name)`. See the

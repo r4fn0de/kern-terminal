@@ -64,7 +64,7 @@ pub(super) fn tab_menu(
         .flatten()
         .filter(|pane| pane.group == group);
     let target_motion_id = active_target
-        .or_else(|| s.panes.iter().find(|pane| pane.group == group))
+        .or_else(|| s.first_in_group(group).map(|index| &s.panes[index]))
         .map(|pane| pane.motion_id);
     let multi = s.panes.iter().filter(|pane| pane.group == group).count() > 1;
     let sidebar_layout = s.tab_layout() == TabLayout::Sidebar;
@@ -243,6 +243,14 @@ fn horizontal_tab(s: &State, group: usize, tab_count: usize, k: &Kit) -> El {
             Color::TRANSPARENT
         },
     );
+    let tab = crate::ui::reorder::tab_drag_target(tab, group, false);
+    let tab = if let Some(hint) =
+        crate::ui::reorder::hint_overlay(s, crate::ui::reorder::Item::Tab(group), k.c.text_accent)
+    {
+        tab.child(hint)
+    } else {
+        tab
+    };
     if active {
         elevate_selected(tab, k, k.dark)
     } else {
@@ -270,12 +278,34 @@ fn bar_button(
         .child(glyph)
 }
 
+/// The trailing actions of the horizontal tab bar: the focused pane's Git badge when its
+/// tab has a single unsplit pane, then the new-tab and settings buttons.
+fn horizontal_actions(s: &State, pal: &crate::theme::ChromePalette) -> El {
+    let single = s
+        .panes
+        .iter()
+        .filter(|pane| pane.group == s.active_group())
+        .nth(1)
+        .is_none();
+    let mut actions = row()
+        .key("horizontal-tab-actions")
+        .center_y()
+        .gap(4.0)
+        .pr(8.0);
+    let budget = (s.pane_area[0] / 3.0).min(260.0);
+    if single && let Some(badge) = crate::ui::git_badge::git_badge(s, s.active, pal, budget) {
+        actions = actions.child(badge);
+    }
+    actions
+}
+
 pub(crate) fn horizontal_tab_bar(s: &State, k: &Kit, dark: bool, traffic_inset: f32) -> El {
     let pal = chrome_palette(dark);
     let groups = s.groups();
     let tab_count = groups.len();
     let mut tabs = row()
         .key("horizontal-tabs")
+        .scroll_x()
         .grow(1.0)
         .shrink()
         .min_w(0.0)
@@ -303,11 +333,7 @@ pub(crate) fn horizontal_tab_bar(s: &State, k: &Kit, dark: bool, traffic_inset: 
                 .child(col().key("traffic-space").w(traffic_inset + 8.0))
                 .child(tabs)
                 .child(
-                    row()
-                        .key("horizontal-tab-actions")
-                        .center_y()
-                        .gap(4.0)
-                        .pr(8.0)
+                    horizontal_actions(s, &pal)
                         .child(bar_button(
                             "tab-new",
                             "New tab (⌘T)",

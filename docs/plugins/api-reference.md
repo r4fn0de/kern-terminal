@@ -130,6 +130,15 @@ kern.ui.remove_header_badge("git")
 kern.ui.set_sidebar_badge(tab, "ci", { text = "3", tone = "info" })
 kern.ui.clear_sidebar_badge(tab, "ci")
 
+kern.ui.set_status("clock", {                       -- ui
+    text = "12:00",
+    tone = "neutral",        -- neutral | info | success | warning | danger
+    tooltip = "Local time",
+    align = "right",         -- left (default) | right
+    on_click = function() end, -- optional
+})
+kern.ui.clear_status("clock")
+
 kern.ui.open_palette()
 kern.ui.open_modal({ … })    -- see events-and-ui.md
 kern.ui.close_modal()

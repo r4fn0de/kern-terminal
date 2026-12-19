@@ -257,7 +257,7 @@ fn compact_message(message: &str) -> String {
 }
 
 /// A compact rounded badge pill in one of the plugin tones.
-fn badge_pill(
+pub(crate) fn badge_pill(
     key: String,
     label: &str,
     tone: &str,
@@ -597,6 +597,14 @@ fn session_row(s: &State, group: usize, k: &Kit, pal: &ChromePalette) -> El {
             Color::TRANSPARENT
         },
     );
+    let row_el = crate::ui::reorder::tab_drag_target(row_el, group, true);
+    let row_el = if let Some(hint) =
+        crate::ui::reorder::hint_overlay(s, crate::ui::reorder::Item::Tab(group), k.c.text_accent)
+    {
+        row_el.child(hint)
+    } else {
+        row_el
+    };
     if active {
         elevate_selected(row_el, k, k.dark)
     } else {
@@ -996,6 +1004,10 @@ pub(crate) fn session_header(
     }
 
     header = header.child(left);
+    let badge_budget = (s.pane_area[0] / 3.0).min(260.0);
+    if let Some(badge) = crate::ui::git_badge::git_badge(s, s.active, pal, badge_budget) {
+        header = header.child(badge);
+    }
     if let Some((label, color)) = status {
         header = header.child(text(label).font(TextStyle::new(11.5, 480.0)).color(color));
     }

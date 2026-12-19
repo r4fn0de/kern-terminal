@@ -5,6 +5,7 @@
 
 mod config;
 mod fsutil;
+mod git_status;
 mod history;
 mod input;
 mod ipc;
@@ -156,47 +157,62 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
 
     // The window itself is a system material (a blurred backdrop); navigation and the terminal
     // card sit above it.
+    let footer = crate::ui::status_bar::status_bar(s, dark);
     let mut root = if horizontal {
-        material(
-            col()
-                .key("root")
-                .child(horizontal_tab_bar(s, &k, dark, inset))
-                .child(
-                    col()
-                        .key("body")
-                        .grow(1.0)
-                        .shrink()
-                        .min_w(0.0)
-                        .min_h(0.0)
-                        .pt(if split { 6.0 } else { 0.0 })
-                        .pr(6.0)
-                        .pb(6.0)
-                        .pl(6.0)
-                        .child(content),
-                ),
-        )
+        let mut root = col()
+            .key("root")
+            .child(horizontal_tab_bar(s, &k, dark, inset))
+            .child(
+                col()
+                    .key("body")
+                    .grow(1.0)
+                    .shrink()
+                    .min_w(0.0)
+                    .min_h(0.0)
+                    .pt(if split { 6.0 } else { 0.0 })
+                    .pr(6.0)
+                    .pb(6.0)
+                    .pl(6.0)
+                    .child(content),
+            );
+        if let Some(footer) = footer {
+            root = root.child(footer);
+        }
+        material(root)
     } else if s.config.sidebar {
         let sidebar_w = s.config.sidebar_width.clamp(SIDEBAR_MIN_W, SIDEBAR_MAX_W);
-        material(
-            row()
-                .key("root")
-                .child(sidebar(s, &k, dark, inset))
-                .child(
-                    col()
-                        .key("body")
-                        .grow(1.0)
-                        .shrink()
-                        .min_w(0.0)
-                        .h_full()
-                        .py(6.0)
-                        .pr(6.0)
-                        .child(content),
-                )
-                .child(sidebar_resize_handle(pal).absolute(sidebar_w - 3.0, 0.0)),
-        )
+        let body = row()
+            .key("main")
+            .grow(1.0)
+            .shrink()
+            .min_w(0.0)
+            .min_h(0.0)
+            .child(sidebar(s, &k, dark, inset))
+            .child(
+                col()
+                    .key("body")
+                    .grow(1.0)
+                    .shrink()
+                    .min_w(0.0)
+                    .h_full()
+                    .py(6.0)
+                    .pr(6.0)
+                    .child(content),
+            )
+            .child(sidebar_resize_handle(pal).absolute(sidebar_w - 3.0, 0.0));
+        let mut root = col().key("root").child(body);
+        if let Some(footer) = footer {
+            root = root.child(footer);
+        }
+        material(root)
     } else {
-        material(
-            row().key("root").child(
+        let body = row()
+            .key("main")
+            .grow(1.0)
+            .shrink()
+            .min_w(0.0)
+            .min_h(0.0)
+            .child(
                 col()
                     .key("body")
                     .grow(1.0)
@@ -205,8 +221,12 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                     .h_full()
                     .padding(6.0)
                     .child(content),
-            ),
-        )
+            );
+        let mut root = col().key("root").child(body);
+        if let Some(footer) = footer {
+            root = root.child(footer);
+        }
+        material(root)
     };
 
     if let Some(search) = &s.search {
@@ -586,6 +606,9 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             }
         }
     }
+    if let Some(waker) = s.waker.clone() {
+        changed |= s.git.poll(&s.panes, s.active, s.zoomed, &waker, tx);
+    }
     changed |= s.advance_search();
     if s.search.as_ref().is_some_and(|search| search.remaining > 0) {
         tx.wake_after(std::time::Duration::from_millis(1));
@@ -712,6 +735,66 @@ fn sidebar_demo_scene(s: &mut State) {
     s.pane_mut().title = String::from("cargo test");
     s.pane_mut().session.title = String::from("cargo test");
     s.select_group(0);
+}
+
+/// Deterministic Git fixtures for the `git` and `git-split` scenes: a linked worktree with
+/// divergence, a clean long-branch checkout, and a pane outside any repository.
+fn git_scene_panes(s: &mut State, split: bool) {
+    s.scene_tab_layout = Some(TabLayout::Horizontal);
+    s.config.tab_layout = TabLayout::Horizontal;
+    if split {
+        s.split();
+        s.split_below();
+    }
+    let home = std::env::var("HOME").unwrap_or_else(|_| String::from("/Users/user"));
+    let base = format!("{home}/Documents/Developer");
+    let worktree_cwd = format!("{base}/kern-terminal-link");
+    let main_cwd = format!("{base}/kern-terminal");
+    let plain_cwd = format!("{base}/notes");
+    s.git.insert_fixture(
+        &worktree_cwd,
+        crate::git_status::GitStatus {
+            root: worktree_cwd.clone(),
+            branch: Some(String::from("feature/git-badge")),
+            head: String::from("a1b2c3d"),
+            changed: 3,
+            upstream: Some(String::from("origin/feature/git-badge")),
+            divergence: Some((2, 1)),
+            worktree: Some(String::from("kern-terminal-link")),
+        },
+    );
+    s.git.insert_fixture(
+        &main_cwd,
+        crate::git_status::GitStatus {
+            root: main_cwd.clone(),
+            branch: Some(String::from(
+                "feature/extremely-long-branch-name-for-truncation",
+            )),
+            head: String::from("e5f6a7b"),
+            changed: 0,
+            upstream: Some(String::from(
+                "origin/feature/extremely-long-branch-name-for-truncation",
+            )),
+            divergence: Some((0, 0)),
+            worktree: None,
+        },
+    );
+    let cwds = if split {
+        vec![worktree_cwd, main_cwd, plain_cwd]
+    } else {
+        vec![worktree_cwd]
+    };
+    for (pane, cwd) in s.panes.iter_mut().zip(cwds.iter().cycle()) {
+        pane.session.seed_cwd(Some(cwd));
+        pane.title = String::from("zsh");
+        pane.session.title = String::from("zsh");
+        pane.session.feed(
+            b"~ $ git status --short\r\n M src/ui/git_badge.rs\r\n~ $ \x1b[32mready\x1b[0m\r\n",
+        );
+        pane.refresh_screen();
+    }
+    s.focus(0);
+    s.refresh();
 }
 
 fn spec() -> AppSpec<State> {
@@ -859,6 +942,12 @@ fn spec() -> AppSpec<State> {
                 sidebar_demo_scene(s);
                 s.scene_tab_layout = Some(TabLayout::Horizontal);
                 s.config.tab_layout = TabLayout::Horizontal;
+            }),
+            ("git", |s: &mut State| {
+                git_scene_panes(s, false);
+            }),
+            ("git-split", |s: &mut State| {
+                git_scene_panes(s, true);
             }),
             ("settings", |s: &mut State| {
                 rune::scene_window(settings::window_spec());

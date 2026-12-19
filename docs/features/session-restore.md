@@ -6,7 +6,8 @@ fresh shell in the saved working directory.
 
 ## What comes back
 
-- Tabs, in order, and the panes inside each tab.
+- Tabs, in their visible (drag) order, including pinned state, and the panes
+  inside each tab in their visual order.
 - The tab's nested row/column split tree, each pane's compatibility `weight`,
   and its saved working directory (`cwd`).
 - The active pane (and therefore the active tab).

@@ -1756,9 +1756,7 @@ fn content_body(s: &State, k: &Kit) -> El {
         .scroll(ScrollSpec::default())
         .px(20.0)
         .pt(16.0)
-        .pb(20.0)
-        .gap(16.0)
-        .children(children)
+        .child(col().w_full().gap(16.0).pb(20.0).children(children))
 }
 
 fn content_pane(s: &State, k: &Kit) -> El {

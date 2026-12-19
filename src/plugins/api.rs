@@ -18,7 +18,7 @@ use super::runtime::CALLBACK_TABLE;
 use super::{
     AppIconReg, ContextSnapshot, EventSub, HeaderBadge, HostEffect, KeyBinding, KeymapTarget,
     LinkMatcher, LogLevel, ModalSpec, PluginAsyncEvent, PluginCommand, PluginId, PluginKeymap,
-    PluginShared, SidebarBadge, TimerEntry, valid_mode_name,
+    PluginShared, SidebarBadge, StatusItem, TimerEntry, valid_mode_name,
 };
 
 pub struct ApiContext {
@@ -925,6 +925,53 @@ pub fn build_kern_table(lua: &Lua, ctx: &ApiContext) -> mlua::Result<Table> {
             "clear_sidebar_badge",
             lua.create_function(move |_lua, (tab, id): (usize, String)| {
                 ctx.shared.borrow_mut().sidebar_badges.remove(&(tab, id));
+                Ok(())
+            })?,
+        )?;
+    }
+    {
+        let ctx = ctx.clone();
+        ui.set(
+            "set_status",
+            lua.create_function(move |lua, (id, spec): (String, Table)| {
+                if let Some(err) = denied(&ctx, Permission::Ui) {
+                    return nil_err(lua, &err);
+                }
+                let on_click = spec
+                    .get::<Option<mlua::Function>>("on_click")?
+                    .map(|f| store_fn(lua, &ctx.shared, f))
+                    .transpose()?;
+                if let Some(cb) = on_click {
+                    ctx.shared
+                        .borrow_mut()
+                        .callbacks
+                        .insert(cb, ctx.plugin_id.clone());
+                }
+                let align = match opt_string(&spec, "align").as_str() {
+                    "right" => String::from("right"),
+                    _ => String::from("left"),
+                };
+                ctx.shared.borrow_mut().status_items.insert(
+                    id,
+                    StatusItem {
+                        plugin: ctx.plugin_id.clone(),
+                        text: opt_string(&spec, "text"),
+                        tone: opt_string(&spec, "tone"),
+                        tooltip: opt_string(&spec, "tooltip"),
+                        align,
+                        on_click,
+                    },
+                );
+                Ok(ok_true())
+            })?,
+        )?;
+    }
+    {
+        let ctx = ctx.clone();
+        ui.set(
+            "clear_status",
+            lua.create_function(move |_lua, id: String| {
+                ctx.shared.borrow_mut().status_items.remove(&id);
                 Ok(())
             })?,
         )?;
@@ -1910,5 +1957,24 @@ mod tests {
         let modal = modal.expect("a modal effect");
         assert_eq!(modal.items, vec!["a", "b"]);
         assert!(modal.on_select.is_some());
+    }
+
+    #[test]
+    fn status_items_register_and_clear() {
+        let h = harness(&[Permission::Ui]);
+        h.run(
+            "kern.ui.set_status('git', { text = 'main', tone = 'info', align = 'right', on_click = function() end })
+             kern.ui.set_status('clock', { text = '12:00' })",
+        )
+        .unwrap();
+        {
+            let shared = h.shared.borrow();
+            assert_eq!(shared.status_items["git"].text, "main");
+            assert_eq!(shared.status_items["git"].align, "right");
+            assert!(shared.status_items["git"].on_click.is_some());
+            assert_eq!(shared.status_items["clock"].align, "left");
+        }
+        h.run("kern.ui.clear_status('clock')").unwrap();
+        assert!(!h.shared.borrow().status_items.contains_key("clock"));
     }
 }

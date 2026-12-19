@@ -209,6 +209,13 @@ function kern.events.off(sub_id) end
 ---@field tooltip? string
 ---@field on_click? fun() header badges only; makes the pill clickable
 
+---@class StatusSpec
+---@field text? string
+---@field tone? BadgeTone
+---@field tooltip? string
+---@field align? "left"|"right"
+---@field on_click? fun()
+
 ---@class ModalSelectEvent
 ---@field item? string picked item, nil when dismissed
 
