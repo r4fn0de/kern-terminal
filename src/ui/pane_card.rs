@@ -169,6 +169,20 @@ fn pane_header(s: &State, index: usize, dark: bool, header_pal: ChromePalette) -
         dark,
     );
 
+    let has_git = pane
+        .session
+        .cwd()
+        .is_some_and(|cwd| s.git.get(Some(cwd)).is_some());
+    let badge_budget = if active {
+        (pane.grid[2] - 218.0).clamp(0.0, 220.0)
+    } else {
+        (pane.grid[2] - 105.0).clamp(0.0, 220.0)
+    };
+    // With a Git badge competing for header width, drop the directory before letting it
+    // squeeze the title into dangling fragments; without a badge behavior is unchanged.
+    let show_cwd =
+        !has_git || pane.grid[2] > (if active { 160.0 } else { 40.0 }) + badge_budget + 100.0;
+
     let mut title = row()
         .key(format!("pane-title-{index}"))
         .grow(1.0)
@@ -193,13 +207,13 @@ fn pane_header(s: &State, index: usize, dark: bool, header_pal: ChromePalette) -
         .child(icon)
         .child(header_title(name.clone(), &header_pal));
 
-    if let Some(cwd) = pane.session.cwd() {
+    if let Some(cwd) = pane.session.cwd().filter(|_| show_cwd) {
         title = title.child(
             header_subtitle(compact_home(cwd), &header_pal)
                 .key(format!("pane-cwd-{index}"))
                 .help(cwd.to_string()),
         );
-    } else if !pane.title.trim().is_empty() && compact_title != name {
+    } else if !pane.title.trim().is_empty() && compact_title != name && show_cwd {
         title = title.child(
             header_subtitle(pane.title.clone(), &header_pal).key(format!("pane-cwd-{index}")),
         );
@@ -229,11 +243,6 @@ fn pane_header(s: &State, index: usize, dark: bool, header_pal: ChromePalette) -
         .px(14.0)
         .child(title);
 
-    let badge_budget = if active {
-        (pane.grid[2] - 218.0).clamp(0.0, 220.0)
-    } else {
-        (pane.grid[2] - 105.0).clamp(0.0, 220.0)
-    };
     if let Some(badge) = crate::ui::git_badge::git_badge(s, index, &header_pal, badge_budget) {
         header = header.child(badge);
     }

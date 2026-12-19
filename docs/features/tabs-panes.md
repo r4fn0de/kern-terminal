@@ -47,10 +47,11 @@ order is saved with the workspace.
 
 When a pane's working directory is inside a Git repository, its header (or the
 session header and horizontal tab strip for single panes) shows a compact badge
-with the branch — prefixed by the worktree name for linked worktrees — the
+with the branch — followed by the worktree name for linked worktrees — the
 number of changed files, and how many commits the branch is ahead of or behind
-its upstream. Long branch names truncate; the counts never do. Outside a
-repository the badge is hidden entirely.
+its upstream. Long branch names truncate; in narrow headers the badge degrades
+to just its branch icon, and hovering it (or opening its menu) still shows the
+counts and full status. Outside a repository the badge is hidden entirely.
 
 The status is collected by a background worker directly from `git` and refreshes
 every three seconds without blocking the terminal. Kern never fetches: ahead and

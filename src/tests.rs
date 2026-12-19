@@ -1895,17 +1895,25 @@ fn git_badge_never_overlaps_title_or_controls_at_narrow_widths() {
     for index in 0..2 {
         let motion = rt.state.panes[index].motion_id;
         let key = format!("git-badge-{motion}");
-        let Some((x, y)) = rt.find(&key) else {
-            continue;
-        };
         let rect = element_rect(&rt, &key);
-        let _ = (x, y);
         assert!(rect[2] > 0.0 && rect[3] > 0.0, "{key} has real geometry");
         let header = element_rect(&rt, &format!("pane-header-{index}"));
         assert!(
             rect[0] >= header[0] - 0.5 && rect[0] + rect[2] <= header[0] + header[2] + 0.5,
             "{key} {rect:?} stays within header {header:?}"
         );
+        let title = element_rect(&rt, &format!("pane-title-{index}"));
+        assert!(
+            rect[0] >= title[0] + title[2] - 0.5,
+            "{key} {rect:?} never overlaps its title {title:?}"
+        );
+        if index == 0 {
+            let split_right = element_rect(&rt, "pane-split-right-0");
+            assert!(
+                rect[0] + rect[2] <= split_right[0] + 0.5,
+                "{key} {rect:?} never overlaps the pane controls {split_right:?}"
+            );
+        }
     }
 }
 
@@ -2137,10 +2145,7 @@ fn dragged_panes_keep_their_process_alive() {
             .iter()
             .map(|line| line.text.trim_end().to_string())
             .collect::<Vec<_>>()
-            .join(
-                "
-",
-            )
+            .join("\n")
     }
 
     let mut rt = configured_runtime();
@@ -2187,10 +2192,7 @@ fn dragged_panes_keep_their_process_alive() {
         assert!(s.move_pane(a, b, None));
     });
     rt.update(|s, _| {
-        s.panes[0].session.write(
-            b"ok
-",
-        );
+        s.panes[0].session.write(b"ok\n");
     });
     let mut done = String::new();
     for _ in 0..100 {
@@ -2311,6 +2313,157 @@ fn horizontal_tab_drag_reorders() {
 }
 
 #[test]
+fn horizontal_center_drop_between_neighbors_swaps_in_direction_of_travel() {
+    let mut rt = three_tab_runtime();
+    rt.update(|s, _| {
+        s.scene_tab_layout = Some(crate::config::TabLayout::Horizontal);
+    });
+    settle_panes(&mut rt);
+
+    // Exact center of the adjacent right neighbor: the drag direction carries the tab past
+    // the target, so the two neighbors swap.
+    let source = center(element_rect(&rt, "tab-0"));
+    let target = center(element_rect(&rt, "tab-1"));
+    drag_to(&mut rt, source, target);
+    rt.pointer_up(target.0, target.1);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.state.tab_order,
+        vec![1, 0, 2],
+        "center drop in the direction of travel swaps the neighbors"
+    );
+    settle_panes(&mut rt);
+
+    // Dragging back onto the center of the same neighbor restores the original order.
+    let source = center(element_rect(&rt, "tab-0"));
+    let target = center(element_rect(&rt, "tab-1"));
+    drag_to(&mut rt, source, target);
+    rt.pointer_up(target.0, target.1);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.state.tab_order,
+        vec![0, 1, 2],
+        "the reverse center drop swaps back"
+    );
+    settle_panes(&mut rt);
+
+    // Hovering blank chrome mid-drag clears the insertion hint before release.
+    let source = center(element_rect(&rt, "tab-0"));
+    let target = center(element_rect(&rt, "tab-2"));
+    drag_to(&mut rt, source, target);
+    assert!(has_key(&rt, "reorder-hint"), "hint shows over the target");
+    rt.pointer_move(450.0, 400.0);
+    rt.frame(1.0 / 60.0);
+    assert!(
+        !has_key(&rt, "reorder-hint"),
+        "the hint disappears before release on blank space"
+    );
+    assert!(rt.state.drop_hint.is_none());
+    rt.pointer_up(450.0, 400.0);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.state.tab_order,
+        vec![0, 1, 2],
+        "releasing on blank space changes nothing"
+    );
+}
+
+#[test]
+fn closing_a_pinned_tab_focuses_the_visible_neighbor() {
+    let mut state = State::new();
+    state.new_tab();
+    state.new_tab();
+    assert_eq!(state.tab_order, vec![0, 1, 2]);
+    state.set_group_pinned(1, true);
+    state.select_group(1);
+    state.close_pane();
+    assert_eq!(
+        state.active_group(),
+        0,
+        "the neighbor in visible pinned-first order takes focus"
+    );
+    assert_eq!(state.tab_order, vec![0, 2]);
+}
+
+#[test]
+fn plugin_snapshot_follows_the_dragged_tab_order() {
+    let mut state = State::new();
+    state.new_tab();
+    state.new_tab();
+    assert!(state.reorder_tab(0, 2, true));
+    state.refresh_plugin_snapshot();
+    let order: Vec<usize> = state
+        .plugins
+        .snapshot
+        .borrow()
+        .tabs
+        .iter()
+        .map(|tab| tab.id)
+        .collect();
+    assert_eq!(
+        order,
+        state.groups(),
+        "plugins see the same visible order as the chrome"
+    );
+}
+
+#[test]
+fn workspace_roundtrip_after_moving_two_panes_in_one_tab() {
+    let mut s = State::new();
+    s.pane_mut().session.seed_cwd(Some("/tmp/first"));
+    s.split();
+    s.pane_mut().session.seed_cwd(Some("/tmp/second"));
+    s.split();
+    s.pane_mut().session.seed_cwd(Some("/tmp/third"));
+    let group = s.active_group();
+    let order = s.group_local_indexes(group);
+    let ids: Vec<u64> = order
+        .iter()
+        .map(|index| s.panes[*index].motion_id)
+        .collect();
+    // Swap the first two visual slots, then reparent the third before the first.
+    assert!(s.move_pane(ids[0], ids[1], None));
+    assert!(s.move_pane(ids[2], ids[0], Some(crate::pane_layout::Direction::Left)));
+    let visual_cwds: Vec<Option<&str>> = s
+        .group_local_indexes(group)
+        .iter()
+        .map(|index| s.panes[*index].session.cwd())
+        .collect();
+    assert_eq!(
+        visual_cwds,
+        vec![Some("/tmp/second"), Some("/tmp/third"), Some("/tmp/first")],
+        "the moves land in visual order: third sits immediately left of first"
+    );
+    // The third session now occupies the middle visual slot.
+    let middle = s.group_local_indexes(group)[1];
+    s.select(middle);
+
+    let workspace = crate::workspace::Workspace::from_state(&s);
+    let mut restored = State::new();
+    restored.restore_workspace(workspace);
+    let restored_group = restored.active_group();
+    let restored_cwds: Vec<Option<&str>> = restored
+        .group_local_indexes(restored_group)
+        .iter()
+        .map(|index| restored.panes[*index].session.cwd())
+        .collect();
+    assert_eq!(
+        restored_cwds,
+        vec![Some("/tmp/second"), Some("/tmp/third"), Some("/tmp/first")],
+        "the moved visual order round-trips"
+    );
+    assert_eq!(
+        restored.panes[restored.active].session.cwd(),
+        Some("/tmp/third"),
+        "the active pane restores to the same visual position"
+    );
+    assert!(
+        restored.layouts.contains_key(&restored_group),
+        "the reparented split tree is saved"
+    );
+}
+
+#[test]
 fn escape_or_outside_release_leaves_tab_order_untouched() {
     let mut rt = three_tab_runtime();
     // Escape mid-drag cancels.
@@ -2426,13 +2579,16 @@ fn pane_drag_swaps_and_reparents_with_live_hint() {
         "swaps never rewrite ratios"
     );
     assert!(
-        rt.find(&format!("git-badge-{motion}", motion = ids[2]))
-            .is_some()
-            || rt
-                .find(&format!("git-badge-{motion}", motion = ids[0]))
-                .is_some(),
+        rt.find(&format!("git-badge-{motion}", motion = ids[0]))
+            .is_some(),
         "the git badge still tracks its pane after the swap"
     );
+    assert!(
+        rt.find(&format!("git-badge-{motion}", motion = ids[2]))
+            .is_none(),
+        "no phantom badge follows the slot the pane left"
+    );
+    assert_eq!(rt.state.active, 0, "physical focus never moves on a drag");
 
     // Drag the same title onto the left edge of another card: reparenting changes the tree.
     let title = center(element_rect(&rt, "pane-title-0"));
@@ -2450,6 +2606,14 @@ fn pane_drag_swaps_and_reparents_with_live_hint() {
     assert_ne!(after, before, "edge drops reshape the tree");
     // Content and focus survive: the active pane index and its terminal are untouched.
     assert!(!rt.state.panes[rt.state.active].screen.lines.is_empty());
+    assert_eq!(rt.state.active, 0, "edge moves never steal focus");
+    assert!(
+        rt.state
+            .panes
+            .iter()
+            .any(|pane| pane.session.cwd() == Some("/tmp/reorder-alpha")),
+        "the alpha cwd stays on its physical pane after the edge move"
+    );
 }
 
 #[test]

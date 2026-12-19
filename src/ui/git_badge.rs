@@ -144,7 +144,7 @@ pub(crate) fn git_badge(
     }
 
     let menu_key = format!("git-badge-{motion_id}");
-    let info = describe(status);
+    let info = description;
     badge = badge.on_press(move |_: &mut State, tx: &mut Tx| {
         let mut menu = PopupMenu::new();
         if icon_only {

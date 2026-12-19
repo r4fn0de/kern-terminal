@@ -22,8 +22,7 @@ pub(crate) struct DropHint {
 }
 
 /// Whether a tab drop at `(x, y)` inside a `w`x`h` target lands after it. Sidebar rows use
-/// the vertical half, horizontal pills the horizontal one; an exact-center release keeps the
-/// dragged tab on the side it came from.
+/// the vertical half, horizontal pills the horizontal one.
 fn tab_after(x: f32, y: f32, w: f32, h: f32, vertical: bool, src_before_dst: bool) -> bool {
     let (position, extent) = if vertical { (y, h) } else { (x, w) };
     let half = extent / 2.0;
@@ -131,45 +130,47 @@ fn clear_hint(s: &mut State, target: Item, tx: &mut Tx) {
 pub(crate) fn tab_drag_target(tab: El, group: usize, vertical: bool) -> El {
     let item = Item::Tab(group);
     tab.on_drag_payload(move |s: &State| {
-        s.renaming_group.is_none().then(|| rune::DragPayload::new(item))
+        s.renaming_group
+            .is_none()
+            .then(|| rune::DragPayload::new(item))
     })
     .drag_threshold(5.0)
-        .on_payload_drag_end(|s: &mut State, _, _| s.drop_hint = None)
-        .accepts_payload(move |s: &State, payload| {
-            payload.downcast_ref::<Item>().is_some_and(
-                |dragged| matches!(dragged, Item::Tab(from) if accepts_tab(s, group, *from)),
-            )
-        })
-        .on_payload_hover(move |s: &mut State, hover, tx| {
-            if hover.left() {
-                clear_hint(s, item, tx);
-                return;
-            }
-            let next = hover.point().and_then(|point| {
-                let from = match hover.downcast_ref::<Item>() {
-                    Some(Item::Tab(from)) => *from,
-                    _ => return None,
-                };
-                let before = src_before_dst(s, from, group);
-                let after = tab_after(point.x, point.y, point.w, point.h, vertical, before);
-                Some(DropHint {
-                    target: item,
-                    rect: tab_hint_rect(point.w, point.h, vertical, after),
-                })
-            });
-            update_hint(s, item, next, tx);
-        })
-        .on_payload_drop_as(move |s: &mut State, from: &Item, point, tx| {
-            let Item::Tab(from) = *from else { return };
+    .on_payload_drag_end(|s: &mut State, _, _| s.drop_hint = None)
+    .accepts_payload(move |s: &State, payload| {
+        payload.downcast_ref::<Item>().is_some_and(
+            |dragged| matches!(dragged, Item::Tab(from) if accepts_tab(s, group, *from)),
+        )
+    })
+    .on_payload_hover(move |s: &mut State, hover, tx| {
+        if hover.left() {
+            clear_hint(s, item, tx);
+            return;
+        }
+        let next = hover.point().and_then(|point| {
+            let from = match hover.downcast_ref::<Item>() {
+                Some(Item::Tab(from)) => *from,
+                _ => return None,
+            };
             let before = src_before_dst(s, from, group);
             let after = tab_after(point.x, point.y, point.w, point.h, vertical, before);
-            s.drop_hint = None;
-            if s.reorder_tab(from, group, after) {
-                tx.animated();
-            } else {
-                tx.live_only();
-            }
-        })
+            Some(DropHint {
+                target: item,
+                rect: tab_hint_rect(point.w, point.h, vertical, after),
+            })
+        });
+        update_hint(s, item, next, tx);
+    })
+    .on_payload_drop_as(move |s: &mut State, from: &Item, point, tx| {
+        let Item::Tab(from) = *from else { return };
+        let before = src_before_dst(s, from, group);
+        let after = tab_after(point.x, point.y, point.w, point.h, vertical, before);
+        s.drop_hint = None;
+        if s.reorder_tab(from, group, after) {
+            tx.animated();
+        } else {
+            tx.live_only();
+        }
+    })
 }
 
 /// Drag source behavior for a pane's header title. The pane moves within its tab by motion

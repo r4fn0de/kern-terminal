@@ -169,7 +169,6 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                     .shrink()
                     .min_w(0.0)
                     .min_h(0.0)
-                    .pt(if split { 6.0 } else { 0.0 })
                     .pr(6.0)
                     .pb(6.0)
                     .pl(6.0)
@@ -606,8 +605,8 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             }
         }
     }
-    if let Some(waker) = s.waker.clone() {
-        changed |= s.git.poll(&s.panes, s.active, s.zoomed, &waker, tx);
+    if let Some(waker) = &s.waker {
+        changed |= s.git.poll(&s.panes, s.active, s.zoomed, waker, tx);
     }
     changed |= s.advance_search();
     if s.search.as_ref().is_some_and(|search| search.remaining > 0) {

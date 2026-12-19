@@ -386,13 +386,8 @@ impl State {
             .plugins
             .values()
             .any(|loaded| matches!(loaded.status, crate::plugins::PluginStatus::Active));
-        let mut groups: Vec<usize> = Vec::new();
-        let mut tabs = Vec::new();
-        for pane in &self.panes {
-            if !groups.contains(&pane.group) {
-                groups.push(pane.group);
-            }
-        }
+        let groups = self.groups();
+        let mut tabs = Vec::with_capacity(groups.len());
         for group in &groups {
             let meta = self.tabs.get(group);
             tabs.push(TabInfo {
@@ -1262,7 +1257,6 @@ impl State {
 
     pub(crate) fn tab_raw_title(&self, group: usize) -> &str {
         self.first_in_group(group)
-            .or_else(|| self.panes.iter().position(|pane| pane.group == group))
             .map(|index| self.panes[index].title.as_str())
             .unwrap_or("")
     }
@@ -1666,10 +1660,9 @@ impl State {
         if let Some(layout) = self.layouts.get_mut(&closed_group) {
             layout.remove(closed_ordinal);
         }
-        let closed_slot = self.panes[closed_index].slot;
         self.panes.remove(closed_index);
         for pane in &mut self.panes {
-            if pane.group == closed_group && pane.slot > closed_slot {
+            if pane.group == closed_group && pane.slot > closed_ordinal {
                 pane.slot -= 1;
             }
         }
@@ -1684,6 +1677,26 @@ impl State {
         }
         self.hovered_tab = None;
         self.zoomed = None;
+        if group_indexes.is_empty() {
+            // The neighbor in visible order at the closed tab's former position — never an
+            // arbitrary physical pane.
+            let visible = self.groups();
+            let neighbor = visible
+                .iter()
+                .position(|id| *id == closed_group)
+                .and_then(|at| {
+                    visible
+                        .get(at + 1)
+                        .or_else(|| at.checked_sub(1).and_then(|i| visible.get(i)))
+                })
+                .copied();
+            self.tab_order.retain(|group| *group != closed_group);
+            if let Some(group) = neighbor
+                && let Some(index) = self.first_in_group(group)
+            {
+                self.active = index;
+            }
+        }
         let live: std::collections::HashSet<usize> =
             self.panes.iter().map(|pane| pane.group).collect();
         self.tabs.retain(|group, _| live.contains(group));
@@ -1696,28 +1709,7 @@ impl State {
         }
         if group_indexes.is_empty() {
             self.pane_motion_instant.set(true);
-            // Focus the neighboring tab in visible order at the closed tab's former position,
-            // falling back to the previous one.
-            let position = self
-                .tab_order
-                .iter()
-                .position(|group| *group == closed_group)
-                .unwrap_or(0);
-            self.tab_order.retain(|group| *group != closed_group);
-            let neighbor = self
-                .tab_order
-                .get(position)
-                .or_else(|| {
-                    position
-                        .checked_sub(1)
-                        .and_then(|at| self.tab_order.get(at))
-                })
-                .copied();
-            if let Some(group) = neighbor
-                && let Some(index) = self.first_in_group(group)
-            {
-                self.active = index;
-            } else if self.active >= self.panes.len() {
+            if self.active >= self.panes.len() {
                 self.active = self.panes.len() - 1;
             }
         } else {
@@ -1813,61 +1805,37 @@ impl State {
 
     /// Focuses the first pane of a tab.
     pub(crate) fn select_group(&mut self, group: usize) {
-        if let Some(index) = self
-            .first_in_group(group)
-            .or_else(|| self.panes.iter().position(|pane| pane.group == group))
-        {
+        if let Some(index) = self.first_in_group(group) {
             self.select(index);
         }
     }
 
-    /// Reorders tabs by drag: the group at visual position `from` moves before or after the
-    /// one at `target` (positions in the current visible order). Physical panes never move.
+    /// Whether one tab may drop before or after another: both live, distinct, and inside
+    /// the same pin section when the sidebar separates them.
+    pub(crate) fn can_reorder_tab(&self, from: usize, target: usize) -> bool {
+        let pinned = |id| self.tabs.get(&id).is_some_and(|meta| meta.pinned);
+        from != target
+            && self.tabs.contains_key(&from)
+            && self.tabs.contains_key(&target)
+            && (self.tab_layout() != crate::config::TabLayout::Sidebar
+                || pinned(from) == pinned(target))
+    }
+
+    /// Move a tab group before or after another without renumbering live panes.
     pub(crate) fn reorder_tab(&mut self, from: usize, target: usize, after: bool) -> bool {
-        let order = self.groups();
-        let (Some(src), Some(dst)) = (
-            order.iter().position(|group| *group == from),
-            order.iter().position(|group| *group == target),
-        ) else {
+        if !self.can_reorder_tab(from, target) {
+            return false;
+        }
+        let position = |id| self.tab_order.iter().position(|&group| group == id);
+        let (Some(src), Some(dst)) = (position(from), position(target)) else {
             return false;
         };
-        if src == dst {
+        let to = dst + usize::from(after) - usize::from(src < dst);
+        if src == to {
             return false;
         }
-        if !self.tab_order.contains(&from) || !self.tab_order.contains(&target) {
-            return false;
-        }
-        // The sidebar keeps pinned and unpinned tabs in separate sections: a drag may not
-        // cross between them.
-        if self.tab_layout() == crate::config::TabLayout::Sidebar {
-            let pinned = |group: usize| self.tabs.get(&group).is_some_and(|meta| meta.pinned);
-            if pinned(from) != pinned(target) {
-                return false;
-            }
-        }
-        // Positions in the pinned-sorted visible order translate back into raw tab_order
-        // positions before the insert.
-        let raw_position = |group: usize| {
-            self.tab_order
-                .iter()
-                .position(|candidate| *candidate == group)
-                .unwrap_or(0)
-        };
-        let moving = order[src];
-        let destination = order[dst];
-        let (mut src_raw, mut dst_raw) = (raw_position(moving), raw_position(destination));
-        if self.tab_layout() == crate::config::TabLayout::Sidebar {
-            // Within one pin section the visible order is the raw order filtered to that
-            // section, so raw positions compare and insert consistently.
-        }
-        let to = dst_raw + usize::from(after);
-        let to = if src_raw < to { to - 1 } else { to };
-        if src_raw == to {
-            return false;
-        }
-        self.tab_order.remove(src_raw);
-        self.tab_order.insert(to, moving);
-        let _ = (&mut src_raw, &mut dst_raw);
+        self.tab_order.remove(src);
+        self.tab_order.insert(to, from);
         true
     }
 

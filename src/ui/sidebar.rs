@@ -341,6 +341,7 @@ pub(super) fn header_subtitle(name: String, pal: &ChromePalette) -> El {
         .font(TextStyle::new(12.0, 420.0))
         .color(pal.text_muted)
         .truncate()
+        .grow(1.0)
         .shrink()
         .min_w(0.0)
 }
@@ -364,17 +365,10 @@ pub(crate) fn group_front_icon(s: &State, group: usize, slot: &str, size: f32, d
         return pane_front_icon(s, &s.panes[s.active], slot, size, dark);
     }
 
-    let command = s
-        .panes
-        .iter()
-        .find(|pane| pane.group == group)
+    let first = s.first_in_group(group).map(|i| &s.panes[i]);
+    let command = first
         .and_then(|pane| pane.session.foreground_command().map(str::to_string))
-        .or_else(|| {
-            s.panes
-                .iter()
-                .find(|pane| pane.group == group)
-                .and_then(|pane| pane.session.program_status().and_then(|p| p.app))
-        });
+        .or_else(|| first.and_then(|pane| pane.session.program_status().and_then(|p| p.app)));
     let title = s.tab_display_title(group);
     if let Some(reg) = s.plugins.matching_app_icon(command.as_deref(), &title) {
         return custom_app_icon(&reg, slot, size, dark);
@@ -1009,7 +1003,15 @@ pub(crate) fn session_header(
         header = header.child(badge);
     }
     if let Some((label, color)) = status {
-        header = header.child(text(label).font(TextStyle::new(11.5, 480.0)).color(color));
+        header = header.child(
+            text(label.clone())
+                .font(TextStyle::new(11.5, 480.0))
+                .color(color)
+                .shrink()
+                .min_w(0.0)
+                .truncate()
+                .help(label),
+        );
     }
     for (badge_id, badge) in s.plugins.header_badges() {
         let id = badge_id.clone();
