@@ -267,6 +267,8 @@ pub struct Config {
     pub dark_theme: ThemeMode,
     /// Opacity of the terminal card's base fill.
     pub opacity: f32,
+    /// An opaque window without background blur; the saved `opacity` is kept for when
+    /// solid is turned off again.
     pub solid_window: bool,
     /// The cursor shape programs return to when they reset their cursor style.
     pub cursor_style: CursorShape,
@@ -698,8 +700,6 @@ impl Config {
         crate::fsutil::write_private_file(&path, self.format())
     }
 
-    /// The palette effective for one brightness, honoring an explicit matching-brightness
-    /// override and otherwise the remembered per-appearance choice.
     /// The opacity terminals render with: a solid window is fully opaque while the saved
     /// opacity preference is left untouched for when solid is turned off again.
     pub(crate) fn terminal_opacity(&self) -> f32 {
@@ -710,6 +710,8 @@ impl Config {
         }
     }
 
+    /// The palette effective for one brightness, honoring an explicit matching-brightness
+    /// override and otherwise the remembered per-appearance choice.
     pub(crate) fn theme_for(&self, dark: bool) -> ThemeMode {
         if self.theme.resolved_dark(None) == Some(dark) {
             self.theme
@@ -717,6 +719,21 @@ impl Config {
             self.dark_theme
         } else {
             self.light_theme
+        }
+    }
+
+    /// Edits one palette without changing System or switching to the opposite appearance.
+    pub(crate) fn set_palette(&mut self, palette: ThemeMode) {
+        let Some(dark) = palette.resolved_dark(None) else {
+            return;
+        };
+        if dark {
+            self.dark_theme = palette;
+        } else {
+            self.light_theme = palette;
+        }
+        if self.theme.resolved_dark(None) == Some(dark) {
+            self.theme = palette;
         }
     }
 
@@ -857,6 +874,35 @@ mod tests {
         assert_eq!(config.theme, ThemeMode::System);
         assert_eq!(config.theme_for(false), ThemeMode::Parchment);
         assert_eq!(config.theme_for(true), ThemeMode::Lagoon);
+    }
+
+    #[test]
+    fn palette_edits_keep_the_explicit_brightness_and_remember_the_other_row() {
+        let mut c = Config::default();
+        c.apply("theme = midnight\n");
+        c.set_palette(ThemeMode::Parchment);
+        assert_eq!(c.theme, ThemeMode::Midnight);
+        c.set_palette(ThemeMode::Lagoon);
+        assert_eq!(c.theme, ThemeMode::Lagoon);
+        c.select_theme(c.theme_for(false));
+        assert_eq!(c.theme, ThemeMode::Parchment);
+        c.set_palette(ThemeMode::Nord);
+        assert_eq!(c.theme, ThemeMode::Parchment);
+        let mut loaded = Config::default();
+        loaded.apply(&c.format());
+        assert_eq!(loaded.theme, ThemeMode::Parchment);
+        assert_eq!(loaded.theme_for(true), ThemeMode::Nord);
+    }
+
+    #[test]
+    fn palette_edits_never_leave_system() {
+        let mut c = Config::default();
+        c.set_palette(ThemeMode::Parchment);
+        assert_eq!(c.theme, ThemeMode::System);
+        assert_eq!(c.light_theme, ThemeMode::Parchment);
+        c.set_palette(ThemeMode::Lagoon);
+        assert_eq!(c.theme, ThemeMode::System);
+        assert_eq!(c.dark_theme, ThemeMode::Lagoon);
     }
 
     #[test]

@@ -159,15 +159,24 @@ kern.themes.register("Kern Midnight", {
     dark = true,
     fg = "#d6ddf0", bg = "#101425",
     cursor = "#d6ddf0", selection = "#2a3a6e",
-    ansi = { "#1b2040", "#f26d6d", --[[ …exactly 16 hex colors… ]] },
+    ansi = {
+        "#1b2040", "#f26d6d", "#5ad68b", "#f0c674",
+        "#6d8ef2", "#c792ea", "#5ac8d6", "#d6ddf0",
+        "#3a4170", "#ff8585", "#7aeaa5", "#ffd98a",
+        "#8aa5ff", "#dba8f5", "#7adce8", "#ffffff",
+    },
 })
 kern.themes.apply("Kern Midnight")
-local current = kern.themes.current()   -- string or nil
 ```
 
-Requires `themes`. Colors are `#rrggbb` strings; all fields are optional and
-fall back to the built-in defaults. Applying a theme writes it as Kern's custom
-theme until another is applied.
+You need the `themes` permission to register and apply themes. Colors are
+`#rrggbb` strings. Set `dark = false` for a light palette (the default is
+`true`). Provide all 16 ANSI entries; missing slots are black.
+
+`kern.themes.apply(name)` queues a request. Calling `kern.themes.current()`
+immediately afterward can still return the previous plugin theme name or
+`nil`. It never returns a built-in palette name. The plugin palette
+[only applies in its matching mode](events-and-ui.md#custom-themes).
 
 ## kern.icons
 

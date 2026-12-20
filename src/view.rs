@@ -1,5 +1,5 @@
 use rune::tok::TextStyle;
-use rune::{Cx, El, col, row, text};
+use rune::{Cx, El, col, icon, row, text};
 use rune_kit::{Button, ControlSize, Toast, ToastRegion};
 
 use crate::config::{SIDEBAR_MAX_W, SIDEBAR_MIN_W, TabLayout};
@@ -35,16 +35,6 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .is_some();
     let pane_motion_instant = s.pane_motion_instant.get();
 
-    let material = |root: El| {
-        root.w_full()
-            .h_full()
-            .on_window_focus(|s: &mut State, focused, tx| {
-                s.window_focused = focused;
-                s.pane_mut().session.send_focus(focused);
-                tx.live_only();
-            })
-    };
-
     let (surface, header_dark) = crate::theme::pane_surface(s, s.pane(), colors, dark);
     let opacity = s.config.terminal_opacity();
     let effective_card_bg = surface.unwrap_or(colors.bg);
@@ -78,6 +68,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
             .min_w(0.0)
             .min_h(0.0)
             .padding(8.0)
+            .pb(0.0)
             .child(pane_grid(s, s.active, &k, colors));
         let header_inset = (!horizontal && !s.config.sidebar).then_some(inset);
         let mut card = col()
@@ -110,10 +101,10 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     };
     s.pane_motion_instant.set(false);
 
-    // The window itself is a system material (a blurred backdrop); navigation and the terminal
-    // card sit above it.
+    // The tinted window backdrop (a blurred material unless solid) is applied last by
+    // `window_surface`; navigation and the terminal card sit above it.
     let footer = crate::ui::status_bar::status_bar(s, dark);
-    let mut root = if horizontal {
+    let root = if horizontal {
         let mut root = col()
             .key("root")
             .child(horizontal_tab_bar(s, &k, pal, inset))
@@ -132,7 +123,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         if let Some(footer) = footer {
             root = root.child(footer);
         }
-        material(root)
+        root
     } else if s.config.sidebar {
         let sidebar_w = s.config.sidebar_width.clamp(SIDEBAR_MIN_W, SIDEBAR_MAX_W);
         let body = row()
@@ -158,7 +149,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         if let Some(footer) = footer {
             root = root.child(footer);
         }
-        material(root)
+        root
     } else {
         let body = row()
             .key("main")
@@ -180,8 +171,16 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         if let Some(footer) = footer {
             root = root.child(footer);
         }
-        material(root)
+        root
     };
+    let mut root = root
+        .w_full()
+        .h_full()
+        .on_window_focus(|s: &mut State, focused, tx| {
+            s.window_focused = focused;
+            s.pane_mut().session.send_focus(focused);
+            tx.live_only();
+        });
 
     if let Some(search) = &s.search {
         let (index, count) = s.search_position();
@@ -288,15 +287,28 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         let modal = plugin_modal(s, &k, width, height);
         root = root.child(k.elevate(modal, &k.elevation.floating));
     }
-    let overlays = if let Some((seq, msg, _)) = &s.notice {
+    let overlays = if let Some((seq, msg, _, error)) = &s.notice {
+        let glyph = if *error {
+            k.glyph.circle_x
+        } else {
+            k.glyph.check
+        };
+        let color = if *error {
+            k.c.danger.fg
+        } else {
+            k.c.icon_muted
+        };
+        let mut toast = Toast::new(format!("notice-{seq}"), msg.clone())
+            .width(260.0)
+            .wrap_title(true)
+            .lead(icon(glyph, k.text_size(15.0)).color(color));
+        if *error {
+            toast = toast.role("alert");
+        }
         vec![
             ToastRegion::new()
-                .pin(None, None, Some(20.0), Some(20.0))
-                .toast(
-                    Toast::new(format!("notice-{seq}"), msg.clone())
-                        .width(200.0)
-                        .build(&k),
-                )
+                .pin(None, Some(16.0), Some(16.0), None)
+                .toast(toast.build(&k))
                 .build(&k),
         ]
     } else {

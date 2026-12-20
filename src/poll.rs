@@ -331,7 +331,6 @@ pub(crate) fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                 && s.config.osc52_clipboard == ClipboardWrite::Allow
             {
                 tx.copy(text);
-                s.notify_action("Copied", tx);
                 changed = true;
             }
             if let Some((title, body)) = s.panes[i].session.take_notify() {
@@ -374,7 +373,7 @@ pub(crate) fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         s.title = title;
         tx.set_title(s.title.clone());
     }
-    if let Some((_, _, at)) = &s.notice {
+    if let Some((_, _, at, _)) = &s.notice {
         let elapsed = at.elapsed();
         let duration = std::time::Duration::from_millis(1600);
         if elapsed >= duration {

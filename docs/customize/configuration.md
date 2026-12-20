@@ -29,48 +29,24 @@ command_indicators = errors_only
 | `theme` | `system` | `system`, `light`, `dark`, `midnight`, `glacier`, `parchment`, `sage`, `blossom`, `lagoon`, `ember`, `nord`, `dracula` |
 | `light_theme` | `light` | one of the light palettes: `light`, `glacier`, `parchment`, `sage`, `blossom` |
 | `dark_theme` | `dark` | one of the dark palettes: `dark`, `midnight`, `lagoon`, `ember`, `nord`, `dracula` |
-| `custom_theme` | none | a theme name registered by a plugin, or `none` |
-| `opacity` | `0.95` | `0.60 … 1.00` window opacity |
-| `solid_window` | `false` | boolean |
+| `custom_theme` | none | name recorded for a plugin-applied theme, or `none` |
+| `opacity` | `0.95` | `0.60 … 1.00` terminal pane background opacity |
+| `solid_window` | `false` | remove blur and make both windows opaque without changing `opacity` |
 | `cursor_style` | `block` | `block`, `bar`, `underline` |
 | `cursor_blink` | `true` | boolean |
 | `sidebar` | `true` | show the sidebar |
 | `sidebar_width` | `224` | `170 … 380` points |
 | `tab_layout` | `sidebar` | `sidebar`, `horizontal` |
 
-The built-in catalog has five light palettes — Kern Light, Glacier, Parchment,
-Sage and Blossom — and six dark palettes — Kern Dark, Midnight, Lagoon, Ember,
-Nord and Dracula. `light` and `dark` are the default Kern palettes; the other
-values are fixed palettes whose cursor, selection and sixteen ANSI colors
-replace the terminal defaults, and whose tones tint the whole app: sidebar,
-tabs, pane headers, overlays, controls and the Settings window all follow the
-palette, while native macOS materials and menus keep following light or dark.
+Use [Settings → Appearance](appearance.md) to preview palettes and adjust blur.
+`theme = system` follows macOS and switches between `light_theme` and
+`dark_theme`. A fixed `theme` such as `midnight` overrides the matching row.
+Picking a card in the inactive row only saves it for later. Only **System**,
+**Light** and **Dark** change the mode in Settings.
 
-Settings (`⌘,`) → Appearance shows the catalog in Light Mode and Dark Mode
-rows. Choosing a card applies that fixed theme immediately and remembers it for
-that brightness. The Light and Dark segments switch back to those remembered
-palettes; `system` follows macOS and uses the remembered light or dark palette
-as the OS appearance changes. `light_theme` and `dark_theme` persist those
-choices; values from the wrong brightness group are ignored.
-
-A plugin theme registered through `kern.themes.register` still wins when it is
-active and its brightness matches the effective appearance. A plugin theme of
-the opposite brightness does not apply.
-
-`solid_window` turns off the background blur and transparency entirely: the
-window becomes opaque while the saved `opacity` is left untouched, so turning
-solid off restores the translucency exactly as it was. macOS's own Reduce
-Transparency preference has the same effect without changing any setting.
-
-A fixed scheme or named palette applies to both the main window
-and the Settings window even when it opposes the OS mode: native chrome, menus
-and materials follow the choice, and so do the terminal colors. Applications
-that subscribe to color scheme notifications (DEC mode 2031) are told live when
-the scheme changes. Colors a program explicitly asks for stay its own — Kern
-never recolors application output. When a TUI repaints its whole surface (an
-alt-screen background or OSC 11), the surrounding frame — card padding and pane
-header — adapts to the TUI's own color, even when its brightness opposes the
-configured scheme.
+An active [plugin theme](../plugins/events-and-ui.md#custom-themes) takes
+precedence only when its brightness matches. See [what follows the theme](appearance.md#what-follows-the-theme)
+for native menus, ANSI colors and backgrounds set by terminal programs.
 
 ### Fonts and glyphs
 
@@ -96,7 +72,7 @@ for the component fonts) and falls back to it automatically for those glyphs.
 | `scrollback_limit_lines` | `unlimited` | per-pane scrollback row budget, or `unlimited` |
 | `scrollback_compression` | `true` | compress idle scrollback in small idle steps to reduce memory use |
 | `command_indicators` | `errors_only` | `always`, `errors_only`, or `never`; which finished commands show success/error gutter marks |
-| `action_notices` | `true` | show a toast for actions such as splitting or balancing |
+| `action_notices` | `true` | show a toast for important action outcomes and errors (routine confirmations stay quiet) |
 | `notifications` | `true` | allow desktop notifications from programs |
 | `restore_session` | `true` | save and restore tabs, panes, cwds and resume records |
 | `persistent_sessions` | `true` | run new terminals in private local session hosts that survive quitting Kern; reopening reattaches (see [session restore](../features/session-restore.md)); no effect when `restore_session` is off |

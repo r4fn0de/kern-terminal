@@ -1036,9 +1036,8 @@ fn general_content(s: &State, k: &Kit) -> Vec<El> {
                 .child(
                     Button::new("Reset defaults")
                         .control_size(ControlSize::Mini)
-                        .on_press(|s: &mut State, tx: &mut rune::Tx| {
+                        .on_press(|s: &mut State, _tx: &mut rune::Tx| {
                             s.reset_config();
-                            s.notify_action("Defaults restored", tx);
                         })
                         .build(k),
                 ),
@@ -1556,7 +1555,7 @@ fn plugins_content(s: &State, k: &Kit) -> Vec<El> {
                         }
                         Err(err) => {
                             s.plugin_install_status = Some(format!("Cannot install: {err}"));
-                            s.notify_action("Invalid repository", tx);
+                            s.notify_error("Invalid repository", tx);
                         }
                     }
                 })
@@ -1612,9 +1611,8 @@ fn plugins_content(s: &State, k: &Kit) -> Vec<El> {
                 .child(
                     Button::new("Reload All")
                         .control_size(ControlSize::Mini)
-                        .on_press(|s: &mut State, tx: &mut rune::Tx| {
+                        .on_press(|s: &mut State, _tx: &mut rune::Tx| {
                             s.plugins.reload_all();
-                            s.notify_action("Plugins reloaded", tx);
                         })
                         .build(k),
                 )

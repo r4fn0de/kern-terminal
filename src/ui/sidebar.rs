@@ -799,9 +799,8 @@ pub(crate) fn sidebar(s: &State, k: &Kit, pal: ChromePalette, inset: f32) -> El 
                                 .radius(7.0)
                                 .hover(pal.row_hover)
                                 .press(pal.row_press)
-                                .on_press(|s: &mut State, tx: &mut rune::Tx| {
+                                .on_press(|s: &mut State, _tx: &mut rune::Tx| {
                                     s.new_tab();
-                                    s.notify_action("New tab", tx);
                                 })
                                 .help("New tab (⌘T)")
                                 .child(plus_icon(13.5, pal.text_muted)),
@@ -887,9 +886,8 @@ pub(crate) fn split_traffic_chrome(pal: &ChromePalette, traffic_inset: f32) -> E
             "New tab (⌘T)",
             plus_icon(13.5, pal.text_muted),
             pal,
-            |s: &mut State, tx: &mut rune::Tx| {
+            |s: &mut State, _tx: &mut rune::Tx| {
                 s.new_tab();
-                s.notify_action("New tab", tx);
             },
         ))
         .child(
@@ -1027,9 +1025,8 @@ pub(crate) fn session_header(
                         .radius(7.0)
                         .hover(pal.row_hover)
                         .press(pal.row_press)
-                        .on_press(|s: &mut State, tx: &mut rune::Tx| {
+                        .on_press(|s: &mut State, _tx: &mut rune::Tx| {
                             s.new_tab();
-                            s.notify_action("New tab", tx);
                         })
                         .help("New tab (⌘T)")
                         .child(plus_icon(13.5, pal.text_muted)),

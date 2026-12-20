@@ -90,7 +90,7 @@ pub(crate) fn chrome_palette(dark: bool) -> ChromePalette {
             divider: Color::WHITE.alpha(0.07),
             text: color([236, 236, 240]),
             text_muted: color([169, 169, 180]),
-            text_faint: color([131, 131, 143]),
+            text_faint: color([158, 158, 170]),
             attention: color([240, 163, 58]),
             danger: color([255, 105, 97]),
         }
@@ -106,8 +106,8 @@ pub(crate) fn chrome_palette(dark: bool) -> ChromePalette {
             row_press: Color::BLACK.alpha(0.07),
             divider: Color::BLACK.alpha(0.06),
             text: color([29, 29, 31]),
-            text_muted: color([110, 110, 120]),
-            text_faint: color([163, 163, 173]),
+            text_muted: color([98, 98, 108]),
+            text_faint: color([88, 88, 98]),
             attention: color([194, 123, 15]),
             danger: color([217, 58, 53]),
         }
@@ -158,16 +158,20 @@ pub(crate) fn app_style(dark: bool, theme: Option<&CustomTheme>) -> (Kit, Chrome
     kit.c.bg_deep = base;
     kit.c.bg_base = panel;
     kit.c.surface_base = selected;
-    // The switch thumb sits on the accent track when on: pick the extreme that reads on it.
-    kit.c.knob_on = if contrast_ratio(Color::WHITE, accent) >= contrast_ratio(Color::BLACK, accent)
-    {
+    // The switch thumb sits on the accent track when on: white, or the deep background when
+    // that reads better on a bright accent.
+    kit.c.knob_on = if contrast_ratio(Color::WHITE, accent) >= contrast_ratio(bg, accent) {
         Color::WHITE
     } else {
-        Color::BLACK
+        bg
     };
+    // The default depth sheen is pure white, which reads as a harsh gradient on saturated
+    // palettes; keep it a barely visible lift instead.
+    kit.c.depth_top = Color::WHITE.alpha(0.12);
 
+    let surfaces = [base, panel, bg, selected, selected_hover, kit.c.page];
+    kit.c.text_muted = rune_kit::legible_on_all(kit.c.text_muted, &surfaces, 4.5);
     let c = &kit.c;
-    let surfaces = [base, panel, bg, selected, selected_hover, c.page];
     let status_surfaces = [bg, base];
     let pal = ChromePalette {
         sidebar_bg: base.alpha(if dark { 0.80 } else { 0.82 }),
@@ -180,7 +184,7 @@ pub(crate) fn app_style(dark: bool, theme: Option<&CustomTheme>) -> (Kit, Chrome
         row_press: c.pressed,
         divider: c.border_base,
         text: c.text_base,
-        text_muted: rune_kit::legible_on_all(c.text_muted, &surfaces, 4.5),
+        text_muted: c.text_muted,
         text_faint: rune_kit::legible_on_all(c.text_faint, &surfaces, 4.5),
         attention: rune_kit::legible_on_all(color(theme.ansi[3]), &status_surfaces, 4.5),
         danger: rune_kit::legible_on_all(color(theme.ansi[1]), &status_surfaces, 4.5),
@@ -741,11 +745,43 @@ mod tests {
     fn app_style_tints_kit_and_chrome_for_every_named_palette() {
         use crate::config::ThemeMode;
 
+        // Neutral light/dark and every named palette: selected rows are opaque and all chrome
+        // ink reads on the surfaces tabs and sidebar rows actually paint.
+        let check = |dark: bool, theme: Option<&CustomTheme>, name: &str| {
+            let (_kit, pal) = app_style(dark, theme);
+            assert_eq!(pal.row_selected.a, 1.0, "{name} selected row is opaque");
+            assert_eq!(
+                pal.row_selected_hover.a, 1.0,
+                "{name} selected hover row is opaque"
+            );
+            for (label, ink) in [
+                ("text", pal.text),
+                ("muted", pal.text_muted),
+                ("faint", pal.text_faint),
+            ] {
+                for (surface_name, surface) in [
+                    ("sidebar", pal.sidebar_bg.alpha(1.0)),
+                    ("card", pal.card_bg),
+                    ("selected", pal.row_selected),
+                    ("selected-hover", pal.row_selected_hover),
+                ] {
+                    assert!(
+                        contrast_ratio(ink, surface) >= 4.5,
+                        "{name} {label}/{surface_name} contrast {}",
+                        contrast_ratio(ink, surface)
+                    );
+                }
+            }
+        };
+        check(false, None, "neutral light");
+        check(true, None, "neutral dark");
+
         for mode in ThemeMode::LIGHT.into_iter().chain(ThemeMode::DARK) {
             let Some(theme) = builtin_theme(mode) else {
                 continue;
             };
             let dark = theme.dark;
+            check(dark, Some(&theme), &theme.name.clone());
             let (kit, pal) = app_style(dark, Some(&theme));
             let neutral = Kit::neutral(dark);
             let neutral_pal = chrome_palette(dark);
@@ -757,35 +793,6 @@ mod tests {
                 "{} selected row",
                 theme.name
             );
-            assert_eq!(
-                pal.row_selected.a, 1.0,
-                "{} selected row is opaque",
-                theme.name
-            );
-            assert_eq!(
-                pal.row_selected_hover.a, 1.0,
-                "{} selected hover row is opaque",
-                theme.name
-            );
-            for (label, ink) in [
-                ("text", pal.text),
-                ("muted", pal.text_muted),
-                ("faint", pal.text_faint),
-            ] {
-                for (surface_name, surface) in [
-                    ("page", kit.c.page),
-                    ("background", color(theme.bg)),
-                    ("selected", pal.row_selected),
-                    ("selected-hover", pal.row_selected_hover),
-                ] {
-                    assert!(
-                        contrast_ratio(ink, surface) >= 4.5,
-                        "{} {label}/{surface_name} contrast {}",
-                        theme.name,
-                        contrast_ratio(ink, surface)
-                    );
-                }
-            }
         }
     }
 

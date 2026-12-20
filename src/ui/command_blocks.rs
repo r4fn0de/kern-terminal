@@ -277,7 +277,6 @@ impl State {
         tx: &mut Tx,
     ) {
         let Some((index, has_command, has_output, rerun)) = menu_state(self, &target) else {
-            self.notify_action("No finished command yet", tx);
             return;
         };
         self.focus(index);
@@ -290,7 +289,7 @@ impl State {
         tx.popup_menu(menu, anchor, move |s: &mut State, picked, tx| {
             let Some(picked) = picked else { return };
             let Some(index) = target_index(s, &target) else {
-                s.notify_action("Command is no longer available", tx);
+                s.notify_error("Command is no longer available", tx);
                 return;
             };
             s.focus(index);
@@ -300,15 +299,11 @@ impl State {
                         .and_then(|block| block.command.clone());
                     if let Some(command) = command.filter(|command| !command.is_empty()) {
                         tx.copy(command);
-                        s.notify_action("Command copied", tx);
                     }
                 }
                 "copy-output" => {
                     if let Some(output) = output_text(s, index, target.block) {
                         tx.copy(output);
-                        s.notify_action("Output copied", tx);
-                    } else {
-                        s.notify_action("No output to copy", tx);
                     }
                 }
                 "select-output" => {
@@ -320,9 +315,6 @@ impl State {
                         if index == s.active {
                             s.refresh();
                         }
-                        s.notify_action("Output selected", tx);
-                    } else {
-                        s.notify_action("No output to select", tx);
                     }
                 }
                 "run-again" => {
@@ -339,7 +331,7 @@ impl State {
                         s.panes[index].session.paste(&command);
                         s.notify_action("Review the command and press Return", tx);
                     } else {
-                        s.notify_action("Cannot safely rerun this command", tx);
+                        s.notify_error("Cannot safely rerun this command", tx);
                     }
                 }
                 _ => {}
@@ -356,7 +348,6 @@ impl State {
             .rev()
             .find(|block| block.started && block.end.is_some())
         else {
-            self.notify_action("No finished command yet", tx);
             return;
         };
         let target = command_target(pane, command_block);

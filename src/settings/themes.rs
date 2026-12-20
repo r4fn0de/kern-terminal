@@ -104,7 +104,7 @@ fn tile(mode: ThemeMode, selected: bool, k: &Kit) -> El {
                 .focus_ring(2.0, 2.0, k.c.border_focus)
                 .focus_ring_radius(16.0)
                 .on_press(move |s: &mut State, tx: &mut Tx| {
-                    s.update_config(|config| config.select_theme(mode));
+                    s.update_config(|config| config.set_palette(mode));
                     tx.scroll_into_view(press_key.clone());
                 })
                 .child(preview(mode)),

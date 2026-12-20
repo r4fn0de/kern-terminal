@@ -313,14 +313,14 @@ pub(crate) fn horizontal_tab_bar(s: &State, k: &Kit, pal: ChromePalette, traffic
         .key("horizontal-tab-bar")
         .w_full()
         .h(52.0)
-        .pt(11.0)
-        .pb(11.0)
+        .pt(4.0)
+        .pb(4.0)
         .window_drag()
         .child(
             row()
                 .key("horizontal-tab-bar-row")
                 .w_full()
-                .h(30.0)
+                .h(44.0)
                 .center_y()
                 .child(col().key("traffic-space").w(traffic_inset + 8.0))
                 .child(tabs)
@@ -330,9 +330,8 @@ pub(crate) fn horizontal_tab_bar(s: &State, k: &Kit, pal: ChromePalette, traffic
                             "tab-new",
                             "New tab (⌘T)",
                             plus_icon(13.5, pal.text_muted),
-                            |s: &mut State, tx: &mut rune::Tx| {
+                            |s: &mut State, _tx: &mut rune::Tx| {
                                 s.new_tab();
-                                s.notify_action("New tab", tx);
                             },
                             &pal,
                         ))

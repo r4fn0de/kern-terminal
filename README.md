@@ -8,7 +8,7 @@ A native GPU-accelerated terminal for macOS built with [Rune](https://github.com
 
 ## Features
 
-- **Native macOS UI**: translucent `SystemMaterial::Sidebar` chrome, native traffic lights,
+- **Native macOS UI**: tinted blur or a solid window, native traffic lights,
   compact standard-width tabs with full-path tooltips, and split panes.
 - **Native Settings window (`⌘,`)**: dedicated secondary macOS window (`SharedWindowSpec`)
   sharing live state with the terminal: full-bleed sidebar, live search, grouped preference
@@ -18,8 +18,8 @@ A native GPU-accelerated terminal for macOS built with [Rune](https://github.com
   bracketed paste, and `DEC 2031` light/dark color-scheme reporting.
 - **Accents & IME**: macOS dead keys (`´`, `~`, `^`, `` ` ``, `¨`) and inline preedit via
   `on_ime` + `.ime_cursor()`.
-- **Theme synchronization**: Light, Dark, and System modes derived from `rune-kit` semantic
-  tokens with WCAG-checked contrast and synchronized `ghostty-vt` 16-color ANSI palettes.
+- **[Themes](docs/customize/appearance.md)**: five light and six dark palettes for the whole
+  app. Pick one for each mode and follow macOS or keep a fixed appearance.
 - **Smooth & crisp scrolling**: configurable smooth trackpad scrolling with momentum or
   discrete line stepping, plus draggable scrollbar thumb.
 - **Low-overhead rendering**: `rune::memo` row caching, `Live<f32>` cursor blink without tree
@@ -155,8 +155,11 @@ font = "SF Mono"
 font_size = 13
 zoom = 1.0
 shell = /bin/zsh
-theme = system           # system | light | dark
-opacity = 0.95           # 0.60..1.00
+theme = system           # follow macOS, or pin a palette such as midnight
+light_theme = parchment  # used when System is light
+dark_theme = lagoon      # used when System is dark
+solid_window = false     # true disables blur and preserves the saved opacity
+opacity = 0.95           # terminal pane background, 0.60..1.00
 cursor_style = block     # block | bar | underline
 cursor_blink = true
 smooth_scrolling = true
@@ -207,7 +210,7 @@ kern-terminal/
     ├── pane_layout.rs   # Binary split trees for the panes inside one tab
     ├── keymap.rs        # Rune KeyEvent -> terminal bytes (legacy shell bindings & Kitty CSI u)
     ├── input.rs         # Keyboard capture/routing, macOS shortcuts, IME preedit/commit, mods
-    ├── theme.rs         # rune-kit semantic tokens -> terminal Colors, sRGB conversion, WCAG tests
+    ├── theme.rs         # Built-in palettes, window tint, rune-kit colors and contrast tests
     ├── config.rs        # Config schema, defaults, parser, serializer, and file persistence
     ├── platform.rs      # macOS integration helpers (notifications, opening URLs)
     ├── program_status.rs # OSC 7501 program-status records for the sidebar and header
@@ -219,6 +222,7 @@ kern-terminal/
     ├── ipc.rs           # Control socket server and `kern` CLI client (one JSON per line)
     ├── settings.rs      # Native secondary Settings window (SharedWindowSpec), sidebar, live
     │                    # search, and grouped preference sections
+    ├── settings/themes.rs # Light and dark preview cards and per-mode selection
     ├── persistence/
     │   ├── mod.rs       # Persistent-session protocol: framing, handshake, session listing
     │   ├── host.rs      # Session-host subprocess owning one persistent pty

@@ -208,8 +208,8 @@ pub struct State {
     pub(crate) window_focused: bool,
     /// Whether the window was already made transparent for the backdrop.
     pub(crate) transparent: bool,
-    /// A compact action notice: its generation, message, and when it appeared.
-    pub(crate) notice: Option<(u64, String, std::time::Instant)>,
+    /// A compact action notice: its generation, message, when it appeared, and whether it is an error.
+    pub(crate) notice: Option<(u64, String, std::time::Instant, bool)>,
     pub(crate) notice_seq: u64,
     /// The input method's marked text while a dead key or composition is open.
     pub(crate) ime_preedit: Option<String>,
@@ -330,8 +330,6 @@ pub(crate) struct Search {
 /// Whether a settings change can alter ghostty's snapshot or the terminal grid contents.
 pub(crate) fn terminal_snapshot_config_changed(before: &Config, after: &Config) -> bool {
     before.theme != after.theme
-        || before.light_theme != after.light_theme
-        || before.dark_theme != after.dark_theme
         || before.font != after.font
         || before.font_size.to_bits() != after.font_size.to_bits()
         || before.font_weight.to_bits() != after.font_weight.to_bits()
@@ -553,7 +551,7 @@ impl State {
         match effect {
             HostEffect::Toast(msg) => {
                 self.notice_seq = self.notice_seq.wrapping_add(1);
-                self.notice = Some((self.notice_seq, msg, std::time::Instant::now()));
+                self.notice = Some((self.notice_seq, msg, std::time::Instant::now(), false));
                 tx.wake_after(std::time::Duration::from_millis(1600));
             }
             HostEffect::Notify { title, body } => crate::platform::notify(&title, &body),
@@ -798,14 +796,32 @@ impl State {
         self.panes.get(pane)?.session.block_text(block)
     }
 
-    /// Shows a short-lived confirmation for an action the terminal itself performed.
+    /// Shows a short-lived notice for an important action outcome or failure.
     pub(crate) fn notify_action(&mut self, msg: impl Into<String>, tx: &mut Tx) {
+        self.push_notice(msg, tx, false);
+    }
+
+    /// Shows an error notice; errors are announced assertively.
+    pub(crate) fn notify_error(&mut self, msg: impl Into<String>, tx: &mut Tx) {
+        self.push_notice(msg, tx, true);
+    }
+
+    fn push_notice(&mut self, msg: impl Into<String>, tx: &mut Tx, error: bool) {
         if !self.config.action_notices {
             return;
         }
         self.notice_seq = self.notice_seq.wrapping_add(1);
-        self.notice = Some((self.notice_seq, msg.into(), std::time::Instant::now()));
-        tx.wake_after(std::time::Duration::from_millis(1600));
+        self.notice = Some((
+            self.notice_seq,
+            msg.into(),
+            std::time::Instant::now(),
+            error,
+        ));
+        tx.wake_after(std::time::Duration::from_millis(if error {
+            3000
+        } else {
+            1800
+        }));
     }
 
     /// Opens Settings, or brings its existing native window forward.
@@ -878,43 +894,35 @@ impl State {
 
     /// Mutates settings, applies them to every live terminal, and persists them.
     pub(crate) fn update_config(&mut self, f: impl FnOnce(&mut Config)) {
-        let before = self.config.clone();
-        let old_smooth_scrolling = self.config.smooth_scrolling;
-        f(&mut self.config);
-        self.config.font_size = self.config.font_size.clamp(10.0, 24.0);
-        self.config.font_weight = self.config.font_weight.clamp(100.0, 900.0);
-        self.config.line_height = self.config.line_height.clamp(0.8, 2.0);
-        self.config.opacity = self.config.opacity.clamp(0.60, 1.00);
-        self.config.sidebar_width = self
-            .config
-            .sidebar_width
-            .clamp(SIDEBAR_MIN_W, SIDEBAR_MAX_W);
-        self.config.zoom = self.zoom;
-        let theme_changed = self.config.theme != before.theme
-            || self.config.light_theme != before.light_theme
-            || self.config.dark_theme != before.dark_theme;
-        let snapshots_needed = terminal_snapshot_config_changed(&before, &self.config);
-        if self.config.smooth_scrolling != old_smooth_scrolling {
-            self.scroll_accum = 0.0;
-        }
-        apply_config(self, self.config.clone());
-        let theme_resnapshotted = theme_changed && self.apply_theme_change();
-        if snapshots_needed && !theme_resnapshotted {
-            self.resnapshot_panes();
-        }
-        save_config_async(&self.config);
+        let mut config = self.config.clone();
+        f(&mut config);
+        config.font_size = config.font_size.clamp(10.0, 24.0);
+        config.font_weight = config.font_weight.clamp(100.0, 900.0);
+        config.line_height = config.line_height.clamp(0.8, 2.0);
+        config.opacity = config.opacity.clamp(0.60, 1.00);
+        config.sidebar_width = config.sidebar_width.clamp(SIDEBAR_MIN_W, SIDEBAR_MAX_W);
+        config.zoom = self.zoom;
+        self.apply_preferences(config);
     }
 
     /// Restores every setting, including the initial zoom, and persists the defaults.
     pub(crate) fn reset_config(&mut self) {
-        let before = self.config.clone();
-        let old_smooth_scrolling = self.config.smooth_scrolling;
-        let config = Config::default();
+        self.apply_preferences(Config::default());
+    }
+
+    /// Applies a new configuration snapshot so `apply_config` can still compare it against
+    /// the preferences currently in effect, then repaints, resnapshots and persists.
+    fn apply_preferences(&mut self, config: Config) {
+        let before = &self.config;
+        // Only the palette actually in effect justifies a terminal resync, a theme-change
+        // plugin event or a native scheme update; edits to the inactive row stay silent.
         let theme_changed = config.theme != before.theme
-            || config.light_theme != before.light_theme
-            || config.dark_theme != before.dark_theme;
-        let snapshots_needed = terminal_snapshot_config_changed(&before, &config);
-        if config.smooth_scrolling != old_smooth_scrolling {
+            || config
+                .theme
+                .resolved_dark(self.system_dark.get())
+                .is_some_and(|dark| config.theme_for(dark) != before.theme_for(dark));
+        let snapshots_needed = terminal_snapshot_config_changed(before, &config);
+        if config.smooth_scrolling != before.smooth_scrolling {
             self.scroll_accum = 0.0;
         }
         apply_config(self, config);
@@ -1479,30 +1487,14 @@ impl State {
             TabLayout::Horizontal => TabLayout::Sidebar,
         };
         self.set_tab_layout(next, tx);
-        self.notify_action(
-            match next {
-                TabLayout::Sidebar => "Sidebar layout",
-                TabLayout::Horizontal => "Horizontal tabs",
-            },
-            tx,
-        );
     }
 
     pub(crate) fn toggle_sidebar(&mut self, tx: &mut Tx) {
         if self.tab_layout() == TabLayout::Horizontal {
             self.set_tab_layout(TabLayout::Sidebar, tx);
-            self.notify_action("Sidebar shown", tx);
             return;
         }
         self.update_config(|config| config.sidebar = !config.sidebar);
-        self.notify_action(
-            if self.config.sidebar {
-                "Sidebar shown"
-            } else {
-                "Sidebar hidden"
-            },
-            tx,
-        );
     }
 
     pub(crate) fn tab_meta_mut(&mut self, group: usize) -> &mut TabMeta {
@@ -2765,7 +2757,6 @@ impl State {
                 let text = self.selected_text();
                 if !text.is_empty() {
                     tx.copy(text);
-                    self.notify_action("Copied", tx);
                 }
             }
             return;
@@ -2796,7 +2787,6 @@ impl State {
             let text = self.selected_text();
             if !text.is_empty() {
                 tx.copy(text);
-                self.notify_action("Copied", tx);
             }
         }
         if self.pane().session.mouse_tracking() {

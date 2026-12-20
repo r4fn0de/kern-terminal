@@ -21,6 +21,7 @@ let programs inspect and drive its panes.
 
 ## Customize
 
+- [Themes and window appearance](customize/appearance.md): choose light and dark palettes, adjust opacity, or turn off blur.
 - [Configuration](customize/configuration.md): every key in `config.conf`.
 - [Keybindings](customize/keybindings.md): built-in shortcuts, key sequences,
   and named modes.

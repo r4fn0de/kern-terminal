@@ -59,7 +59,7 @@ history unless the running program has enabled mouse tracking.
 
 ## Next steps
 
-- Shape the look: [Configuration](customize/configuration.md).
+- Choose [themes and window appearance](customize/appearance.md) or edit the [configuration file](customize/configuration.md).
 - Learn the keys: [Keybindings](customize/keybindings.md).
 - Script it: [Plugins](plugins/README.md) or the
   [CLI](reference/cli.md).

@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn command_c_shows_copied_toast_and_poll_clears_it() {
+fn routine_copy_shows_no_notice_and_important_notice_renders_and_clears() {
     let mut rt = configured_runtime();
     rt.state.pane_mut().session.feed(b"hello");
     rt.state.refresh();
@@ -13,19 +13,24 @@ fn command_c_shows_copied_toast_and_poll_clears_it() {
 
     rt.key(command_c());
     rt.frame(1.0 / 60.0);
-    assert_eq!(
-        rt.state.notice.as_ref().map(|(_, msg, _)| msg.as_str()),
-        Some("Copied")
-    );
+    assert_eq!(rt.state.notice, None, "copy is routine and stays quiet");
+
+    rt.state.notice = Some((
+        1,
+        "Session disconnected".to_string(),
+        std::time::Instant::now(),
+        true,
+    ));
+    rt.frame(1.0 / 60.0);
     assert!(
         rt.find("notice-1").is_some(),
-        "toast key is in the view tree"
+        "error toast key is in the view tree"
     );
 
-    if let Some((_, _, at)) = &mut rt.state.notice {
-        *at = std::time::Instant::now() - std::time::Duration::from_secs(2);
+    if let Some((_, _, at, _)) = &mut rt.state.notice {
+        *at = std::time::Instant::now() - std::time::Duration::from_secs(5);
     }
-    rt.frame(2.0);
+    rt.frame(5.0);
     assert_eq!(rt.state.notice, None);
 }
 
@@ -587,3 +592,4 @@ fn command_chrome_is_suppressed_for_a_foreground_program() {
         "command chrome hidden while a foreground program owns the shell"
     );
 }
+

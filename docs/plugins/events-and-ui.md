@@ -17,7 +17,7 @@ Subscribe with `kern.events.on(name, fn) -> sub_id`, unsubscribe with
 | `pane_focus`     | focus moves to another pane                       | `{ pane, tab }` |
 | `program_status` | a program-status notification fires               | `{ pane, tab, state, title, app, msg }` |
 | `osc_custom`     | a custom OSC sequence arrives (e.g. `OSC 7502`)   | `{ pane, tab, code, body }` |
-| `theme_change`   | the system or Kern appearance flips light/dark    | `{ dark }` |
+| `theme_change`   | Kern applies the current appearance or palette    | `{ dark }` |
 
 Notes:
 
@@ -29,6 +29,8 @@ Notes:
 - `prompt_start` doesn't carry the cwd; track it from `cwd_change` if you need
   both (the `git-status-badge` example does exactly this).
 - `tab_open`/`tab_close` payload `id` is the tab index.
+- Switching from Lagoon to Midnight can emit `theme_change` even though
+  `dark` stays `true`. Editing the inactive palette does not emit the event.
 
 ## Declarative modals
 
@@ -108,10 +110,16 @@ id within each side, so a plugin's own layout is stable across redraws.
 
 ## Custom themes
 
-`kern.themes.register(name, palette)` + `kern.themes.apply(name)`. See the
-[API reference](api-reference.md#kernthemes). The active custom theme overlays
-Kern's terminal colors: `fg`, `bg`, `cursor`, `selection`, and the 16 ANSI
-slots. `dark = true/false` controls which chrome palette surrounds it.
+Register a palette with `kern.themes.register(name, palette)` and activate it
+with `kern.themes.apply(name)`. The `dark` field matches a mode; it does not
+force Kern into that mode. A dark plugin theme takes precedence in dark mode,
+while light mode still uses the saved light palette. The same rule applies in
+reverse for a light plugin theme.
+
+The palette supplies terminal defaults and tints the interface. If the
+foreground and background brightness contradict `dark`, Kern uses neutral
+interface colors for that mode. See the [API reference](api-reference.md#kernthemes)
+and [appearance guide](../customize/appearance.md).
 
 ## Custom app icons
 

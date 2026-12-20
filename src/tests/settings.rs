@@ -700,18 +700,6 @@ fn settings_theme_cards_remember_system_palettes_and_reset() {
         settings.pointer_up(x, y);
         settings.frame(frame);
     };
-    let click_label = |settings: &mut rune::Runtime<State>, label: &str, frame: f64| {
-        let segment = settings
-            .elements()
-            .into_iter()
-            .find(|element| element.text.as_deref() == Some(label))
-            .unwrap_or_else(|| panic!("{label} segmented-control label"));
-        let x = segment.rect[0] + segment.rect[2] * 0.5;
-        let y = segment.rect[1] + segment.rect[3] * 0.5;
-        settings.pointer_down(x, y);
-        settings.pointer_up(x, y);
-        settings.frame(frame);
-    };
 
     let mut rt = configured_runtime();
     rt.set_system_dark(false);
@@ -729,19 +717,32 @@ fn settings_theme_cards_remember_system_palettes_and_reset() {
         settings.frame(1.5 / 60.0);
 
         click_key(settings, "settings-theme-parchment", 2.0 / 60.0);
-        assert_eq!(settings.state.config.theme, ThemeMode::Parchment);
+        assert_eq!(
+            settings.state.config.theme,
+            ThemeMode::System,
+            "editing the active light palette keeps System"
+        );
         assert_eq!(settings.state.config.light_theme, ThemeMode::Parchment);
         assert_eq!(settings.state.applied_dark, Some(false));
         assert_eq!(settings.state.panes[0].screen.default_bg, [255, 241, 214]);
 
         click_key(settings, "settings-theme-lagoon", 2.5 / 60.0);
-        assert_eq!(settings.state.config.theme, ThemeMode::Lagoon);
+        assert_eq!(
+            settings.state.config.theme,
+            ThemeMode::System,
+            "editing the inactive dark palette keeps System"
+        );
         assert_eq!(settings.state.config.dark_theme, ThemeMode::Lagoon);
-        assert_eq!(settings.state.applied_dark, Some(true));
-        assert_eq!(settings.state.panes[0].screen.default_bg, [6, 28, 40]);
-
-        click_label(settings, "System", 3.0 / 60.0);
-        assert_eq!(settings.state.config.theme, ThemeMode::System);
+        assert_eq!(
+            settings.state.applied_dark,
+            Some(false),
+            "the inactive row never switches brightness"
+        );
+        assert_eq!(
+            settings.state.panes[0].screen.default_bg,
+            [255, 241, 214],
+            "light stays active with the Parchment background"
+        );
     })
     .expect("settings shared window");
 
@@ -754,7 +755,11 @@ fn settings_theme_cards_remember_system_palettes_and_reset() {
     rt.frame(4.0 / 60.0);
     rt.frame(4.5 / 60.0);
     assert_eq!(rt.state.applied_dark, Some(true));
-    assert_eq!(rt.state.panes[0].screen.default_bg, [6, 28, 40]);
+    assert_eq!(
+        rt.state.panes[0].screen.default_bg,
+        [6, 28, 40],
+        "the OS flip to dark applies the remembered Lagoon"
+    );
 
     rt.state.reset_config();
     rt.frame(5.0 / 60.0);
@@ -792,12 +797,12 @@ fn settings_theme_cards_retint_app_chrome() {
     };
 
     let mut rt = configured_runtime();
-    rt.set_system_dark(false);
+    rt.set_system_dark(true);
     rt.key(command_key(Key::Command(',')));
     rt.frame(0.5 / 60.0);
 
     rt.with_window("settings", |settings| {
-        settings.set_system_dark(false);
+        settings.set_system_dark(true);
         settings.frame(1.0 / 60.0);
         let (x, y) = settings
             .find("settings-nav-appearance")
@@ -808,18 +813,28 @@ fn settings_theme_cards_retint_app_chrome() {
 
         let default_fill = window_fill(settings);
 
+        // Editing the inactive light palette under System on a dark OS is silent: no chrome
+        // change, no terminal theme event, just the remembered preference.
+        settings.state.pending_theme_event = false;
         click_key(settings, "settings-theme-parchment", 0.1);
-        let parchment_fill = window_fill(settings);
-        assert_ne!(
-            parchment_fill, default_fill,
-            "Parchment retints the Settings window chrome"
+        assert_eq!(
+            window_fill(settings),
+            default_fill,
+            "the inactive row leaves the chrome alone"
+        );
+        assert_eq!(settings.state.applied_dark, Some(true));
+        assert_eq!(settings.state.config.theme, ThemeMode::System);
+        assert_eq!(settings.state.config.light_theme, ThemeMode::Parchment);
+        assert!(
+            !settings.state.pending_theme_event,
+            "inactive palette edits do not resync terminals"
         );
 
         click_key(settings, "settings-theme-lagoon", 0.6);
         let lagoon_fill = window_fill(settings);
         assert_ne!(
-            lagoon_fill, parchment_fill,
-            "Lagoon retints the Settings window chrome"
+            lagoon_fill, default_fill,
+            "the active dark palette retints the Settings window chrome"
         );
 
         // Same-brightness switches also move the chrome, not just the terminal.
@@ -834,6 +849,11 @@ fn settings_theme_cards_retint_app_chrome() {
         assert_ne!(
             midnight_fill, default_fill,
             "Midnight chrome differs from the neutral default"
+        );
+        assert_eq!(
+            settings.state.config.theme,
+            ThemeMode::System,
+            "palette edits never leave System"
         );
     })
     .expect("settings shared window");
@@ -894,13 +914,38 @@ fn settings_solid_window_disables_blur_and_restores_saved_opacity() {
         "the saved opacity preference survives solid mode"
     );
 
+    // A Settings window opened while solid starts opaque, without the material.
     rt.with_window("settings", |settings| {
+        settings.key(command_key(Key::Command('w')));
         settings.frame(0.8);
+    })
+    .expect("settings shared window");
+    rt.frame(0.85);
+    assert!(
+        rt.state.settings_window.is_none() || !rt.shared_window_keys().contains(&"settings"),
+        "settings closed"
+    );
+    rt.key(command_key(Key::Command(',')));
+    rt.frame(0.9);
+    rt.with_window("settings", |settings| {
+        settings.frame(0.95);
+        assert!(
+            settings.system_materials().is_empty(),
+            "Settings opened while solid has no material"
+        );
+    })
+    .expect("settings shared window");
+
+    rt.with_window("settings", |settings| {
+        settings.frame(1.0);
         let (x, y) = settings.find("solid-window").expect("solid window switch");
         settings.pointer_down(x, y);
         settings.pointer_up(x, y);
-        settings.frame(0.9);
-        assert!(!settings.state.config.solid_window, "switch turns solid off");
+        settings.frame(1.1);
+        assert!(
+            !settings.state.config.solid_window,
+            "switch turns solid off"
+        );
         assert!(
             !settings.system_materials().is_empty(),
             "translucency restores the Settings material"
@@ -908,7 +953,7 @@ fn settings_solid_window_disables_blur_and_restores_saved_opacity() {
     })
     .expect("settings shared window");
 
-    rt.frame(1.0);
+    rt.frame(1.2);
     assert!(!rt.state.config.solid_window);
     assert!(
         !rt.system_materials().is_empty(),

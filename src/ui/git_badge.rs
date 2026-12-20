@@ -183,7 +183,6 @@ pub(crate) fn git_badge(
                     }
                     let Some(branch) = &status.branch else { return };
                     tx.copy(branch.clone());
-                    s.notify_action("Branch name copied", tx);
                 }
                 "open-repository" => crate::platform::open_path(&status.root),
                 _ => {}

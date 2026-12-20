@@ -147,45 +147,31 @@ pub(crate) fn run_palette_entry(s: &mut State, index: usize, tx: &mut Tx) {
     match todo {
         Todo::Native(NativeAction::NewTab) => {
             s.new_tab();
-            s.notify_action("New tab", tx);
         }
         Todo::Native(NativeAction::SplitPane) => {
             s.split();
-            s.notify_action("Pane split right", tx);
         }
         Todo::Native(NativeAction::SplitBelow) => {
             s.split_below();
-            s.notify_action("Pane split below", tx);
         }
         Todo::Native(NativeAction::ClosePane) => s.close_pane_or_confirm(),
         Todo::Native(NativeAction::ToggleSidebar) => s.toggle_sidebar(tx),
         Todo::Native(NativeAction::OpenSettings) => s.open_settings(tx),
         Todo::Native(NativeAction::ReloadPlugins) => {
             s.plugins.reload_all();
-            s.notify_action("Plugins reloaded", tx);
         }
         Todo::Workspace(name) => match s.open_named_workspace(&name) {
-            Ok(()) => s.notify_action(format!("Opened workspace {name}"), tx),
-            Err(err) => s.notify_action(err, tx),
+            Ok(()) => {}
+            Err(err) => s.notify_error(err, tx),
         },
         Todo::Native(NativeAction::ClearTerminal) => {
             write_active(s, b"\x0c");
-            s.notify_action("Terminal cleared", tx);
         }
         Todo::Native(NativeAction::TogglePaneZoom) => {
             s.toggle_zoom();
-            s.notify_action(
-                if s.zoomed.is_some() {
-                    "Pane zoomed"
-                } else {
-                    "Pane restored"
-                },
-                tx,
-            );
         }
         Todo::Native(NativeAction::BalancePanes) => {
             s.balance_panes();
-            s.notify_action("Panes balanced", tx);
         }
         Todo::Native(NativeAction::ResizePaneLeft) => {
             s.resize_direction(Direction::Left);
@@ -212,8 +198,8 @@ pub(crate) fn run_palette_entry(s: &mut State, index: usize, tx: &mut Tx) {
             s.focus_direction(Direction::Down);
         }
         Todo::Native(NativeAction::DetachSession) => match s.detach_pane(s.active) {
-            Ok(_) => s.notify_action("Session detached", tx),
-            Err(err) => s.notify_action(err, tx),
+            Ok(_) => {}
+            Err(err) => s.notify_error(err, tx),
         },
         Todo::Native(NativeAction::ReattachSession) => {
             let Some(id) = s.last_detached_session.clone() else {
@@ -222,39 +208,28 @@ pub(crate) fn run_palette_entry(s: &mut State, index: usize, tx: &mut Tx) {
             match s.attach_session(&id) {
                 Ok(_) => {
                     s.last_detached_session = None;
-                    s.notify_action("Reattaching session", tx);
                 }
-                Err(err) => s.notify_action(err, tx),
+                Err(err) => s.notify_error(err, tx),
             }
         }
         Todo::Native(NativeAction::ResumeProgram) => match s.resume_pane(s.active) {
-            Ok(pane) => s.notify_action(format!("Resumed in pane {pane}"), tx),
-            Err(err) => s.notify_action(err, tx),
+            Ok(_) => {}
+            Err(err) => s.notify_error(err, tx),
         },
         Todo::Native(NativeAction::JumpPrevPrompt) => {
-            if s.jump_prompt(-1) {
-                s.notify_action("Previous command", tx);
-            }
+            s.jump_prompt(-1);
         }
         Todo::Native(NativeAction::JumpNextPrompt) => {
-            if s.jump_prompt(1) {
-                s.notify_action("Next command", tx);
-            }
+            s.jump_prompt(1);
         }
         Todo::Native(NativeAction::CopyLastOutput) => {
             if let Some(text) = s.last_command_output() {
                 tx.copy(text);
-                s.notify_action("Output copied", tx);
-            } else {
-                s.notify_action("No finished command yet", tx);
             }
         }
         Todo::Native(NativeAction::CopyLastCommand) => {
             if let Some(text) = s.last_command_text() {
                 tx.copy(text);
-                s.notify_action("Command copied", tx);
-            } else {
-                s.notify_action("No finished command yet", tx);
             }
         }
         Todo::Native(NativeAction::CommandActions) => s.open_last_command_menu(tx),
@@ -278,7 +253,6 @@ fn history_search_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 .unwrap_or(0),
         ) {
             tx.copy(entry.command.clone());
-            s.notify_action("Command copied", tx);
         }
         return true;
     }
@@ -354,7 +328,7 @@ fn history_search_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 /// Keyboard routing while the Agent Center is open. Returns true when consumed.
-fn agent_center_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+fn agent_center_key(s: &mut State, ev: &KeyEvent, _tx: &mut Tx) -> bool {
     let entries = s.agent_entries();
     let selected = s
         .agent_center
@@ -368,7 +342,6 @@ fn agent_center_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             s.agent_center = None;
             if let Some(pane) = pane {
                 s.select(pane);
-                s.notify_action("Focused agent pane", tx);
             }
         }
         Key::Up => {
@@ -383,10 +356,7 @@ fn agent_center_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         Key::Tab => {
             s.agent_center = None;
-            match s.focus_next_attention() {
-                Some(_) => s.notify_action("Focused next agent", tx),
-                None => s.notify_action("No agent needs attention", tx),
-            }
+            s.focus_next_attention();
         }
         _ => return false,
     }
@@ -595,10 +565,7 @@ pub(crate) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if command_shift(ev, 'j') {
-        match s.focus_next_attention() {
-            Some(_) => s.notify_action("Focused next agent", tx),
-            None => s.notify_action("No agent needs attention", tx),
-        }
+        s.focus_next_attention();
         return true;
     }
     if s.palette.is_some() {
@@ -684,12 +651,10 @@ pub(crate) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.mods.cmd {
         if !ev.mods.shift && !ev.mods.alt && !ev.mods.ctrl && command_text(ev, 'd') {
             s.split();
-            s.notify_action("Pane split right", tx);
             return true;
         }
         if ev.mods.shift && !ev.mods.alt && !ev.mods.ctrl && command_text(ev, 'd') {
             s.split_below();
-            s.notify_action("Pane split below", tx);
             return true;
         }
         if !ev.mods.shift
@@ -728,7 +693,6 @@ pub(crate) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         if !ev.mods.shift && ev.mods.alt && !ev.mods.ctrl && command_text(ev, '=') {
             s.balance_panes();
-            s.notify_action("Panes balanced", tx);
             return true;
         }
         if ev.mods.shift
@@ -823,35 +787,30 @@ pub(crate) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 s.pane_mut().selection = None;
                 s.pane_mut().block_selection = None;
                 s.sel_anchor = None;
-                s.notify_action("Copied", tx);
             } else {
                 write_active(s, &[0x03]);
             }
             return true;
         }
         if ev.is_command('v') {
-            tx.read_clipboard(|s: &mut State, content, tx| {
+            tx.read_clipboard(|s: &mut State, content, _tx| {
                 let text = content.text();
                 if !text.is_empty() {
                     paste_active(s, text);
-                    s.notify_action("Pasted", tx);
                 }
             });
             return true;
         }
         if ev.is_command('k') {
             write_active(s, b"\x0c");
-            s.notify_action("Terminal cleared", tx);
             return true;
         }
         if ev.is_command('a') {
             s.select_all();
-            s.notify_action("Selected all", tx);
             return true;
         }
         if ev.is_command('t') {
             s.new_tab();
-            s.notify_action("New tab", tx);
             return true;
         }
         if ev.is_command('w') {
@@ -870,22 +829,18 @@ pub(crate) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         if ev.is_command('0') && ev.mods.alt && !ev.mods.shift && !ev.mods.ctrl {
             s.balance_panes();
-            s.notify_action("Panes balanced", tx);
             return true;
         }
         if ev.is_command('=') || ev.is_command('+') {
             s.set_zoom(s.zoom + 0.1);
-            s.notify_action(format!("Zoom {}%", (s.zoom * 100.0).round() as u32), tx);
             return true;
         }
         if ev.is_command('-') {
             s.set_zoom(s.zoom - 0.1);
-            s.notify_action(format!("Zoom {}%", (s.zoom * 100.0).round() as u32), tx);
             return true;
         }
         if ev.is_command('0') && !ev.mods.alt {
             s.set_zoom(1.0);
-            s.notify_action(format!("Zoom {}%", (s.zoom * 100.0).round() as u32), tx);
             return true;
         }
         if let Key::Text(digits) = &ev.key
