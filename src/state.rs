@@ -1015,7 +1015,7 @@ impl State {
                 let id = self.detach_pane(pane)?;
                 Ok(json!({
                     "session_id": id,
-                    "message": format!("detached session {id}; reattach with `kern-terminal attach {id}`"),
+                    "message": format!("detached session {id}; reattach with `kern attach {id}`"),
                 }))
             }
             "attach" => {

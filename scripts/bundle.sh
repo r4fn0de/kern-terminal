@@ -10,7 +10,7 @@ cargo build --release
 app=target/Kern.app
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp target/release/kern-terminal "$app/Contents/MacOS/kern"
+cp target/release/kern "$app/Contents/MacOS/kern"
 
 cat > "$app/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>

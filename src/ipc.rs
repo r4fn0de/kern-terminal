@@ -1,4 +1,4 @@
-//! Local control socket: the `kern-terminal` CLI talks to the running app over a Unix
+//! Local control socket: the `kern` CLI talks to the running app over a Unix
 //! socket. Requests and responses are one JSON object per line.
 
 use std::io::{BufRead, BufReader, Write};
@@ -136,7 +136,7 @@ fn call_at(path: &std::path::Path, command: &str, args: &Value) -> Result<Value,
 }
 
 const USAGE: &str = "\
-kern-terminal <command> [options]
+kern <command> [options]
 
 Control the running Kern terminal:
   list                       panes and tabs
@@ -162,7 +162,7 @@ Options:
   --json           print the raw JSON response
   --force          close even when a command is running
 
-The app must be running; it listens on $KERN_SOCKET.";
+Control commands need the app on $KERN_SOCKET; sessions, skill and help work offline.";
 
 /// Runs the CLI when the arguments name a control command. Returns the process exit code,
 /// or `None` when this is a normal app launch.
@@ -421,7 +421,7 @@ fn run_cli(command: &str, args: &[String]) -> i32 {
     }
 }
 
-/// `kern-terminal sessions`: the host scan needs no running app at all.
+/// `kern sessions`: the host scan needs no running app at all.
 fn run_sessions(json_out: bool) -> i32 {
     match crate::persistence::sessions() {
         Ok(sessions) => {

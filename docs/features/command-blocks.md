@@ -19,10 +19,10 @@ them. Without OSC 133 there are no blocks.
 ## Reading blocks
 
 ```sh
-kern-terminal blocks            # focused pane
-kern-terminal blocks -p 2       # pane 2
-kern-terminal block 3           # the output of block 3
-kern-terminal blocks --json
+kern blocks            # focused pane
+kern blocks -p 2       # pane 2
+kern block 3           # the output of block 3
+kern blocks --json
 ```
 
 `blocks` returns one entry per block:

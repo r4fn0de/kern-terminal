@@ -74,9 +74,9 @@ clears it. These actions are also in the command palette and over the control
 socket:
 
 ```sh
-kern-terminal zoom 2
-kern-terminal resize -0.15 -p 2
-kern-terminal balance
+kern zoom 2
+kern resize -0.15 -p 2
+kern balance
 ```
 
 From Lua:

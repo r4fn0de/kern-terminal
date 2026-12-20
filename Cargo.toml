@@ -8,6 +8,10 @@ license = "MIT"
 repository = "https://github.com/r4fn0de/kern-terminal"
 readme = "README.md"
 
+[[bin]]
+name = "kern"
+path = "src/main.rs"
+
 # Rune is pre-release: one `dev` rev for every Rune crate and every patch below.
 # Pinned rev: 4cf9d2201b137a9994f862c0a5cde07509069e94 (dev, 2026-12-15).
 [dependencies]

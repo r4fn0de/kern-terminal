@@ -14,6 +14,15 @@ cargo run              # open a terminal window running your $SHELL
 ./scripts/bundle.sh    # build and ad-hoc sign target/Kern.app
 ```
 
+To install the `kern` command onto your `PATH` (cargo uses `~/.cargo/bin`):
+
+```sh
+cargo install --path . --locked --bin kern
+kern help
+```
+
+After a dev build the same client is `./target/debug/kern help`.
+
 The first build compiles Rune and takes a while. Every Rune crate is pinned to
 one revision in `Cargo.toml`, including the `[patch.crates-io]` entries, so the
 first build also needs network access to GitHub.

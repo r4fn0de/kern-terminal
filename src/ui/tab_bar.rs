@@ -235,7 +235,7 @@ fn horizontal_tab(s: &State, group: usize, tab_count: usize, k: &Kit) -> El {
         1.0,
         if active {
             if k.dark {
-                Color::WHITE.alpha(0.18)
+                Color::WHITE.alpha(0.08)
             } else {
                 Color::BLACK.alpha(0.16)
             }

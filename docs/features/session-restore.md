@@ -108,9 +108,9 @@ meant to be edited while Kern runs: it is overwritten on exit.
 Detaching closes the pane but leaves the session running in its host:
 
 ```sh
-kern-terminal detach          # the focused pane, or a pane number
-kern-terminal sessions        # list live sessions — works even when Kern is closed
-kern-terminal attach <id>     # open a pane mirroring that session again
+kern detach          # the focused pane, or a pane number
+kern sessions        # list live sessions — works even when Kern is closed
+kern attach <id>     # open a pane mirroring that session again
 ```
 
 The Command Palette offers the same pair: *Detach Session* for the focused
@@ -128,7 +128,7 @@ restore_session = false       # no workspace save/restore at all
 
 Turning persistence off does not kill sessions that are already running —
 they live on until their panes close or their shells exit, and they can still
-be reattached with `kern-terminal attach`. `persistent_sessions` has no effect
+be reattached with `kern attach`. `persistent_sessions` has no effect
 when `restore_session` is off, because the workspace is what carries the
 session ids across a quit; enabling persistence in Settings re-enables restore
 for the same reason.
@@ -138,5 +138,5 @@ for the same reason.
 Every persistent terminal keeps one extra lightweight process alive and
 mirrors its terminal state in two places (host and window). Idle scrollback
 compression applies in both. Hosts exit the moment their shell or program
-exits — even while detached — so they do not accumulate; `kern-terminal
+exits — even while detached — so they do not accumulate; `kern
 sessions` probes every socket it finds and lists the hosts that answer.

@@ -1,11 +1,11 @@
 # CLI
 
-The `kern-terminal` binary is both the app and its control client. When the
+The `kern` binary is both the app and its control client. When the
 first argument names a control command it talks to the running app over the
 [control socket](ipc.md) and exits; otherwise it launches the terminal.
 
 ```sh
-kern-terminal <command> [options]
+kern <command> [options]
 ```
 
 The app must already be running for every command except `sessions`, `skill`,
@@ -52,30 +52,30 @@ change the terminal.
 
 ```sh
 # What is open?
-kern-terminal list
+kern list
 
 # Split, run a build, read it back
-kern-terminal split
-kern-terminal send -p 1 'cargo test
+kern split
+kern send -p 1 'cargo test
 '
-kern-terminal capture -p 1
+kern capture -p 1
 
 # Drive from a script
-kern-terminal new-tab
-printf 'ls\n' | kern-terminal send
-kern-terminal block 1 --json
+kern new-tab
+printf 'ls\n' | kern send
+kern block 1 --json
 
 # Pane 2 is waiting on a big log; save the visible screen
-kern-terminal capture -p 2 > /tmp/screen.txt
+kern capture -p 2 > /tmp/screen.txt
 
 # Close the pane but keep the shell (and the agent in it) alive
-kern-terminal detach
+kern detach
 
 # Later, even after reopening Kern: what is still running?
-kern-terminal sessions
+kern sessions
 
 # Bring one back into a pane
-kern-terminal attach 3f9a1c2e4b5d60718293a4b5
+kern attach 3f9a1c2e4b5d60718293a4b5
 ```
 
 When Kern is quit and reopened normally, persistent panes reattach on their

@@ -34,6 +34,15 @@ cargo run              # launch a terminal window with your $SHELL
 ./scripts/bundle.sh    # build target/Kern.app (release, ad-hoc signed)
 ```
 
+To put the `kern` command on your `PATH` (cargo installs into `~/.cargo/bin`):
+
+```sh
+cargo install --path . --locked --bin kern
+kern help
+```
+
+After a dev build the same client runs directly as `./target/debug/kern help`.
+
 The first build compiles Rune, which takes a while. Every dependency is pinned to the Rune
 revision in `Cargo.toml`, including the `[patch.crates-io]` table. `[profile.dev.package."*"]`
 enables `opt-level = 2` so dev builds stay responsive.
@@ -112,9 +121,9 @@ reopening reattaches to the very same sessions. Closing a pane still ends its
 session — or detach it by hand and reattach later:
 
 ```sh
-kern-terminal detach        # close the pane, keep the session running
-kern-terminal sessions      # list live sessions, even while Kern is closed
-kern-terminal attach <id>   # mirror a running session again
+kern detach                # close the pane, keep the session running
+kern sessions              # list live sessions, even while Kern is closed
+kern attach <id>           # mirror a running session again
 ```
 
 See [Session restore and persistent sessions](docs/features/session-restore.md)
@@ -178,7 +187,7 @@ kern-terminal/
 │   └── ui/              # Chrome glyphs used by the app itself
 ├── docs/                # User, plugin, and reference documentation
 ├── examples/plugins/    # Ready-to-copy Lua plugins
-├── skills/kern/         # Agent skill printed by `kern-terminal skill`
+├── skills/kern/         # Agent skill printed by `kern skill`
 ├── scripts/
 │   ├── bundle.sh        # Builds and ad-hoc signs target/Kern.app
 │   ├── icon.py          # Generates the macOS app icon

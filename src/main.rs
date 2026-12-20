@@ -530,7 +530,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         if let Some(err) = s.panes[i].session.take_persistent_error() {
             eprintln!("kern: persistent session: {}", err.escape_default());
             s.panes[i].session.feed(
-                b"\x18\r\n[kern: session disconnected. Run kern-terminal sessions to list live sessions.]\r\n",
+                b"\x18\r\n[kern: session disconnected. Run kern sessions to list live sessions.]\r\n",
             );
             s.panes[i].refresh_screen();
             s.notify_action("Session disconnected", tx);

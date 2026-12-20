@@ -94,7 +94,7 @@ prompt.
 ### `detach` and `attach`
 
 `detach` closes the pane without ending its session; the answer's `session_id`
-is the handle for `attach` and `kern-terminal sessions`. It refuses transient
+is the handle for `attach` and `kern sessions`. It refuses transient
 panes, panes whose mirror has not connected yet, and panes with a pending close
 confirmation. `attach` opens a new tab mirroring the session — never spawning a
 shell — or selects the pane that already mirrors it. The answer only means the

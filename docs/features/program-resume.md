@@ -55,8 +55,8 @@ Records are saved in `workspace.json` with the pane and restored on the next
 launch. Kern never resumes automatically. When you ask:
 
 ```sh
-kern-terminal resume        # focused pane
-kern-terminal resume -p 2
+kern resume        # focused pane
+kern resume -p 2
 ```
 
 or run **Resume Saved Program** from the command palette, Kern checks that the

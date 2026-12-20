@@ -29,7 +29,7 @@ let programs inspect and drive its panes.
 
 ## Reference
 
-- [CLI](reference/cli.md): every `kern-terminal` command and flag.
+- [CLI](reference/cli.md): every `kern` command and flag.
 - [Control socket](reference/ipc.md): the JSON request/response protocol.
 - [Escape sequences](reference/escape-sequences.md): OSC 133, OSC 7501, OSC
   7577, and the other sequences Kern understands.
