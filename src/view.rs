@@ -24,7 +24,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         waker();
     }
     let k = Kit::neutral(dark);
-    let colors = terminal_colors_with_custom(&k, dark, s.terminal_theme().as_ref());
+    let colors = terminal_colors_with_custom(&k, dark, s.terminal_theme(dark).as_ref());
     let pal = chrome_palette(dark);
 
     let split = s

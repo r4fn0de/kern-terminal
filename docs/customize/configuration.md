@@ -26,7 +26,9 @@ command_indicators = errors_only
 | `font_weight` | `400` | `100 … 900` |
 | `line_height` | `1.0` | `0.8 … 2.0` |
 | `zoom` | `1.0` | UI zoom factor |
-| `theme` | `system` | `system`, `light`, `dark`, `midnight` |
+| `theme` | `system` | `system`, `light`, `dark`, `midnight`, `glacier`, `parchment`, `sage`, `blossom`, `lagoon`, `ember`, `nord`, `dracula` |
+| `light_theme` | `light` | one of the light palettes: `light`, `glacier`, `parchment`, `sage`, `blossom` |
+| `dark_theme` | `dark` | one of the dark palettes: `dark`, `midnight`, `lagoon`, `ember`, `nord`, `dracula` |
 | `custom_theme` | none | a theme name registered by a plugin, or `none` |
 | `opacity` | `0.95` | `0.60 … 1.00` window opacity |
 | `cursor_style` | `block` | `block`, `bar`, `underline` |
@@ -35,15 +37,24 @@ command_indicators = errors_only
 | `sidebar_width` | `224` | `170 … 380` points |
 | `tab_layout` | `sidebar` | `sidebar`, `horizontal` |
 
-`midnight` is a built-in dark palette (deep blue-black background, brightened
-accents). It behaves like `dark` for the chrome and macOS appearance — including
-`opacity`, which is not forced — but the terminal's own colors, cursor, selection
-and the sixteen ANSI colors come from the Midnight palette. A plugin theme
-registered through `kern.themes.register` still wins when it is active and matches
-the dark appearance. You can also pick it in Settings (`⌘,`) under
-Appearance → Color scheme.
+The built-in catalog has five light palettes — Kern Light, Glacier, Parchment,
+Sage and Blossom — and six dark palettes — Kern Dark, Midnight, Lagoon, Ember,
+Nord and Dracula. `light` and `dark` are the default Kern palettes; the other
+values are fixed terminal palettes whose cursor, selection and sixteen ANSI
+colors replace the defaults while chrome follows their brightness.
 
-An explicit scheme (`light`, `dark`, `midnight`) applies to both the main window
+Settings (`⌘,`) → Appearance shows the catalog in Light Mode and Dark Mode
+rows. Choosing a card applies that fixed theme immediately and remembers it for
+that brightness. The Light and Dark segments switch back to those remembered
+palettes; `system` follows macOS and uses the remembered light or dark palette
+as the OS appearance changes. `light_theme` and `dark_theme` persist those
+choices; values from the wrong brightness group are ignored.
+
+A plugin theme registered through `kern.themes.register` still wins when it is
+active and its brightness matches the effective appearance. A plugin theme of
+the opposite brightness does not apply.
+
+A fixed scheme or named palette applies to both the main window
 and the Settings window even when it opposes the OS mode: native chrome, menus
 and materials follow the choice, and so do the terminal colors. Applications
 that subscribe to color scheme notifications (DEC mode 2031) are told live when

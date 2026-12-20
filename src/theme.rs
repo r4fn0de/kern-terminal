@@ -41,8 +41,8 @@ pub(crate) fn chrome_palette(dark: bool) -> ChromePalette {
             sidebar_bg: color([20, 20, 24]).alpha(0.86),
             card_bg: color([35, 35, 40]),
             card_border: Color::WHITE.alpha(0.06),
-            row_selected: Color::WHITE.alpha(0.10),
-            row_selected_hover: Color::WHITE.alpha(0.14),
+            row_selected: color([44, 44, 50]),
+            row_selected_hover: color([52, 52, 58]),
             row_selected_border: Color::TRANSPARENT,
             row_hover: Color::WHITE.alpha(0.05),
             row_press: Color::WHITE.alpha(0.08),
@@ -292,6 +292,114 @@ pub(crate) fn midnight_theme() -> CustomTheme {
     }
 }
 
+/// A built-in terminal palette. Light and Dark use the native defaults, so they have no
+/// overlay; the named palettes return their fixed colors here.
+pub(crate) fn builtin_theme(mode: crate::config::ThemeMode) -> Option<CustomTheme> {
+    use crate::config::ThemeMode;
+
+    if mode == ThemeMode::Midnight {
+        return Some(midnight_theme());
+    }
+    let spec = match mode {
+        ThemeMode::System | ThemeMode::Light | ThemeMode::Dark => None,
+        ThemeMode::Glacier => Some((
+            0x24364B,
+            0xF2F7FD,
+            0x134E8A,
+            0xCDDFF4,
+            [
+                0x233040, 0xB62946, 0x236B43, 0x875708, 0x1D59AE, 0x814298, 0x006D7B, 0xADBDCD,
+                0x516579, 0xC6344F, 0x28744C, 0x925F00, 0x2764B6, 0x8C42A5, 0x007281, 0xDCE8F5,
+            ],
+        )),
+        ThemeMode::Parchment => Some((
+            0x49372B,
+            0xFFF1D6,
+            0x7A3614,
+            0xF6D59A,
+            [
+                0x47362D, 0xAC3727, 0x48621F, 0x805000, 0x2A5689, 0x893770, 0x106566, 0xC9B697,
+                0x695847, 0xB83626, 0x526D28, 0x895500, 0x346098, 0x913E78, 0x156D70, 0xF6E6C6,
+            ],
+        )),
+        ThemeMode::Sage => Some((
+            0x263D34,
+            0xEFF6E9,
+            0x195842,
+            0xC5DFC3,
+            [
+                0x293F32, 0xA83241, 0x326428, 0x805300, 0x335B92, 0x824484, 0x14645F, 0xB7C7AE,
+                0x536655, 0xB83948, 0x39702F, 0x8D5C00, 0x3B62A0, 0x8A488E, 0x0A706B, 0xDEECD6,
+            ],
+        )),
+        ThemeMode::Blossom => Some((
+            0x472F44,
+            0xFFF1F5,
+            0x852A5A,
+            0xF2CFDE,
+            [
+                0x432D40, 0xB72548, 0x2C694B, 0x81511B, 0x5251A0, 0x923785, 0x16676D, 0xCDB6C3,
+                0x74566A, 0xC42D55, 0x317450, 0x91591A, 0x5756AD, 0xA03B92, 0x1D7277, 0xF9DFEC,
+            ],
+        )),
+        ThemeMode::Lagoon => Some((
+            0xC9E7EE,
+            0x061C28,
+            0x45E4CD,
+            0x17485C,
+            [
+                0x214051, 0xFF777D, 0x64DA9E, 0xFFC166, 0x64B6FF, 0xCB96F7, 0x49DCCE, 0xB0CAD5,
+                0x738F9C, 0xFF9D96, 0x8BE9AE, 0xFFDB91, 0x98CDFF, 0xE2B8FF, 0x8AEEE5, 0xEDFBFF,
+            ],
+        )),
+        ThemeMode::Ember => Some((
+            0xF8DFC2,
+            0x22170F,
+            0xFFAC53,
+            0x593820,
+            [
+                0x402F24, 0xFF735C, 0xC3CE70, 0xF5AF46, 0x84B7E2, 0xE49BC5, 0x65CABA, 0xDBC1A0,
+                0xA38971, 0xFF9B79, 0xD7E58A, 0xFFCD76, 0xA5D3FA, 0xF9B6DC, 0x8DDFCA, 0xFFF1D6,
+            ],
+        )),
+        ThemeMode::Nord => Some((
+            0xECEFF4,
+            0x2E3440,
+            0xA6D0DC,
+            0x434C5E,
+            [
+                0x3B4252, 0xE7828D, 0xA3BE8C, 0xEBCB8B, 0x81A1C1, 0xC399BE, 0x88C0D0, 0xE5E9F0,
+                0x9BA5B6, 0xF198A1, 0xB5D59F, 0xF2D8A6, 0x94B8D8, 0xD2A9CD, 0x8FBCBB, 0xECEFF4,
+            ],
+        )),
+        ThemeMode::Dracula => Some((
+            0xF8F8F2,
+            0x282A36,
+            0xFF9AD4,
+            0x44475A,
+            [
+                0x21222C, 0xFF5555, 0x50FA7B, 0xF1FA8C, 0xBD93F9, 0xFF79C6, 0x8BE9FD, 0xF8F8F2,
+                0x929CC3, 0xFF6E6E, 0x69FF94, 0xFFFFA5, 0xD6ACFF, 0xFF92DF, 0xA4FFFF, 0xFFFFFF,
+            ],
+        )),
+        ThemeMode::Midnight => unreachable!(),
+    }?;
+    let rgb = |v: u32| {
+        let [_, r, g, b] = v.to_be_bytes();
+        [r, g, b]
+    };
+    let (fg, bg, cursor, selection, ansi) = spec;
+    Some(CustomTheme {
+        name: mode.label().into(),
+        dark: mode.resolved_dark(None).unwrap_or(true),
+        fg: rgb(fg),
+        bg: rgb(bg),
+        cursor: rgb(cursor),
+        selection: rgb(selection),
+        ansi: ansi.map(rgb),
+    })
+}
+
 /// `terminal_colors` with a plugin theme overlaid when one is active and matches the
 /// appearance; anything the custom theme does not say falls back to the native palette.
 pub(crate) fn terminal_colors_with_custom(
@@ -306,6 +414,9 @@ pub(crate) fn terminal_colors_with_custom(
         colors.fg = color(custom.fg);
         colors.bg = color(custom.bg);
         colors.sel = color(custom.selection);
+        let attention = chrome_palette(dark).attention;
+        colors.hit = mix(colors.bg, attention, if dark { 0.16 } else { 0.20 });
+        colors.hit_current = mix(colors.bg, attention, if dark { 0.24 } else { 0.40 });
     }
     colors
 }
@@ -457,6 +568,54 @@ mod tests {
                 assert!(
                     ratio >= 4.5,
                     "ansi {index} contrast {ratio:.2} in dark={dark}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn builtin_named_themes_meet_wcag_contrast() {
+        use crate::config::ThemeMode;
+
+        for mode in [
+            ThemeMode::Glacier,
+            ThemeMode::Parchment,
+            ThemeMode::Sage,
+            ThemeMode::Blossom,
+            ThemeMode::Lagoon,
+            ThemeMode::Ember,
+            ThemeMode::Nord,
+            ThemeMode::Dracula,
+        ] {
+            let theme = builtin_theme(mode).expect("named built-in theme");
+            let bg = color(theme.bg);
+            let fg = color(theme.fg);
+            let cursor = color(theme.cursor);
+            let sel = color(theme.selection);
+            assert!(
+                contrast_ratio(fg, bg) >= 7.0,
+                "{} fg/bg {}",
+                theme.name,
+                contrast_ratio(fg, bg)
+            );
+            assert!(
+                contrast_ratio(cursor, bg) >= 7.0,
+                "{} cursor/bg {}",
+                theme.name,
+                contrast_ratio(cursor, bg)
+            );
+            assert!(
+                contrast_ratio(fg, sel) >= 4.5,
+                "{} fg/sel {}",
+                theme.name,
+                contrast_ratio(fg, sel)
+            );
+            for index in (1..=6).chain(8..=14) {
+                let ratio = contrast_ratio(color(theme.ansi[index]), bg);
+                assert!(
+                    ratio >= 4.5,
+                    "{} ansi {index} contrast {ratio:.2}",
+                    theme.name
                 );
             }
         }

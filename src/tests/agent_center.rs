@@ -2,7 +2,7 @@ use super::*;
 
 fn chord(ch: &str) -> KeyEvent {
     KeyEvent {
-        key: Key::Text(String::from(ch)),
+        key: Key::Command(ch.to_ascii_lowercase().chars().next().unwrap()),
         mods: Mods {
             cmd: true,
             shift: true,

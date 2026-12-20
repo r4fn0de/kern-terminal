@@ -231,6 +231,8 @@ fn settings_appearance_tab_layout_switches_to_horizontal() {
         settings.frame(2.0 / 60.0);
         assert_eq!(settings.state.settings_section, SettingsSection::Appearance);
         assert!(settings.find("settings-row-tab-layout").is_some());
+        settings.update(|_, tx| tx.scroll_into_view("settings-row-tab-layout"));
+        settings.frame(2.5 / 60.0);
 
         let horizontal = settings
             .elements()
@@ -501,6 +503,14 @@ fn settings_appearance_midnight_applies_its_own_terminal_palette() {
         settings.pointer_up(x, y);
         settings.frame(frame);
     };
+    let click_key = |settings: &mut rune::Runtime<State>, key: &str, frame: f64| {
+        let (x, y) = settings
+            .find(key)
+            .unwrap_or_else(|| panic!("{key} theme card"));
+        settings.pointer_down(x, y);
+        settings.pointer_up(x, y);
+        settings.frame(frame);
+    };
 
     rt.with_window("settings", |settings| {
         settings.set_system_dark(false);
@@ -522,7 +532,7 @@ fn settings_appearance_midnight_applies_its_own_terminal_palette() {
             "dark default reaches the terminal even on a light OS"
         );
 
-        click(settings, "Midnight", 2.5 / 60.0);
+        click_key(settings, "settings-theme-midnight", 2.5 / 60.0);
         assert_eq!(settings.state.config.theme, ThemeMode::Midnight);
         assert_eq!(settings.state.applied_dark, Some(true));
         let midnight_bg = settings.state.theme_bytes(true).1;
@@ -534,7 +544,7 @@ fn settings_appearance_midnight_applies_its_own_terminal_palette() {
             "midnight resnapshots inside the same dark bucket"
         );
 
-        click(settings, "Dark", 3.0 / 60.0);
+        click_key(settings, "settings-theme-dark", 3.0 / 60.0);
         assert_eq!(settings.state.config.theme, ThemeMode::Dark);
         assert_eq!(settings.state.theme_bytes(true).1, dark_bg);
         assert_eq!(settings.state.panes[0].screen.default_bg, dark_bg);
@@ -578,9 +588,12 @@ fn settings_midnight_frame_follows_light_tui_surface_until_alt_exit() {
         s.refresh();
     });
     rt.frame(0.0);
-    // The colors the view resolves under Midnight: terminal bg is the midnight palette's.
-    let mut colors = crate::theme::terminal_colors(&rune_kit::Kit::neutral(true), true);
-    colors.bg = crate::theme::color([15, 18, 25]);
+    // The colors the view actually resolves under Midnight.
+    let colors = crate::theme::terminal_colors_with_custom(
+        &rune_kit::Kit::neutral(true),
+        true,
+        rt.state.terminal_theme(true).as_ref(),
+    );
     let (surface, header_dark) =
         crate::theme::pane_surface(&rt.state, rt.state.pane(), colors, true);
     assert_eq!(
@@ -675,4 +688,82 @@ fn settings_appearance_force_light_on_dark_os_reset_and_new_panes() {
         "reset follows the dark OS"
     );
     assert_eq!(rt.state.panes[0].screen.default_bg, dark_bg);
+}
+
+#[test]
+fn settings_theme_cards_remember_system_palettes_and_reset() {
+    let click_key = |settings: &mut rune::Runtime<State>, key: &str, frame: f64| {
+        let (x, y) = settings
+            .find(key)
+            .unwrap_or_else(|| panic!("{key} theme card"));
+        settings.pointer_down(x, y);
+        settings.pointer_up(x, y);
+        settings.frame(frame);
+    };
+    let click_label = |settings: &mut rune::Runtime<State>, label: &str, frame: f64| {
+        let segment = settings
+            .elements()
+            .into_iter()
+            .find(|element| element.text.as_deref() == Some(label))
+            .unwrap_or_else(|| panic!("{label} segmented-control label"));
+        let x = segment.rect[0] + segment.rect[2] * 0.5;
+        let y = segment.rect[1] + segment.rect[3] * 0.5;
+        settings.pointer_down(x, y);
+        settings.pointer_up(x, y);
+        settings.frame(frame);
+    };
+
+    let mut rt = configured_runtime();
+    rt.set_system_dark(false);
+    rt.key(command_key(Key::Command(',')));
+    rt.frame(0.5 / 60.0);
+
+    rt.with_window("settings", |settings| {
+        settings.set_system_dark(false);
+        settings.frame(1.0 / 60.0);
+        let (x, y) = settings
+            .find("settings-nav-appearance")
+            .expect("appearance nav row");
+        settings.pointer_down(x, y);
+        settings.pointer_up(x, y);
+        settings.frame(1.5 / 60.0);
+
+        click_key(settings, "settings-theme-parchment", 2.0 / 60.0);
+        assert_eq!(settings.state.config.theme, ThemeMode::Parchment);
+        assert_eq!(settings.state.config.light_theme, ThemeMode::Parchment);
+        assert_eq!(settings.state.applied_dark, Some(false));
+        assert_eq!(settings.state.panes[0].screen.default_bg, [255, 241, 214]);
+
+        click_key(settings, "settings-theme-lagoon", 2.5 / 60.0);
+        assert_eq!(settings.state.config.theme, ThemeMode::Lagoon);
+        assert_eq!(settings.state.config.dark_theme, ThemeMode::Lagoon);
+        assert_eq!(settings.state.applied_dark, Some(true));
+        assert_eq!(settings.state.panes[0].screen.default_bg, [6, 28, 40]);
+
+        click_label(settings, "System", 3.0 / 60.0);
+        assert_eq!(settings.state.config.theme, ThemeMode::System);
+    })
+    .expect("settings shared window");
+
+    rt.set_system_dark(false);
+    rt.frame(3.5 / 60.0);
+    assert_eq!(rt.state.applied_dark, Some(false));
+    assert_eq!(rt.state.panes[0].screen.default_bg, [255, 241, 214]);
+
+    rt.set_system_dark(true);
+    rt.frame(4.0 / 60.0);
+    rt.frame(4.5 / 60.0);
+    assert_eq!(rt.state.applied_dark, Some(true));
+    assert_eq!(rt.state.panes[0].screen.default_bg, [6, 28, 40]);
+
+    rt.state.reset_config();
+    rt.frame(5.0 / 60.0);
+    assert_eq!(rt.state.config.theme, ThemeMode::System);
+    assert_eq!(rt.state.config.light_theme, ThemeMode::Light);
+    assert_eq!(rt.state.config.dark_theme, ThemeMode::Dark);
+    assert_eq!(
+        rt.state.panes[0].screen.default_bg,
+        crate::theme::terminal_theme_bytes(true).1,
+        "reset restores the default System palettes"
+    );
 }

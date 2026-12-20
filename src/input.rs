@@ -512,6 +512,17 @@ pub(crate) fn vt_mods(mods: Mods) -> ghostty_vt::key::Mods {
     out
 }
 
+/// A ⇧⌘ chord: macOS sends `Key::Command(c)` for real key presses, while synthetic and
+/// text-producing events arrive as `Key::Text`. Both forms are accepted.
+fn command_shift(ev: &KeyEvent, c: char) -> bool {
+    ev.mods.cmd
+        && ev.mods.shift
+        && !ev.mods.alt
+        && !ev.mods.ctrl
+        && (ev.is_command(c)
+            || matches!(&ev.key, Key::Text(text) if text.eq_ignore_ascii_case(&c.to_string())))
+}
+
 fn command_text(ev: &KeyEvent, c: char) -> bool {
     ev.is_command(c)
         || matches!(&ev.key, Key::Text(text) if text.eq_ignore_ascii_case(&c.to_string()))
@@ -555,12 +566,7 @@ pub(crate) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     // ⌘⇧P toggles the Command Palette.
-    if ev.mods.cmd
-        && ev.mods.shift
-        && !ev.mods.alt
-        && !ev.mods.ctrl
-        && matches!(&ev.key, Key::Text(text) if text.eq_ignore_ascii_case("p"))
-    {
+    if command_shift(ev, 'p') {
         s.palette = if s.palette.is_some() {
             None
         } else {
@@ -569,12 +575,7 @@ pub(crate) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         };
         return true;
     }
-    if ev.mods.cmd
-        && ev.mods.shift
-        && !ev.mods.alt
-        && !ev.mods.ctrl
-        && matches!(&ev.key, Key::Text(text) if text.eq_ignore_ascii_case("h"))
-    {
+    if command_shift(ev, 'h') {
         s.history_search = if s.history_search.is_some() {
             None
         } else {
@@ -583,12 +584,7 @@ pub(crate) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         };
         return true;
     }
-    if ev.mods.cmd
-        && ev.mods.shift
-        && !ev.mods.alt
-        && !ev.mods.ctrl
-        && matches!(&ev.key, Key::Text(text) if text.eq_ignore_ascii_case("a"))
-    {
+    if command_shift(ev, 'a') {
         s.agent_center = if s.agent_center.is_some() {
             None
         } else {
@@ -598,12 +594,7 @@ pub(crate) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         };
         return true;
     }
-    if ev.mods.cmd
-        && ev.mods.shift
-        && !ev.mods.alt
-        && !ev.mods.ctrl
-        && matches!(&ev.key, Key::Text(text) if text.eq_ignore_ascii_case("j"))
-    {
+    if command_shift(ev, 'j') {
         match s.focus_next_attention() {
             Some(_) => s.notify_action("Focused next agent", tx),
             None => s.notify_action("No agent needs attention", tx),

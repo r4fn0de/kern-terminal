@@ -539,7 +539,11 @@ fn session_row(s: &State, group: usize, k: &Kit, pal: &ChromePalette) -> El {
         } else {
             pal.row_hover
         })
-        .press(pal.row_press)
+        .press(if active {
+            pal.row_selected
+        } else {
+            pal.row_press
+        })
         .label(a11y_title.clone())
         .help(a11y_title)
         .on_press(move |s: &mut State, _tx: &mut rune::Tx| s.select_group(group))
@@ -559,11 +563,7 @@ fn session_row(s: &State, group: usize, k: &Kit, pal: &ChromePalette) -> El {
         });
     let row_el = if meta.is_some_and(|meta| meta.pin_changed) {
         let backing_fill = if active {
-            if k.dark {
-                rgb([44, 44, 47])
-            } else {
-                Color::WHITE
-            }
+            pal.row_selected
         } else {
             pal.sidebar_bg.alpha(1.0)
         };

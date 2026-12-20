@@ -27,6 +27,15 @@ fn chip(label: &str, active: bool, k: &Kit) -> El {
         .a11y_hidden()
 }
 
+/// Multi-line shell history entries (literal newlines in the history file) must render on
+/// one row; the stored command keeps its original line breaks for insertion.
+fn single_line(command: &str) -> String {
+    command
+        .chars()
+        .map(|ch| if ch.is_control() { ' ' } else { ch })
+        .collect()
+}
+
 fn history_row(index: usize, entry: &crate::state::HistoryEntry, selected: bool, k: &Kit) -> El {
     let mut row_el = row()
         .key(format!("history-row-{index}"))
@@ -42,12 +51,13 @@ fn history_row(index: usize, entry: &crate::state::HistoryEntry, selected: bool,
             Color::TRANSPARENT
         })
         .hover(k.c.hover)
-        .label(entry.command.clone())
+        .label(single_line(&entry.command))
         .child(
-            text(entry.command.clone())
+            text(single_line(&entry.command))
                 .font(TextStyle::new(12.5, if selected { 560.0 } else { 440.0 }))
                 .color(k.c.text_base)
                 .truncate()
+                .nowrap()
                 .grow(1.0)
                 .min_w(0.0),
         );
@@ -197,4 +207,14 @@ pub(crate) fn history_search(s: &State, k: &Kit, width: f32, height: f32) -> El 
         );
     }
     panel
+}
+
+#[cfg(test)]
+mod tests {
+    use super::single_line;
+
+    #[test]
+    fn multiline_commands_render_on_one_line() {
+        assert_eq!(single_line("echo a\necho b\tc\r\n"), "echo a echo b c  ");
+    }
 }

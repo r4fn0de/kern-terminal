@@ -676,7 +676,6 @@ impl Config {
         crate::fsutil::write_private_file(&path, self.format())
     }
 
-
     fn effective_light_theme(&self) -> ThemeMode {
         if self.theme.resolved_dark(None) == Some(false) {
             self.theme
@@ -804,7 +803,9 @@ mod tests {
             reparsed.apply(&config.format());
             assert_eq!(reparsed.theme, theme);
             assert!(
-                config.format().contains(&format!("theme = {}\n", theme.as_str())),
+                config
+                    .format()
+                    .contains(&format!("theme = {}\n", theme.as_str())),
                 "{} slug serializes",
                 theme.as_str()
             );
@@ -859,7 +860,7 @@ mod tests {
             zoom: 1.2,
             shell: Some(String::from("/bin/zsh")),
             copy_on_select: true,
-            theme: ThemeMode::Dark,
+            theme: ThemeMode::System,
             light_theme: ThemeMode::Parchment,
             dark_theme: ThemeMode::Lagoon,
             opacity: 0.82,

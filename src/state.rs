@@ -4,7 +4,7 @@ use std::time::Instant;
 use rune::{Drag, Phase, PointerButton, PointerEvent, TextEdit, Tx, Waker, WheelEvent};
 
 use crate::config::{
-    Config, SIDEBAR_DEFAULT_W, SIDEBAR_MAX_W, SIDEBAR_MIN_W, TabLayout, ThemeMode, WindowFrame,
+    Config, SIDEBAR_DEFAULT_W, SIDEBAR_MAX_W, SIDEBAR_MIN_W, TabLayout, WindowFrame,
 };
 use crate::input::{mouse_button, vt_mods};
 use crate::keymap::Keys;
@@ -324,6 +324,8 @@ pub(crate) struct Search {
 /// Whether a settings change can alter ghostty's snapshot or the terminal grid contents.
 pub(crate) fn terminal_snapshot_config_changed(before: &Config, after: &Config) -> bool {
     before.theme != after.theme
+        || before.light_theme != after.light_theme
+        || before.dark_theme != after.dark_theme
         || before.font != after.font
         || before.font_size.to_bits() != after.font_size.to_bits()
         || before.font_weight.to_bits() != after.font_weight.to_bits()
@@ -439,7 +441,7 @@ impl State {
 
     /// The terminal palette bytes for ghostty, overlaid with an active plugin theme.
     pub(crate) fn theme_bytes(&self, dark: bool) -> ([u8; 3], [u8; 3], [u8; 3], [[u8; 3]; 16]) {
-        terminal_theme_bytes_with_custom(dark, self.terminal_theme().as_ref())
+        terminal_theme_bytes_with_custom(dark, self.terminal_theme(dark).as_ref())
     }
 
     /// Rebuilds the immutable snapshot plugin callbacks read through the `kern` API.
@@ -822,16 +824,9 @@ impl State {
     /// OS appearance is needed; without a frame there is nothing to apply yet.
     pub(crate) fn sync_configured_theme(&mut self) -> bool {
         self.applied_dark = None;
-        let dark = match self.config.theme.native_scheme() {
-            rune::ColorScheme::Light => false,
-            rune::ColorScheme::Dark => true,
-            rune::ColorScheme::System => {
-                let Some(dark) = self.system_dark.get() else {
-                    self.observed_dark.set(None);
-                    return false;
-                };
-                dark
-            }
+        let Some(dark) = self.config.theme.resolved_dark(self.system_dark.get()) else {
+            self.observed_dark.set(None);
+            return false;
         };
         self.observed_dark.set(Some(dark));
         self.sync_theme(dark)
@@ -846,15 +841,13 @@ impl State {
         self.sync_configured_theme()
     }
 
-    /// The terminal theme overlay in effect: an active plugin theme matching the appearance
-    /// keeps priority; otherwise Midnight when configured.
-    pub(crate) fn terminal_theme(&self) -> Option<crate::theme::CustomTheme> {
+    /// The terminal theme overlay in effect for one brightness: an active plugin theme
+    /// matching it keeps priority; otherwise the configured built-in palette.
+    pub(crate) fn terminal_theme(&self, dark: bool) -> Option<crate::theme::CustomTheme> {
         self.plugins
             .active_custom_theme()
-            .filter(|theme| self.config.theme != ThemeMode::Midnight || theme.dark)
-            .or_else(|| {
-                (self.config.theme == ThemeMode::Midnight).then(crate::theme::midnight_theme)
-            })
+            .filter(|theme| theme.dark == dark)
+            .or_else(|| crate::theme::builtin_theme(self.config.theme_for(dark)))
     }
 
     /// Writes the active appearance into every terminal and rereads their screens in it.
@@ -887,7 +880,9 @@ impl State {
             .sidebar_width
             .clamp(SIDEBAR_MIN_W, SIDEBAR_MAX_W);
         self.config.zoom = self.zoom;
-        let theme_changed = self.config.theme != before.theme;
+        let theme_changed = self.config.theme != before.theme
+            || self.config.light_theme != before.light_theme
+            || self.config.dark_theme != before.dark_theme;
         let snapshots_needed = terminal_snapshot_config_changed(&before, &self.config);
         if self.config.smooth_scrolling != old_smooth_scrolling {
             self.scroll_accum = 0.0;
@@ -905,7 +900,9 @@ impl State {
         let before = self.config.clone();
         let old_smooth_scrolling = self.config.smooth_scrolling;
         let config = Config::default();
-        let theme_changed = config.theme != before.theme;
+        let theme_changed = config.theme != before.theme
+            || config.light_theme != before.light_theme
+            || config.dark_theme != before.dark_theme;
         let snapshots_needed = terminal_snapshot_config_changed(&before, &config);
         if config.smooth_scrolling != old_smooth_scrolling {
             self.scroll_accum = 0.0;

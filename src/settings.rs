@@ -11,6 +11,8 @@ use crate::State;
 use crate::config::{CommandIndicators, Config, CursorShape, TabLayout, ThemeMode};
 use crate::theme::color;
 use crate::ui::app_icon::badge_surface;
+mod themes;
+
 use crate::ui::icons::{
     bell_icon, command_icon, palette_icon, puzzle_icon, sliders_icon, terminal_icon, text_icon,
 };
@@ -292,6 +294,14 @@ fn row_matches(spec: &RowSpec, query: &str) -> bool {
         || spec.description.to_ascii_lowercase().contains(query)
         || spec.section.title().to_ascii_lowercase().contains(query)
         || spec.card.to_ascii_lowercase().contains(query)
+        || (matches!(spec.control, ControlKind::Theme)
+            && std::iter::once(ThemeMode::System)
+                .chain(ThemeMode::LIGHT)
+                .chain(ThemeMode::DARK)
+                .any(|theme| {
+                    theme.label().to_ascii_lowercase().contains(query)
+                        || theme.as_str().contains(query)
+                }))
 }
 
 fn section_matches(section: SettingsSection, query: &str) -> bool {
@@ -569,13 +579,12 @@ fn control_for(spec: &RowSpec, s: &State, k: &Kit) -> El {
             .font(TextStyle::new(11.5, 450.0).family(Family::SystemMono))
             .color(k.c.text_muted),
         ControlKind::Theme => {
-            let index = match s.config.theme {
-                ThemeMode::System => 0,
-                ThemeMode::Light => 1,
-                ThemeMode::Dark => 2,
-                ThemeMode::Midnight => 3,
+            let index = match s.config.theme.resolved_dark(None) {
+                Some(false) => 1,
+                Some(true) => 2,
+                None => 0,
             };
-            let labels = ["System", "Light", "Dark", "Midnight"];
+            let labels = ["System", "Light", "Dark"];
             let mut fit_k = k.clone();
             fit_k.segments_fit_labels = true;
             let width = segmented_width(&labels, &fit_k);
@@ -583,13 +592,14 @@ fn control_for(spec: &RowSpec, s: &State, k: &Kit) -> El {
                 .label("Color scheme")
                 .width(Some(width))
                 .on_pick(|s: &mut State, index, _tx| {
-                    let theme = match index {
-                        1 => ThemeMode::Light,
-                        2 => ThemeMode::Dark,
-                        3 => ThemeMode::Midnight,
-                        _ => ThemeMode::System,
-                    };
-                    s.update_config(|config| config.theme = theme);
+                    s.update_config(|config| {
+                        let theme = match index {
+                            1 => config.theme_for(false),
+                            2 => config.theme_for(true),
+                            _ => ThemeMode::System,
+                        };
+                        config.select_theme(theme);
+                    });
                 })
                 .build(&fit_k)
         }
@@ -865,6 +875,29 @@ fn control_for(spec: &RowSpec, s: &State, k: &Kit) -> El {
 }
 
 fn setting_row(spec: &RowSpec, s: &State, k: &Kit) -> El {
+    if matches!(spec.control, ControlKind::Theme) {
+        return col()
+            .key("settings-row-theme")
+            .w_full()
+            .px(14.0)
+            .py(10.0)
+            .gap(10.0)
+            .child(
+                row()
+                    .key("settings-theme-header")
+                    .w_full()
+                    .center_y()
+                    .child(
+                        col().grow(1.0).child(
+                            text(spec.title)
+                                .font(TextStyle::new(13.0, 500.0))
+                                .color(k.c.text_base),
+                        ),
+                    )
+                    .child(control_for(spec, s, k)),
+            )
+            .child(themes::galleries(s, k));
+    }
     let labels = col()
         .gap(2.0)
         .child(
