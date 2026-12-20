@@ -199,6 +199,51 @@ fn cell_font(mut font: TextStyle, glyph: &str, cw: f32, width: u16) -> TextStyle
     font
 }
 
+fn block_element(glyph: &str) -> Option<char> {
+    let mut chars = glyph.chars();
+    match (chars.next(), chars.next()) {
+        (Some(ch @ '\u{2580}'..='\u{259f}'), None) => Some(ch),
+        _ => None,
+    }
+}
+
+// Eighths share edges across adjacent cells; font ascenders and leading do not apply.
+fn paint_block(mut shape: Shape, ch: char, x: f32, right: f32, height: f32, fg: Color) -> Shape {
+    let w = right - x;
+    let half = height * 0.5;
+    match ch {
+        '\u{2580}' => shape.rect([x, 0.0, w, half], fg),
+        '\u{2581}'..='\u{2588}' => {
+            let top = (0x2588 - ch as u32) as f32 * height / 8.0;
+            shape.rect([x, top, w, height - top], fg)
+        }
+        '\u{2589}'..='\u{258f}' => {
+            let width = (0x2590 - ch as u32) as f32 * w / 8.0;
+            shape.rect([x, 0.0, width, height], fg)
+        }
+        '\u{2590}' => shape.rect([x + w * 0.5, 0.0, w * 0.5, height], fg),
+        '\u{2591}'..='\u{2593}' => {
+            let coverage = (ch as u32 - 0x2590) as f32 * 0.25;
+            shape.rect([x, 0.0, w, height], fg.alpha(fg.a * coverage))
+        }
+        '\u{2594}' => shape.rect([x, 0.0, w, height / 8.0], fg),
+        '\u{2595}' => shape.rect([right - w / 8.0, 0.0, w / 8.0, height], fg),
+        '\u{2596}'..='\u{259f}' => {
+            // Bits in reading order: upper left, upper right, lower left, lower right.
+            let mask = [4, 8, 1, 13, 9, 7, 11, 2, 6, 14][ch as usize - 0x2596];
+            for i in 0..4 {
+                if mask & (1 << i) != 0 {
+                    let dx = (i % 2) as f32 * w * 0.5;
+                    let dy = (i / 2) as f32 * half;
+                    shape = shape.rect([x + dx, dy, w * 0.5, half], fg);
+                }
+            }
+            shape
+        }
+        _ => shape,
+    }
+}
+
 /// One row as a fixed-grid base, its spans reindexed to base byte ranges, and the cells that
 /// must sit exactly on their columns. Wide glyphs, multi-codepoint cells, symbols and PUA are
 /// spaces in the base and draw pinned; narrow alphabetic text stays in the base so it shapes.
@@ -612,13 +657,30 @@ pub(crate) fn pane_grid(s: &State, index: usize, k: &Kit, colors: Colors) -> El 
             } else {
                 let (base, spans, pins) = row_parts(line, y16, index, s, colors);
                 let mut grid_row = GridRow::new(base, spans, font).byte_order(true);
+                let mut blocks = Shape::new();
                 for (x, width, glyph, st, fg) in pins {
+                    if let Some(ch) = block_element(&glyph) {
+                        blocks = paint_block(
+                            blocks,
+                            ch,
+                            f32::from(x) * cw,
+                            (f32::from(x) + f32::from(width)) * cw,
+                            line_h,
+                            fg,
+                        );
+                        // Rune reconstructs the accessible row from pinned cells, including these blocks.
+                        grid_row = grid_row.cell(x, width, glyph, font, fg.alpha(0.0));
+                        continue;
+                    }
                     let mut pinned = cell_font(font, &glyph, cw, width);
                     if st.bold {
                         pinned.weight = 600.0;
                     }
                     pinned.italic = st.italic;
                     grid_row = grid_row.cell(x, width, glyph, pinned, fg);
+                }
+                if !blocks.is_empty() {
+                    grid_row = grid_row.shape(blocks);
                 }
                 rune::grid(term_cols, cw, line_h, vec![Rc::new(grid_row)])
                     .key(format!("row-{index}-{y}"))
@@ -725,7 +787,18 @@ pub(crate) fn pane_grid(s: &State, index: usize, k: &Kit, colors: Colors) -> El 
                     let cell_text = line.text[start..end].to_string();
                     let st = style_at(line, col);
                     let width = cw * width_cells as f32;
-                    let caret_font = cell_font(font, &cell_text, cw, width_cells);
+                    let content = if let Some(ch) = block_element(&cell_text) {
+                        canvas(paint_block(Shape::new(), ch, 0.0, width, line_h, colors.bg))
+                            .size(width, line_h)
+                    } else {
+                        let caret_font = cell_font(font, &cell_text, cw, width_cells);
+                        rich(
+                            cell_text,
+                            vec![span(st, colors.bg, 0, (end - start) as u32)],
+                        )
+                        .font(caret_font)
+                        .h(line_h)
+                    };
                     cell = cell.child(
                         el().key(format!("caret-{index}"))
                             .absolute(x as f32 * cw, y as f32 * line_h)
@@ -733,14 +806,7 @@ pub(crate) fn pane_grid(s: &State, index: usize, k: &Kit, colors: Colors) -> El 
                             .fill(ink)
                             .clip_x()
                             .live_opacity(&s.caret_opacity)
-                            .child(
-                                rich(
-                                    cell_text,
-                                    vec![span(st, colors.bg, 0, (end - start) as u32)],
-                                )
-                                .font(caret_font)
-                                .h(line_h),
-                            ),
+                            .child(content),
                     );
                 }
             }
@@ -847,6 +913,34 @@ mod tests {
         glyph: &str,
     ) -> Option<&'a (u16, u16, String, RowStyle, Color)> {
         pins.iter().find(|pin| pin.2 == glyph)
+    }
+
+    #[test]
+    fn block_elements_meet_cell_edges_at_fractional_sizes() {
+        let fg = Color::WHITE;
+        let draw = |ch| paint_block(Shape::new(), ch, 7.5, 15.0, 17.0, fg);
+        for (ch, rect) in [
+            ('\u{2580}', [7.5, 0.0, 7.5, 8.5]),
+            ('\u{2584}', [7.5, 8.5, 7.5, 8.5]),
+            ('\u{2588}', [7.5, 0.0, 7.5, 17.0]),
+            ('\u{258f}', [7.5, 0.0, 0.9375, 17.0]),
+            ('\u{2595}', [14.0625, 0.0, 0.9375, 17.0]),
+        ] {
+            assert_eq!(draw(ch).ops, Shape::new().rect(rect, fg).ops, "{ch}");
+        }
+        assert_eq!(
+            draw('\u{259a}').ops,
+            Shape::new()
+                .rect([7.5, 0.0, 3.75, 8.5], fg)
+                .rect([11.25, 8.5, 3.75, 8.5], fg)
+                .ops
+        );
+        assert_eq!(
+            draw('\u{2592}').ops,
+            Shape::new().rect([7.5, 0.0, 7.5, 17.0], fg.alpha(0.5)).ops
+        );
+        assert_eq!(block_element("\u{2580}\u{301}"), None);
+        assert_eq!(block_element("\u{2500}"), None);
     }
 
     #[test]

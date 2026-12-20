@@ -10,11 +10,11 @@ Os atalhos e as estimativas são sugestões, não compromissos de entrega.
 Encontrar e reutilizar comandos sem procurar manualmente na saída do terminal.
 Partir das sugestões do histórico do shell e dos [Command Blocks](docs/features/command-blocks.md).
 
-- [ ] Abrir uma busca por correspondência aproximada (fuzzy) com `⌘⇧H`.
-- [ ] Mostrar comandos recentes sem duplicatas e alternar entre todos os diretórios e o diretório atual.
-- [ ] Filtrar por sucesso ou erro quando o código de saída estiver disponível. Não inferir diretório ou resultado de registros que não tenham esses dados.
-- [ ] Usar `Tab` para visualizar a saída da execução selecionada, se ela ainda estiver no scrollback.
-- [ ] Usar `Enter` para inserir o comando no prompt sem executá-lo, `⌘C` para copiar e `Esc` para fechar.
+- [x] Abrir uma busca por correspondência aproximada (fuzzy) com `⌘⇧H`.
+- [x] Mostrar comandos recentes sem duplicatas e alternar entre todos os diretórios e o diretório atual.
+- [x] Filtrar por sucesso ou erro quando o código de saída estiver disponível. Não inferir diretório ou resultado de registros que não tenham esses dados.
+- [x] Usar `Tab` para visualizar a saída da execução selecionada, se ela ainda estiver no scrollback.
+- [x] Usar `Enter` para inserir o comando no prompt sem executá-lo, `⌘C` para copiar e `Esc` para fechar.
 
 ### 2. Integração nativa com Git
 
@@ -37,16 +37,16 @@ Partir das sugestões do histórico do shell e dos [Command Blocks](docs/feature
 
 ### 5. Agent Center
 
-- [ ] Reunir em uma visão os agentes de todas as abas, com projeto, pane, estado, progresso e mensagem quando disponíveis.
-- [ ] Exibir apenas estados informados pelo programa via [OSC 7501](docs/reference/escape-sequences.md), sem deduzir atividade pelo volume de saída.
-- [ ] Abrir o pane de um agente e oferecer um atalho para ir ao próximo que precisa de atenção.
-- [ ] Distinguir pedidos de permissão, perguntas, autenticação, erros e conclusões nas notificações.
+- [x] Reunir em uma visão os agentes de todas as abas, com projeto, pane, estado, progresso e mensagem quando disponíveis.
+- [x] Exibir apenas estados informados pelo programa via [OSC 7501](docs/reference/escape-sequences.md), sem deduzir atividade pelo volume de saída.
+- [x] Abrir o pane de um agente e oferecer um atalho para ir ao próximo que precisa de atenção.
+- [x] Distinguir pedidos de permissão, perguntas, autenticação, erros e conclusões nas notificações.
 
 ### 6. Workspaces por projeto
 
-- [ ] Salvar e nomear vários ambientes de desenvolvimento, além da [restauração automática](docs/features/session-restore.md) da última sessão.
-- [ ] Guardar diretórios, abas, divisões, proporções, pane ativo e programas configurados por workspace.
-- [ ] Reabrir um ambiente pelo nome, respeitando as regras de confiança para [retomar programas](docs/features/program-resume.md).
+- [x] Salvar e nomear vários ambientes de desenvolvimento, além da [restauração automática](docs/features/session-restore.md) da última sessão.
+- [x] Guardar diretórios, abas, divisões, proporções, pane ativo e programas configurados por workspace.
+- [x] Reabrir um ambiente pelo nome, respeitando as regras de confiança para [retomar programas](docs/features/program-resume.md).
 
 ### 7. Sessões persistentes (attach/detach)
 

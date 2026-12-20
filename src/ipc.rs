@@ -152,6 +152,9 @@ Control the running Kern terminal:
   resume [pane]              run a pane's saved resume command (resume_trust)
   blocks [pane]              list command blocks with exit codes and row ranges
   block <id> [pane]          print the output of one command block
+  workspace save <name>      save the current tabs and panes under a name
+  workspace open <name>      replace the window with a named workspace
+  workspace list             list saved workspaces
   sessions                   persistent sessions, even when Kern is closed
   detach [pane]              close a pane but keep its session running
   attach <id>                attach a pane to a running session
@@ -189,6 +192,7 @@ pub fn maybe_run_cli() -> Option<i32> {
             | "sessions"
             | "detach"
             | "attach"
+            | "workspace"
             | "help"
     ) {
         return None;
@@ -204,6 +208,9 @@ fn run_cli(command: &str, args: &[String]) -> i32 {
     if command == "help" {
         println!("{USAGE}");
         return 0;
+    }
+    if command == "workspace" {
+        return run_workspace(args);
     }
     if command == "sessions" {
         let mut json_out = false;
@@ -407,6 +414,66 @@ fn run_cli(command: &str, args: &[String]) -> i32 {
                 println!("{data}");
             } else {
                 print_human(command, &data);
+            }
+            0
+        }
+        Err(err) => {
+            if json_out {
+                println!("{}", json!({ "ok": false, "error": err }));
+            } else {
+                eprintln!("kern: {err}");
+            }
+            1
+        }
+    }
+}
+
+/// `kern workspace save <name> | open <name> | list`.
+fn run_workspace(args: &[String]) -> i32 {
+    let mut json_out = false;
+    let mut positional: Vec<&str> = Vec::new();
+    for arg in args {
+        match arg.as_str() {
+            "--json" => json_out = true,
+            "-h" | "--help" => {
+                println!("{USAGE}");
+                return 0;
+            }
+            other if other.starts_with('-') => {
+                eprintln!("kern: unknown option {other}\n\n{USAGE}");
+                return 2;
+            }
+            other => positional.push(other),
+        }
+    }
+    let result = match positional.as_slice() {
+        ["list"] => Ok(json!({ "workspaces": crate::workspace::Workspace::list_named() })),
+        ["save", name] => {
+            let name = (*name).to_string();
+            call("workspace_save", &json!({ "name": name }))
+        }
+        ["open", name] => {
+            let name = (*name).to_string();
+            call("workspace_open", &json!({ "name": name }))
+        }
+        _ => Err(String::from(
+            "usage: kern workspace save <name> | open <name> | list",
+        )),
+    };
+    match result {
+        Ok(data) => {
+            if json_out {
+                println!("{data}");
+            } else if let Some(workspaces) = data.get("workspaces").and_then(Value::as_array) {
+                if workspaces.is_empty() {
+                    println!("no saved workspaces");
+                } else {
+                    for name in workspaces {
+                        println!("{}", name.as_str().unwrap_or(""));
+                    }
+                }
+            } else if let Some(message) = data.get("message").and_then(Value::as_str) {
+                println!("{message}");
             }
             0
         }

@@ -1884,10 +1884,9 @@ pub fn window_spec() -> rune::SharedWindowSpec<State> {
 
 /// The native Settings window: sidebar navigation beside grouped preference cards.
 pub fn window_view(s: &State, cx: &mut rune::Cx<State>) -> El {
+    // The main window alone records the OS appearance; this secondary view only reads it.
     let system_dark = cx.system_dark();
-    s.system_dark.set(Some(system_dark));
     let dark = s.effective_dark(system_dark);
-    s.observed_dark.set(Some(dark));
     let k = Kit::neutral(dark);
     row()
         .key("settings-window")

@@ -75,6 +75,11 @@ impl HistoryCache {
             .map(|cmd| &cmd[typed.len()..])
     }
 
+    /// All cached commands, oldest first.
+    pub fn commands(&self) -> &[String] {
+        &self.commands
+    }
+
     #[cfg(test)]
     pub(crate) fn from_commands(commands: Vec<String>) -> Self {
         Self {
@@ -83,6 +88,16 @@ impl HistoryCache {
             ..Self::default()
         }
     }
+}
+
+/// Whether every character of `query` appears in `text` in order, ignoring case.
+/// An empty query matches everything.
+pub fn fuzzy_match(query: &str, text: &str) -> bool {
+    let mut chars = text.chars().flat_map(char::to_lowercase);
+    query
+        .chars()
+        .flat_map(char::to_lowercase)
+        .all(|q| chars.any(|c| c == q))
 }
 
 /// The history file for the shell named by `$SHELL`.
@@ -206,6 +221,15 @@ mod tests {
         let bytes = b"- cmd: git status\n  when: 1700000000\n- cmd: echo a\\nb\n";
         let cmds = parse_history(bytes, Path::new("fish_history"));
         assert_eq!(cmds, vec!["git status", "echo a\nb"]);
+    }
+
+    #[test]
+    fn fuzzy_match_accepts_ordered_subsequences_ignoring_case() {
+        assert!(fuzzy_match("gco", "git checkout"));
+        assert!(fuzzy_match("GCO", "git checkout"));
+        assert!(fuzzy_match("", "anything"));
+        assert!(!fuzzy_match("cog", "git checkout"));
+        assert!(!fuzzy_match("xyz", "git checkout"));
     }
 
     #[test]

@@ -42,9 +42,7 @@ fn setup(s: &mut State, waker: Waker) {
     startup_mark("setup");
     // Startup IO belongs here rather than in `init`, which must stay instant.
     apply_config(s, LAUNCH_CONFIG.get().cloned().unwrap_or_else(Config::load));
-    if let Some(dark) = s.applied_dark.or(s.observed_dark.get()) {
-        s.sync_theme(dark);
-    }
+    s.sync_configured_theme();
     // Scenes, snapshots, scripts and other tooling runs are throwaway imagery: no control
     // socket, no workspace IO, no shells — and so no session hosts, whatever the config says.
     if rune::is_headless() {
@@ -118,10 +116,17 @@ fn main() {
         std::process::exit(code);
     }
     rune::prewarm_gpu();
-    let saved_window = LAUNCH_CONFIG.get_or_init(Config::load).window;
+    let config = LAUNCH_CONFIG.get_or_init(Config::load);
+    let saved_window = config.window;
     let app = rune::App::new(scenes::spec());
     let handle = app.handle();
+    handle.set_color_scheme(config.theme.native_scheme());
+    let appearance = handle.clone();
     let mut app = app
+        .init(move || State {
+            app_handle: Some(appearance),
+            ..State::new()
+        })
         .on_window(|_| startup_mark("window"))
         .on_ready(move |_| {
             startup_mark("frame");

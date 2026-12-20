@@ -483,10 +483,27 @@ fn settings_persistent_sessions_switch_toggles_and_implies_restore() {
 #[test]
 fn settings_appearance_midnight_applies_its_own_terminal_palette() {
     let mut rt = configured_runtime();
+    rt.set_system_dark(false);
     rt.key(command_key(Key::Command(',')));
     rt.frame(0.5 / 60.0);
+    // A light OS before any override: light terminals.
+    assert_eq!(rt.state.applied_dark, Some(false));
+
+    let click = |settings: &mut rune::Runtime<State>, label: &str, frame: f64| {
+        let segment = settings
+            .elements()
+            .into_iter()
+            .find(|element| element.text.as_deref() == Some(label))
+            .unwrap_or_else(|| panic!("{label} segmented-control label"));
+        let x = segment.rect[0] + segment.rect[2] * 0.5;
+        let y = segment.rect[1] + segment.rect[3] * 0.5;
+        settings.pointer_down(x, y);
+        settings.pointer_up(x, y);
+        settings.frame(frame);
+    };
 
     rt.with_window("settings", |settings| {
+        settings.set_system_dark(false);
         settings.frame(1.0 / 60.0);
         let (x, y) = settings
             .find("settings-nav-appearance")
@@ -496,35 +513,166 @@ fn settings_appearance_midnight_applies_its_own_terminal_palette() {
         settings.frame(1.5 / 60.0);
         assert!(settings.find("settings-row-theme").is_some());
 
-        let click = |settings: &mut rune::Runtime<State>, label: &str, frame: f64| {
-            let segment = settings
-                .elements()
-                .into_iter()
-                .find(|element| element.text.as_deref() == Some(label))
-                .unwrap_or_else(|| panic!("{label} segmented-control label"));
-            let x = segment.rect[0] + segment.rect[2] * 0.5;
-            let y = segment.rect[1] + segment.rect[3] * 0.5;
-            settings.pointer_down(x, y);
-            settings.pointer_up(x, y);
-            settings.frame(frame);
-        };
-
         click(settings, "Dark", 2.0 / 60.0);
         assert_eq!(settings.state.config.theme, ThemeMode::Dark);
+        assert_eq!(settings.state.applied_dark, Some(true));
         let dark_bg = settings.state.theme_bytes(true).1;
+        assert_eq!(
+            settings.state.panes[0].screen.default_bg, dark_bg,
+            "dark default reaches the terminal even on a light OS"
+        );
 
         click(settings, "Midnight", 2.5 / 60.0);
         assert_eq!(settings.state.config.theme, ThemeMode::Midnight);
+        assert_eq!(settings.state.applied_dark, Some(true));
         let midnight_bg = settings.state.theme_bytes(true).1;
         assert_eq!(midnight_bg, [15, 18, 25], "midnight terminal background");
         assert_ne!(midnight_bg, dark_bg, "both dark, different ghostty bg");
+        assert_eq!(
+            settings.state.panes[0].screen.default_bg,
+            [15, 18, 25],
+            "midnight resnapshots inside the same dark bucket"
+        );
 
         click(settings, "Dark", 3.0 / 60.0);
         assert_eq!(settings.state.config.theme, ThemeMode::Dark);
         assert_eq!(settings.state.theme_bytes(true).1, dark_bg);
+        assert_eq!(settings.state.panes[0].screen.default_bg, dark_bg);
+
+        click(settings, "System", 3.5 / 60.0);
+        assert_eq!(settings.state.config.theme, ThemeMode::System);
     })
     .expect("settings shared window");
 
     rt.frame(4.0 / 60.0);
-    assert_eq!(rt.state.config.theme, ThemeMode::Dark);
+    // System on a light OS reverts to the observed light appearance.
+    assert_eq!(rt.state.applied_dark, Some(false));
+    assert_eq!(
+        rt.state.panes[0].screen.default_bg,
+        crate::theme::terminal_theme_bytes(false).1,
+        "system follows the light OS"
+    );
+}
+
+#[test]
+fn settings_midnight_frame_follows_light_tui_surface_until_alt_exit() {
+    let mut rt = configured_runtime();
+    rt.set_system_dark(false);
+    rt.frame(0.0);
+    rt.update(|s, _| s.update_config(|config| config.theme = ThemeMode::Midnight));
+    rt.frame(0.0);
+    assert_eq!(rt.state.config.theme, ThemeMode::Midnight);
+    assert_eq!(rt.state.applied_dark, Some(true));
+    let midnight_bg = rt.state.panes[0].screen.default_bg;
+    assert_eq!(midnight_bg, [15, 18, 25]);
+
+    let light = [236, 239, 244];
+    rt.update(|s, _| {
+        let cols = s.pane().session.cols;
+        let rows = s.pane().session.rows;
+        let bytes = format!(
+            "\x1b[?1049h\x1b[48;2;236;239;244m\x1b[1;1H \x1b[1;{cols}H \x1b[{rows};1H \x1b[{rows};{cols}H "
+        )
+        .into_bytes();
+        s.pane_mut().session.feed(&bytes);
+        s.refresh();
+    });
+    rt.frame(0.0);
+    // The colors the view resolves under Midnight: terminal bg is the midnight palette's.
+    let mut colors = crate::theme::terminal_colors(&rune_kit::Kit::neutral(true), true);
+    colors.bg = crate::theme::color([15, 18, 25]);
+    let (surface, header_dark) =
+        crate::theme::pane_surface(&rt.state, rt.state.pane(), colors, true);
+    assert_eq!(
+        surface.map(crate::theme::color_to_srgb_u8),
+        Some(light),
+        "light TUI surface extends over the frame even under forced Midnight"
+    );
+    assert!(!header_dark, "pane header brightness follows the light TUI");
+
+    rt.update(|s, _| {
+        s.pane_mut().session.feed(b"\x1b[?1049l");
+        s.refresh();
+    });
+    rt.frame(0.0);
+    let (surface, header_dark) =
+        crate::theme::pane_surface(&rt.state, rt.state.pane(), colors, true);
+    assert_eq!(
+        surface, None,
+        "alt-screen exit returns the frame to Midnight"
+    );
+    assert!(header_dark);
+}
+
+#[test]
+fn settings_appearance_force_light_on_dark_os_reset_and_new_panes() {
+    let mut rt = configured_runtime();
+    rt.set_system_dark(true);
+    rt.frame(0.5 / 60.0);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.applied_dark, Some(true));
+    let dark_bg = rt.state.panes[0].screen.default_bg;
+
+    rt.key(command_key(Key::Command(',')));
+    rt.frame(1.0 / 60.0);
+    rt.with_window("settings", |settings| {
+        settings.set_system_dark(true);
+        settings.frame(1.5 / 60.0);
+        let (x, y) = settings
+            .find("settings-nav-appearance")
+            .expect("appearance nav row");
+        settings.pointer_down(x, y);
+        settings.pointer_up(x, y);
+        settings.frame(2.0 / 60.0);
+
+        let segment = settings
+            .elements()
+            .into_iter()
+            .find(|element| element.text.as_deref() == Some("Light"))
+            .expect("light segmented-control label");
+        let x = segment.rect[0] + segment.rect[2] * 0.5;
+        let y = segment.rect[1] + segment.rect[3] * 0.5;
+        settings.pointer_down(x, y);
+        settings.pointer_up(x, y);
+        settings.frame(2.5 / 60.0);
+        assert_eq!(settings.state.config.theme, ThemeMode::Light);
+    })
+    .expect("settings shared window");
+
+    rt.frame(3.0 / 60.0);
+    assert_eq!(
+        rt.state.applied_dark,
+        Some(false),
+        "forced light on a dark OS"
+    );
+    assert_eq!(
+        rt.state.panes[0].screen.default_bg,
+        crate::theme::terminal_theme_bytes(false).1
+    );
+
+    // A pane spawned under the override inherits the configured theme.
+    rt.state.new_tab();
+    assert_eq!(
+        rt.state
+            .panes
+            .last()
+            .unwrap()
+            .session
+            .last_theme
+            .as_ref()
+            .map(|theme| theme.bg),
+        Some(crate::theme::terminal_theme_bytes(false).1),
+        "new pane inherits forced light"
+    );
+
+    // Reset returns to System, which follows the dark OS again.
+    rt.state.reset_config();
+    rt.frame(4.0 / 60.0);
+    assert_eq!(rt.state.config.theme, ThemeMode::System);
+    assert_eq!(
+        rt.state.applied_dark,
+        Some(true),
+        "reset follows the dark OS"
+    );
+    assert_eq!(rt.state.panes[0].screen.default_bg, dark_bg);
 }

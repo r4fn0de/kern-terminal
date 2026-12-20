@@ -43,6 +43,16 @@ registered through `kern.themes.register` still wins when it is active and match
 the dark appearance. You can also pick it in Settings (`⌘,`) under
 Appearance → Color scheme.
 
+An explicit scheme (`light`, `dark`, `midnight`) applies to both the main window
+and the Settings window even when it opposes the OS mode: native chrome, menus
+and materials follow the choice, and so do the terminal colors. Applications
+that subscribe to color scheme notifications (DEC mode 2031) are told live when
+the scheme changes. Colors a program explicitly asks for stay its own — Kern
+never recolors application output. When a TUI repaints its whole surface (an
+alt-screen background or OSC 11), the surrounding frame — card padding and pane
+header — adapts to the TUI's own color, even when its brightness opposes the
+configured scheme.
+
 ### Fonts and glyphs
 
 `font` names the text face for the terminal. `SF Mono` and `JetBrains Mono` fall

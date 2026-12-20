@@ -3,11 +3,12 @@ use rune::{Key, KeyEvent, Mods, PointerButton, Tx};
 use crate::config::TabLayout;
 use crate::pane_layout::Direction;
 use crate::plugins::CommandPaletteState;
-use crate::state::{Search, State};
+use crate::state::{HistoryResult, HistorySearch, Search, State};
 
 /// One row in the Command Palette: a native kern action or a plugin command.
 pub(crate) enum PaletteEntry {
     Native(&'static str, NativeAction),
+    Workspace(String),
     Plugin {
         id: String,
         title: String,
@@ -102,6 +103,12 @@ pub(crate) fn palette_entries(s: &State) -> Vec<PaletteEntry> {
             out.push(PaletteEntry::Native(label, *action));
         }
     }
+    for name in crate::workspace::Workspace::list_named() {
+        let label = format!("Open Workspace: {name}");
+        if matches(&label) {
+            out.push(PaletteEntry::Workspace(name));
+        }
+    }
     for (plugin, id, title, _category, description, shortcut) in s.plugins.command_list() {
         let label = if title.is_empty() {
             id.clone()
@@ -128,10 +135,12 @@ pub(crate) fn run_palette_entry(s: &mut State, index: usize, tx: &mut Tx) {
     };
     enum Todo {
         Native(NativeAction),
+        Workspace(String),
         Plugin(String),
     }
     let todo = match entry {
         PaletteEntry::Native(_, action) => Todo::Native(*action),
+        PaletteEntry::Workspace(name) => Todo::Workspace(name.clone()),
         PaletteEntry::Plugin { id, .. } => Todo::Plugin(id.clone()),
     };
     s.palette = None;
@@ -155,6 +164,10 @@ pub(crate) fn run_palette_entry(s: &mut State, index: usize, tx: &mut Tx) {
             s.plugins.reload_all();
             s.notify_action("Plugins reloaded", tx);
         }
+        Todo::Workspace(name) => match s.open_named_workspace(&name) {
+            Ok(()) => s.notify_action(format!("Opened workspace {name}"), tx),
+            Err(err) => s.notify_action(err, tx),
+        },
         Todo::Native(NativeAction::ClearTerminal) => {
             write_active(s, b"\x0c");
             s.notify_action("Terminal cleared", tx);
@@ -252,6 +265,132 @@ pub(crate) fn run_palette_entry(s: &mut State, index: usize, tx: &mut Tx) {
             s.apply_plugin_effects(effects, tx);
         }
     }
+}
+
+/// Keyboard routing while the command history search is open. Returns true when consumed.
+fn history_search_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let count = s.history_entries().len();
+    if ev.mods.cmd && !ev.mods.shift && !ev.mods.alt && !ev.mods.ctrl && command_text(ev, 'c') {
+        if let Some(entry) = s.history_entries().get(
+            s.history_search
+                .as_ref()
+                .map(|search| search.selected)
+                .unwrap_or(0),
+        ) {
+            tx.copy(entry.command.clone());
+            s.notify_action("Command copied", tx);
+        }
+        return true;
+    }
+    if ev.mods.cmd && !ev.mods.shift && !ev.mods.alt && !ev.mods.ctrl && command_text(ev, 'd') {
+        if let Some(search) = &mut s.history_search {
+            search.all_dirs = !search.all_dirs;
+            search.selected = 0;
+        }
+        return true;
+    }
+    if ev.mods.cmd && !ev.mods.shift && !ev.mods.alt && !ev.mods.ctrl && command_text(ev, 'r') {
+        if let Some(search) = &mut s.history_search {
+            search.result = match search.result {
+                HistoryResult::All => HistoryResult::Success,
+                HistoryResult::Success => HistoryResult::Error,
+                HistoryResult::Error => HistoryResult::All,
+            };
+            search.selected = 0;
+        }
+        return true;
+    }
+    match &ev.key {
+        Key::Escape => s.history_search = None,
+        Key::Enter => {
+            let selected = s
+                .history_search
+                .as_ref()
+                .map(|search| search.selected)
+                .unwrap_or(0);
+            let command = s
+                .history_entries()
+                .into_iter()
+                .nth(selected)
+                .map(|entry| entry.command);
+            s.history_search = None;
+            if let Some(command) = command {
+                if !s.pane().session.typed_line().is_empty() {
+                    write_active(s, b"\x15");
+                }
+                type_active(s, command.as_bytes());
+            }
+        }
+        Key::Tab => {
+            if let Some(search) = &mut s.history_search {
+                search.preview = !search.preview;
+            }
+        }
+        Key::Up => {
+            if let Some(search) = &mut s.history_search {
+                search.selected = search.selected.saturating_sub(1);
+            }
+        }
+        Key::Down => {
+            if let Some(search) = &mut s.history_search {
+                search.selected = (search.selected + 1).min(count.saturating_sub(1));
+            }
+        }
+        Key::Backspace => {
+            if let Some(search) = &mut s.history_search {
+                search.query.pop();
+                search.selected = 0;
+            }
+        }
+        Key::Text(text) if !ev.mods.cmd => {
+            if let Some(search) = &mut s.history_search {
+                search.query.push_str(text);
+                search.selected = 0;
+            }
+        }
+        _ => return false,
+    }
+    true
+}
+
+/// Keyboard routing while the Agent Center is open. Returns true when consumed.
+fn agent_center_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let entries = s.agent_entries();
+    let selected = s
+        .agent_center
+        .as_ref()
+        .map(|center| center.selected)
+        .unwrap_or(0);
+    match &ev.key {
+        Key::Escape => s.agent_center = None,
+        Key::Enter => {
+            let pane = entries.get(selected).map(|entry| entry.pane);
+            s.agent_center = None;
+            if let Some(pane) = pane {
+                s.select(pane);
+                s.notify_action("Focused agent pane", tx);
+            }
+        }
+        Key::Up => {
+            if let Some(center) = &mut s.agent_center {
+                center.selected = center.selected.saturating_sub(1);
+            }
+        }
+        Key::Down => {
+            if let Some(center) = &mut s.agent_center {
+                center.selected = (center.selected + 1).min(entries.len().saturating_sub(1));
+            }
+        }
+        Key::Tab => {
+            s.agent_center = None;
+            match s.focus_next_attention() {
+                Some(_) => s.notify_action("Focused next agent", tx),
+                None => s.notify_action("No agent needs attention", tx),
+            }
+        }
+        _ => return false,
+    }
+    true
 }
 
 /// Keyboard routing while the Command Palette is open. Returns true when consumed.
@@ -425,12 +564,62 @@ pub(crate) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         s.palette = if s.palette.is_some() {
             None
         } else {
+            s.history_search = None;
             Some(CommandPaletteState::default())
         };
         return true;
     }
+    if ev.mods.cmd
+        && ev.mods.shift
+        && !ev.mods.alt
+        && !ev.mods.ctrl
+        && matches!(&ev.key, Key::Text(text) if text.eq_ignore_ascii_case("h"))
+    {
+        s.history_search = if s.history_search.is_some() {
+            None
+        } else {
+            s.palette = None;
+            Some(HistorySearch::default())
+        };
+        return true;
+    }
+    if ev.mods.cmd
+        && ev.mods.shift
+        && !ev.mods.alt
+        && !ev.mods.ctrl
+        && matches!(&ev.key, Key::Text(text) if text.eq_ignore_ascii_case("a"))
+    {
+        s.agent_center = if s.agent_center.is_some() {
+            None
+        } else {
+            s.palette = None;
+            s.history_search = None;
+            Some(crate::state::AgentCenter::default())
+        };
+        return true;
+    }
+    if ev.mods.cmd
+        && ev.mods.shift
+        && !ev.mods.alt
+        && !ev.mods.ctrl
+        && matches!(&ev.key, Key::Text(text) if text.eq_ignore_ascii_case("j"))
+    {
+        match s.focus_next_attention() {
+            Some(_) => s.notify_action("Focused next agent", tx),
+            None => s.notify_action("No agent needs attention", tx),
+        }
+        return true;
+    }
     if s.palette.is_some() {
         palette_key(s, ev, tx);
+        return true;
+    }
+    if s.agent_center.is_some() {
+        agent_center_key(s, ev, tx);
+        return true;
+    }
+    if s.history_search.is_some() {
+        history_search_key(s, ev, tx);
         return true;
     }
     if s.plugin_modal.is_some() {

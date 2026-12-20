@@ -14,6 +14,7 @@ use crate::plugins::{
     CommandPaletteState, ContextSnapshot, HostEffect, PaneInfo, PluginManager, PluginModalState,
     TabInfo,
 };
+use crate::program_status::{ProgramState, ProgramSummary};
 use crate::screen::Screen;
 use crate::session::Session;
 use crate::settings;
@@ -223,6 +224,8 @@ pub struct State {
     pub(crate) observed_dark: std::cell::Cell<Option<bool>>,
     /// The appearance already written into every ghostty terminal.
     pub(crate) applied_dark: Option<bool>,
+    /// The application handle, for the native appearance override the configured scheme asks.
+    pub(crate) app_handle: Option<rune::AppHandle<State>>,
     /// The Lua plugin subsystem: runtime, registrations, and the effect queue.
     pub(crate) plugins: PluginManager,
     /// The local control socket the CLI talks to, when it could be started.
@@ -231,6 +234,10 @@ pub struct State {
     pub(crate) last_detached_session: Option<String>,
     /// The open Command Palette (⌘⇧P), if any.
     pub(crate) palette: Option<CommandPaletteState>,
+    /// The open command history search (⌘⇧H), if any.
+    pub(crate) history_search: Option<HistorySearch>,
+    /// The open Agent Center (⌘⇧A), if any.
+    pub(crate) agent_center: Option<AgentCenter>,
     /// The open plugin modal, if any.
     pub(crate) plugin_modal: Option<PluginModalState>,
     /// Set when the theme changed so the next poll can emit `theme_change` with a `Tx`.
@@ -243,6 +250,57 @@ pub struct State {
     pub(crate) plugin_expanded_logs: std::collections::HashSet<String>,
     /// Settings → Plugins: the last install attempt's status line.
     pub(crate) plugin_install_status: Option<String>,
+}
+
+pub(crate) struct HistorySearch {
+    pub(crate) query: String,
+    pub(crate) selected: usize,
+    /// Search all directories instead of only the focused pane's current directory.
+    pub(crate) all_dirs: bool,
+    pub(crate) result: HistoryResult,
+    pub(crate) preview: bool,
+}
+
+impl Default for HistorySearch {
+    fn default() -> Self {
+        Self {
+            query: String::new(),
+            selected: 0,
+            all_dirs: true,
+            result: HistoryResult::All,
+            preview: false,
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct AgentCenter {
+    pub(crate) selected: usize,
+}
+
+/// One agent row: a pane whose program reported OSC 7501 state.
+pub(crate) struct AgentEntry {
+    pub(crate) pane: usize,
+    pub(crate) tab: usize,
+    pub(crate) project: String,
+    pub(crate) status: ProgramSummary,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum HistoryResult {
+    #[default]
+    All,
+    Success,
+    Error,
+}
+
+/// One row of the command history search. Metadata stays `None` for shell-history
+/// entries, which carry neither a directory nor an exit code.
+pub(crate) struct HistoryEntry {
+    pub(crate) command: String,
+    pub(crate) cwd: Option<String>,
+    pub(crate) exit: Option<i32>,
+    pub(crate) block: Option<(usize, usize)>,
 }
 
 #[derive(Default)]
@@ -363,10 +421,13 @@ impl State {
             system_dark: std::cell::Cell::new(None),
             observed_dark: std::cell::Cell::new(None),
             applied_dark: None,
+            app_handle: None,
             plugins: PluginManager::new(),
             ipc: None,
             last_detached_session: None,
             palette: None,
+            history_search: None,
+            agent_center: None,
             plugin_modal: None,
             pending_theme_event: false,
             pending_plugin_events: Vec::new(),
@@ -599,6 +660,132 @@ impl State {
         self.palette = Some(CommandPaletteState::default());
     }
 
+    /// Recent commands, newest first, deduplicated by command text: finished command
+    /// blocks with their directory and exit code, then the shell history file.
+    pub(crate) fn history_entries(&self) -> Vec<HistoryEntry> {
+        let Some(search) = &self.history_search else {
+            return Vec::new();
+        };
+        let active_cwd = self
+            .panes
+            .get(self.active)
+            .and_then(|pane| pane.session.cwd());
+        let mut seen = std::collections::HashSet::new();
+        let mut entries = Vec::new();
+        let active = self.active.min(self.panes.len().saturating_sub(1));
+        let order =
+            std::iter::once(active).chain((0..self.panes.len()).filter(|index| *index != active));
+        for index in order {
+            for block in self.panes[index].session.iter_blocks().rev() {
+                let Some(command) = &block.command else {
+                    continue;
+                };
+                if !block.started || !seen.insert(command.clone()) {
+                    continue;
+                }
+                entries.push(HistoryEntry {
+                    command: command.clone(),
+                    cwd: block.cwd.clone(),
+                    exit: block.exit_code,
+                    block: Some((index, block.id)),
+                });
+            }
+        }
+        for command in self.history.commands().iter().rev() {
+            if !seen.insert(command.clone()) {
+                continue;
+            }
+            entries.push(HistoryEntry {
+                command: command.clone(),
+                cwd: None,
+                exit: None,
+                block: None,
+            });
+        }
+        entries.retain(|entry| {
+            if !search.all_dirs && entry.cwd.as_deref() != active_cwd {
+                return false;
+            }
+            match search.result {
+                HistoryResult::All => true,
+                HistoryResult::Success => entry.exit == Some(0),
+                HistoryResult::Error => entry.exit.is_some_and(|code| code != 0),
+            }
+        });
+        if !search.query.is_empty() {
+            entries.retain(|entry| crate::history::fuzzy_match(&search.query, &entry.command));
+        }
+        entries
+    }
+
+    /// Every pane that reports an OSC 7501 state, in tab and slot order.
+    pub(crate) fn agent_entries(&self) -> Vec<AgentEntry> {
+        let mut indexes: Vec<usize> = (0..self.panes.len()).collect();
+        indexes.sort_by_key(|index| {
+            let pane = &self.panes[*index];
+            let tab = self
+                .tab_order
+                .iter()
+                .position(|group| *group == pane.group)
+                .unwrap_or(usize::MAX);
+            (tab, pane.slot)
+        });
+        indexes
+            .into_iter()
+            .filter_map(|index| {
+                let pane = &self.panes[index];
+                let status = pane.session.program_status()?;
+                let project = pane
+                    .session
+                    .cwd()
+                    .and_then(|cwd| std::path::Path::new(cwd).file_name())
+                    .and_then(|name| name.to_str())
+                    .map(str::to_string)
+                    .or_else(|| status.title.clone())
+                    .unwrap_or_else(|| pane.title.clone());
+                Some(AgentEntry {
+                    pane: index,
+                    tab: pane.group,
+                    project,
+                    status,
+                })
+            })
+            .collect()
+    }
+
+    /// Focuses the next pane (after the active one, wrapping) that needs attention.
+    pub(crate) fn focus_next_attention(&mut self) -> Option<usize> {
+        let count = self.panes.len();
+        for offset in 1..=count {
+            let index = (self.active + offset) % count;
+            let needs = self.panes[index]
+                .session
+                .program_status()
+                .is_some_and(|status| {
+                    matches!(
+                        status.state,
+                        ProgramState::Blocked | ProgramState::Error | ProgramState::Done
+                    )
+                });
+            if needs {
+                self.select(index);
+                return Some(index);
+            }
+        }
+        None
+    }
+
+    /// The output of the selected history entry's block, when it is still in scrollback.
+    pub(crate) fn history_preview(&self) -> Option<String> {
+        let search = self.history_search.as_ref()?;
+        if !search.preview {
+            return None;
+        }
+        let entry = self.history_entries().into_iter().nth(search.selected)?;
+        let (pane, block) = entry.block?;
+        self.panes.get(pane)?.session.block_text(block)
+    }
+
     /// Shows a short-lived confirmation for an action the terminal itself performed.
     pub(crate) fn notify_action(&mut self, msg: impl Into<String>, tx: &mut Tx) {
         if !self.config.action_notices {
@@ -625,11 +812,38 @@ impl State {
     }
 
     pub(crate) fn effective_dark(&self, system_dark: bool) -> bool {
-        match self.config.theme {
-            ThemeMode::System => system_dark,
-            ThemeMode::Light => false,
-            ThemeMode::Dark | ThemeMode::Midnight => true,
+        self.config
+            .theme
+            .resolved_dark(Some(system_dark))
+            .unwrap_or(system_dark)
+    }
+
+    /// Resolves the configured appearance and writes it into every terminal. For System the
+    /// OS appearance is needed; without a frame there is nothing to apply yet.
+    pub(crate) fn sync_configured_theme(&mut self) -> bool {
+        self.applied_dark = None;
+        let dark = match self.config.theme.native_scheme() {
+            rune::ColorScheme::Light => false,
+            rune::ColorScheme::Dark => true,
+            rune::ColorScheme::System => {
+                let Some(dark) = self.system_dark.get() else {
+                    self.observed_dark.set(None);
+                    return false;
+                };
+                dark
+            }
+        };
+        self.observed_dark.set(Some(dark));
+        self.sync_theme(dark)
+    }
+
+    /// A theme setting change: the native appearance follows the configured scheme (including
+    /// back to System), then the terminals resnapshot even within the same light/dark bucket.
+    fn apply_theme_change(&mut self) -> bool {
+        if let Some(handle) = &self.app_handle {
+            handle.set_color_scheme(self.config.theme.native_scheme());
         }
+        self.sync_configured_theme()
     }
 
     /// The terminal theme overlay in effect: an active plugin theme matching the appearance
@@ -679,16 +893,7 @@ impl State {
             self.scroll_accum = 0.0;
         }
         apply_config(self, self.config.clone());
-        let mut theme_resnapshotted = false;
-        if theme_changed {
-            self.applied_dark = None;
-            if let Some(system_dark) = self.system_dark.get() {
-                let dark = self.effective_dark(system_dark);
-                self.observed_dark.set(Some(dark));
-                self.sync_theme(dark);
-                theme_resnapshotted = true;
-            }
-        }
+        let theme_resnapshotted = theme_changed && self.apply_theme_change();
         if snapshots_needed && !theme_resnapshotted {
             self.resnapshot_panes();
         }
@@ -706,16 +911,7 @@ impl State {
             self.scroll_accum = 0.0;
         }
         apply_config(self, config);
-        let mut theme_resnapshotted = false;
-        if theme_changed {
-            self.applied_dark = None;
-            if let Some(system_dark) = self.system_dark.get() {
-                let dark = self.effective_dark(system_dark);
-                self.observed_dark.set(Some(dark));
-                self.sync_theme(dark);
-                theme_resnapshotted = true;
-            }
-        }
+        let theme_resnapshotted = theme_changed && self.apply_theme_change();
         if snapshots_needed && !theme_resnapshotted {
             self.resnapshot_panes();
         }
@@ -1020,6 +1216,32 @@ impl State {
                     .block_text(id)
                     .ok_or_else(|| format!("no block {id}"))?;
                 Ok(json!({ "pane": pane, "id": id, "text": text }))
+            }
+            "workspace_save" => {
+                let name = args
+                    .get("name")
+                    .and_then(serde_json::Value::as_str)
+                    .ok_or("workspace save needs a name")?;
+                self.save_named_workspace(name)?;
+                Ok(json!({
+                    "name": name,
+                    "message": format!("saved workspace {name}"),
+                }))
+            }
+            "workspace_open" => {
+                let name = args
+                    .get("name")
+                    .and_then(serde_json::Value::as_str)
+                    .ok_or("workspace open needs a name")?;
+                self.open_named_workspace(name)?;
+                Ok(json!({
+                    "name": name,
+                    "message": format!("opened workspace {name}"),
+                }))
+            }
+            "workspace_list" => {
+                let workspaces = crate::workspace::Workspace::list_named();
+                Ok(json!({ "workspaces": workspaces }))
             }
             "detach" => {
                 let pane = self.ipc_pane(args)?;
@@ -1513,6 +1735,80 @@ impl State {
         {
             eprintln!("kern: could not start the shell: {err}");
         }
+    }
+
+    /// Saves the current tabs and panes under a named workspace.
+    pub(crate) fn save_named_workspace(&self, name: &str) -> Result<(), String> {
+        crate::workspace::Workspace::from_state(self).save_named(name)
+    }
+
+    /// Replaces the current tabs and panes with a named workspace. Existing sessions are
+    /// terminated; the workspace's own panes spawn fresh shells (or reattach by id).
+    pub(crate) fn open_named_workspace(&mut self, name: &str) -> Result<(), String> {
+        let workspace = crate::workspace::Workspace::load_named(name)?;
+        self.replace_workspace(workspace);
+        Ok(())
+    }
+
+    /// Tears the window down to a fresh pane and rebuilds it from `workspace`.
+    pub(crate) fn replace_workspace(&mut self, workspace: crate::workspace::Workspace) {
+        self.reset_for_workspace();
+        self.restore_workspace(workspace);
+        self.refresh();
+    }
+
+    /// Collapses the window to one fresh, shell-less pane so `restore_workspace` can
+    /// rebuild tabs and panes from scratch.
+    fn reset_for_workspace(&mut self) {
+        for pane in &mut self.panes {
+            pane.session.terminate_persistent();
+        }
+        let mut session =
+            Session::new(self.cols().max(20), self.rows().max(5)).expect("a terminal");
+        if let Some(dark) = self.applied_dark.or(self.observed_dark.get()) {
+            let (fg, bg, cursor, ansi) = self.theme_bytes(dark);
+            session.apply_theme(dark, fg, bg, cursor, ansi);
+        }
+        session.apply_cursor_prefs(self.config.cursor_style, self.config.cursor_blink);
+        session.apply_scrollback(
+            self.config.scrollback_limit_bytes,
+            self.config.scrollback_limit_lines,
+        );
+        let screen = session.snapshot();
+        let title = session.title.clone();
+        self.panes = vec![Pane {
+            screen,
+            title,
+            session,
+            selection: None,
+            bell: false,
+            group: 0,
+            grid: [0.0; 4],
+            card_rect: [0.0; 4],
+            weight: 1.0,
+            plugin_cwd: None,
+            token: std::rc::Rc::new(()),
+            motion_id: self.next_pane_id,
+            slot: 0,
+            hovered_prompt: None,
+            block_selection: None,
+            block_selection_rows: None,
+            viewport_top_cache: 0,
+        }];
+        self.next_pane_id = self.next_pane_id.wrapping_add(1);
+        self.active = 0;
+        self.tabs = HashMap::from([(0, TabMeta::new())]);
+        self.tab_order = vec![0];
+        self.layouts.clear();
+        self.next_group = 1;
+        self.zoomed = None;
+        self.search = None;
+        self.confirm_close = None;
+        self.renaming_group = None;
+        self.restoring = false;
+        self.palette = None;
+        self.history_search = None;
+        self.agent_center = None;
     }
 
     /// Rebuilds the saved tabs, panes, split trees and focus. The first pane reuses the one

@@ -118,7 +118,7 @@ pub(crate) struct Info {
 }
 
 /// Terminal colors in the host, so snapshots and detached output match the GUI theme.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Theme {
     pub dark: bool,
     pub fg: [u8; 3],

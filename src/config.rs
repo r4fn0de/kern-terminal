@@ -15,15 +15,82 @@ pub enum ThemeMode {
     Light,
     Dark,
     Midnight,
+    Glacier,
+    Parchment,
+    Sage,
+    Blossom,
+    Lagoon,
+    Ember,
+    Nord,
+    Dracula,
 }
 
 impl ThemeMode {
-    fn as_str(self) -> &'static str {
+    pub(crate) const LIGHT: [Self; 5] = [
+        Self::Light,
+        Self::Glacier,
+        Self::Parchment,
+        Self::Sage,
+        Self::Blossom,
+    ];
+    pub(crate) const DARK: [Self; 6] = [
+        Self::Dark,
+        Self::Midnight,
+        Self::Lagoon,
+        Self::Ember,
+        Self::Nord,
+        Self::Dracula,
+    ];
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::System => "System",
+            Self::Light => "Kern Light",
+            Self::Dark => "Kern Dark",
+            Self::Midnight => "Midnight",
+            Self::Glacier => "Glacier",
+            Self::Parchment => "Parchment",
+            Self::Sage => "Sage",
+            Self::Blossom => "Blossom",
+            Self::Lagoon => "Lagoon",
+            Self::Ember => "Ember",
+            Self::Nord => "Nord",
+            Self::Dracula => "Dracula",
+        }
+    }
+
+    /// The native window appearance the mode asks of the OS layer.
+    pub(crate) fn native_scheme(self) -> rune::ColorScheme {
+        match self.resolved_dark(None) {
+            Some(true) => rune::ColorScheme::Dark,
+            Some(false) => rune::ColorScheme::Light,
+            None => rune::ColorScheme::System,
+        }
+    }
+
+    /// The effective brightness: fixed for explicit modes, the OS appearance for System.
+    pub(crate) fn resolved_dark(self, system_dark: Option<bool>) -> Option<bool> {
+        match self {
+            Self::System => system_dark,
+            mode if Self::DARK.contains(&mode) => Some(true),
+            _ => Some(false),
+        }
+    }
+
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::System => "system",
             Self::Light => "light",
             Self::Dark => "dark",
             Self::Midnight => "midnight",
+            Self::Glacier => "glacier",
+            Self::Parchment => "parchment",
+            Self::Sage => "sage",
+            Self::Blossom => "blossom",
+            Self::Lagoon => "lagoon",
+            Self::Ember => "ember",
+            Self::Nord => "nord",
+            Self::Dracula => "dracula",
         }
     }
 }
@@ -32,13 +99,12 @@ impl FromStr for ThemeMode {
     type Err = ();
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
-        match value.trim().to_ascii_lowercase().as_str() {
-            "system" => Ok(Self::System),
-            "light" => Ok(Self::Light),
-            "dark" => Ok(Self::Dark),
-            "midnight" => Ok(Self::Midnight),
-            _ => Err(()),
-        }
+        let value = value.trim();
+        std::iter::once(ThemeMode::System)
+            .chain(ThemeMode::LIGHT)
+            .chain(ThemeMode::DARK)
+            .find(|mode| mode.as_str().eq_ignore_ascii_case(value))
+            .ok_or(())
     }
 }
 
@@ -195,6 +261,10 @@ pub struct Config {
     pub copy_on_select: bool,
     /// The terminal and chrome appearance.
     pub theme: ThemeMode,
+    /// The remembered light palette System and the Light segment use.
+    pub light_theme: ThemeMode,
+    /// The remembered dark palette System and the Dark segment use.
+    pub dark_theme: ThemeMode,
     /// Opacity of the terminal card's base fill.
     pub opacity: f32,
     /// The cursor shape programs return to when they reset their cursor style.
@@ -250,6 +320,8 @@ impl Default for Config {
             shell: None,
             copy_on_select: false,
             theme: ThemeMode::System,
+            light_theme: ThemeMode::Light,
+            dark_theme: ThemeMode::Dark,
             opacity: 0.95,
             cursor_style: CursorShape::Block,
             cursor_blink: true,
@@ -416,6 +488,20 @@ impl Config {
                 "theme" => {
                     self.theme = ThemeMode::from_str(value).unwrap_or(self.theme);
                 }
+                "light_theme" => {
+                    if let Ok(theme) = ThemeMode::from_str(value)
+                        && ThemeMode::LIGHT.contains(&theme)
+                    {
+                        self.light_theme = theme;
+                    }
+                }
+                "dark_theme" => {
+                    if let Ok(theme) = ThemeMode::from_str(value)
+                        && ThemeMode::DARK.contains(&theme)
+                    {
+                        self.dark_theme = theme;
+                    }
+                }
                 "opacity" => {
                     self.opacity = value
                         .parse()
@@ -489,6 +575,14 @@ impl Config {
     pub fn format(&self) -> String {
         let mut out = String::from("# kern terminal settings\n");
         out.push_str(&format!("theme = {}\n", self.theme.as_str()));
+        out.push_str(&format!(
+            "light_theme = {}\n",
+            self.effective_light_theme().as_str()
+        ));
+        out.push_str(&format!(
+            "dark_theme = {}\n",
+            self.effective_dark_theme().as_str()
+        ));
         out.push_str(&format!(
             "opacity = {:.2}\n",
             self.opacity.clamp(0.60, 1.00)
@@ -582,6 +676,47 @@ impl Config {
         crate::fsutil::write_private_file(&path, self.format())
     }
 
+
+    fn effective_light_theme(&self) -> ThemeMode {
+        if self.theme.resolved_dark(None) == Some(false) {
+            self.theme
+        } else {
+            self.light_theme
+        }
+    }
+
+    fn effective_dark_theme(&self) -> ThemeMode {
+        if self.theme.resolved_dark(None) == Some(true) {
+            self.theme
+        } else {
+            self.dark_theme
+        }
+    }
+
+    /// The palette effective for one brightness, honoring an explicit opposite-brightness
+    /// override and otherwise the remembered per-appearance choice.
+    pub(crate) fn theme_for(&self, dark: bool) -> ThemeMode {
+        if self.theme.resolved_dark(None) == Some(dark) {
+            self.theme
+        } else if dark {
+            self.dark_theme
+        } else {
+            self.light_theme
+        }
+    }
+
+    /// Selects a theme and remembers explicit choices in their brightness's palette slot.
+    pub(crate) fn select_theme(&mut self, mode: ThemeMode) {
+        for choice in [self.theme, mode] {
+            match choice.resolved_dark(None) {
+                Some(true) => self.dark_theme = choice,
+                Some(false) => self.light_theme = choice,
+                None => {}
+            }
+        }
+        self.theme = mode;
+    }
+
     /// The shell to run: the configured one, else `$SHELL`, else `/bin/sh`.
     pub fn shell(&self) -> String {
         self.shell
@@ -660,14 +795,51 @@ mod tests {
     }
 
     #[test]
-    fn midnight_round_trips_through_format_and_apply() {
+    fn explicit_theme_slugs_round_trip_through_format_and_apply() {
+        for theme in ThemeMode::LIGHT.into_iter().chain(ThemeMode::DARK) {
+            let mut config = Config::default();
+            config.apply(&format!("theme = {}\n", theme.as_str()));
+            assert_eq!(config.theme, theme);
+            let mut reparsed = Config::default();
+            reparsed.apply(&config.format());
+            assert_eq!(reparsed.theme, theme);
+            assert!(
+                config.format().contains(&format!("theme = {}\n", theme.as_str())),
+                "{} slug serializes",
+                theme.as_str()
+            );
+        }
+    }
+
+    #[test]
+    fn light_and_dark_theme_preferences_round_trip_and_reject_wrong_brightness() {
         let mut config = Config::default();
-        config.apply("theme = midnight\n");
-        assert_eq!(config.theme, ThemeMode::Midnight);
+        config.apply("light_theme = parchment\ndark_theme = lagoon\n");
+        assert_eq!(config.light_theme, ThemeMode::Parchment);
+        assert_eq!(config.dark_theme, ThemeMode::Lagoon);
         let mut reparsed = Config::default();
         reparsed.apply(&config.format());
-        assert_eq!(reparsed.theme, ThemeMode::Midnight);
-        assert!(config.format().contains("theme = midnight\n"));
+        assert_eq!(reparsed.light_theme, ThemeMode::Parchment);
+        assert_eq!(reparsed.dark_theme, ThemeMode::Lagoon);
+
+        config.apply("light_theme = dracula\ndark_theme = sage\nlight_theme = unknown\n");
+        assert_eq!(config.light_theme, ThemeMode::Parchment);
+        assert_eq!(config.dark_theme, ThemeMode::Lagoon);
+    }
+
+    #[test]
+    fn select_theme_remembers_explicit_choices_by_brightness() {
+        let mut config = Config::default();
+        config.select_theme(ThemeMode::Parchment);
+        assert_eq!(config.theme, ThemeMode::Parchment);
+        assert_eq!(config.light_theme, ThemeMode::Parchment);
+        config.select_theme(ThemeMode::Lagoon);
+        assert_eq!(config.dark_theme, ThemeMode::Lagoon);
+        assert_eq!(config.light_theme, ThemeMode::Parchment);
+        config.select_theme(ThemeMode::System);
+        assert_eq!(config.theme, ThemeMode::System);
+        assert_eq!(config.theme_for(false), ThemeMode::Parchment);
+        assert_eq!(config.theme_for(true), ThemeMode::Lagoon);
     }
 
     #[test]
@@ -688,6 +860,8 @@ mod tests {
             shell: Some(String::from("/bin/zsh")),
             copy_on_select: true,
             theme: ThemeMode::Dark,
+            light_theme: ThemeMode::Parchment,
+            dark_theme: ThemeMode::Lagoon,
             opacity: 0.82,
             cursor_style: CursorShape::Bar,
             cursor_blink: false,
@@ -722,6 +896,8 @@ mod tests {
         assert_eq!(round_trip.shell, config.shell);
         assert_eq!(round_trip.copy_on_select, config.copy_on_select);
         assert_eq!(round_trip.theme, config.theme);
+        assert_eq!(round_trip.light_theme, config.light_theme);
+        assert_eq!(round_trip.dark_theme, config.dark_theme);
         assert_eq!(round_trip.persistent_sessions, config.persistent_sessions);
         assert_eq!(round_trip.opacity, config.opacity);
         assert_eq!(round_trip.cursor_style, config.cursor_style);

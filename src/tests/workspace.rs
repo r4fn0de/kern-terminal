@@ -210,3 +210,55 @@ fn session_id_targets_the_same_pane_across_reorders_and_splits() {
     let args = serde_json::json!({ "session_id": id });
     assert_eq!(state.ipc_pane(&args), Ok(after));
 }
+
+#[test]
+fn replace_workspace_replaces_tabs_panes_and_focus() {
+    let mut state = State::new();
+    state.split();
+    state.new_tab();
+    assert_eq!(state.panes.len(), 3);
+
+    let saved = crate::workspace::Workspace {
+        tabs: vec![
+            crate::workspace::SavedTab {
+                id: 0,
+                pinned: false,
+                layout: None,
+                panes: vec![crate::workspace::SavedPane {
+                    cwd: Some(String::from("/tmp")),
+                    weight: 1.0,
+                    resume: None,
+                    session_id: None,
+                }],
+            },
+            crate::workspace::SavedTab {
+                id: 1,
+                pinned: false,
+                layout: None,
+                panes: vec![
+                    crate::workspace::SavedPane {
+                        cwd: Some(String::from("/var")),
+                        weight: 1.0,
+                        resume: None,
+                        session_id: None,
+                    },
+                    crate::workspace::SavedPane {
+                        cwd: Some(String::from("/")),
+                        weight: 1.0,
+                        resume: None,
+                        session_id: None,
+                    },
+                ],
+            },
+        ],
+        active_pane: 2,
+    };
+    state.replace_workspace(saved);
+    assert_eq!(state.panes.len(), 3);
+    assert_eq!(state.groups(), vec![0, 1]);
+    assert_eq!(state.active, 2);
+    assert_eq!(state.panes[1].session.cwd(), Some("/var"));
+    assert_eq!(state.panes[2].session.cwd(), Some("/"));
+    assert!(state.search.is_none());
+    assert!(state.zoomed.is_none());
+}

@@ -227,6 +227,27 @@ pub(crate) fn terminal_colors(k: &Kit, dark: bool) -> Colors {
     }
 }
 
+/// Whether the TUI's own surface color extends over the pane's padded card and headers,
+/// and the brightness the header chrome should use. When a TUI repaints its whole surface
+/// (alt screen or OSC 11) the frame adapts to the TUI's own color, even when its brightness
+/// opposes the configured scheme. The cells' own explicit colors are unaffected either way.
+pub(crate) fn pane_surface(
+    s: &crate::state::State,
+    pane: &crate::state::Pane,
+    colors: Colors,
+    dark: bool,
+) -> (Option<Color>, bool) {
+    if s.applied_dark == Some(dark)
+        && let Some(rgb @ [r, g, b]) =
+            crate::ui::terminal::tui_surface_bg(pane, color_to_srgb_u8(colors.bg))
+    {
+        let app_dark =
+            0.2126 * f32::from(r) + 0.7152 * f32::from(g) + 0.0722 * f32::from(b) < 128.0;
+        return (Some(color(rgb)), app_dark);
+    }
+    (None, dark)
+}
+
 /// A palette registered by a plugin through `kern.themes.register`, overlaying the
 /// terminal's native colors when active. `ansi` is the sixteen-color palette.
 #[derive(Clone, Debug, PartialEq)]
@@ -497,5 +518,58 @@ mod tests {
         let (fg, bg) = cell_colors(inverse_red, colors, false, None, false, Color::WHITE);
         assert_eq!(fg, colors.bg);
         assert_eq!(bg, Some(color(red)));
+    }
+
+    fn opencode_state(theme: crate::config::ThemeMode, light_tui: bool) -> crate::state::State {
+        let mut s = crate::state::State::new();
+        s.config.theme = theme;
+        // An alt-screen TUI repainting its whole surface: light like OpenCode or dark.
+        let [r, g, b] = if light_tui {
+            [236, 239, 244]
+        } else {
+            [30, 30, 34]
+        };
+        s.panes[0]
+            .session
+            .feed(format!("\x1b[?1049h\x1b[48;2;{r};{g};{b}m\x1b[2J").as_bytes());
+        s.system_dark.set(Some(true));
+        s.sync_configured_theme();
+        s.refresh();
+        s
+    }
+
+    #[test]
+    fn pane_surface_adapts_to_tui_even_opposite_forced_mode() {
+        let kit_colors = |dark| terminal_colors(&rune_kit::Kit::neutral(dark), dark);
+
+        // Forced dark with a light TUI: the frame follows the TUI's own color.
+        let s = opencode_state(crate::config::ThemeMode::Dark, true);
+        let (surface, header_dark) = pane_surface(&s, &s.panes[0], kit_colors(true), true);
+        assert_eq!(surface, Some(color([236, 239, 244])));
+        assert!(!header_dark, "chrome follows the light TUI surface");
+        let st = crate::ui::terminal::style_at(&s.panes[0].screen.lines[0], 0);
+        assert_eq!(
+            st.bg,
+            Some([236, 239, 244]),
+            "cell colors stay the TUI's own"
+        );
+
+        // Inverse: forced light with a dark TUI adapts as well.
+        let mut s = opencode_state(crate::config::ThemeMode::Light, false);
+        s.system_dark.set(Some(false));
+        s.sync_configured_theme();
+        s.refresh();
+        let (surface, header_dark) = pane_surface(&s, &s.panes[0], kit_colors(false), false);
+        assert_eq!(surface, Some(color([30, 30, 34])));
+        assert!(header_dark);
+
+        // Leaving the alt screen drops the extension back to the configured theme.
+        s.panes[0].session.feed(b"\x1b[?1049l");
+        s.refresh();
+        let (surface, _) = pane_surface(&s, &s.panes[0], kit_colors(false), false);
+        assert_eq!(
+            surface, None,
+            "alt-screen exit returns to the theme surface"
+        );
     }
 }

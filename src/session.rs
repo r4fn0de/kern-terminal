@@ -705,11 +705,12 @@ impl Session {
             }
             let _ = self.term.set_default_color_palette(Some(palette));
         }
-        self.term.set_color_scheme(Some(if dark {
+        let scheme = if dark {
             ghostty_vt::terminal::ColorScheme::Dark
         } else {
             ghostty_vt::terminal::ColorScheme::Light
-        }));
+        };
+        self.term.set_color_scheme(Some(scheme));
         let theme = crate::persistence::Theme {
             dark,
             fg,
@@ -717,6 +718,18 @@ impl Session {
             cursor,
             ansi,
         };
+        // set_color_scheme only answers queries. Only the PTY owner reports changes, and only
+        // when the application subscribed with DEC mode 2031; a palette change inside the same
+        // light/dark bucket still reports, an identical reapply does not.
+        if self.remote.is_none()
+            && self.last_theme.as_ref() != Some(&theme)
+            && self.term.mode(Mode::COLOR_SCHEME_REPORT).unwrap_or(false)
+        {
+            let mut report = [0; 16];
+            if let Ok(len) = scheme.encode_report(&mut report) {
+                self.write(&report[..len]);
+            }
+        }
         self.last_theme = Some(theme.clone());
         if let Some(link) = &mut self.remote {
             link.send(crate::persistence::ClientCommand::Theme(theme));
@@ -3069,6 +3082,113 @@ mod tests {
         assert_eq!(
             session.poll_compression(true, start + Duration::from_secs(2), &mut budget),
             Some(Duration::from_secs(1))
+        );
+    }
+
+    #[test]
+    fn mode_2031_color_scheme_reports() {
+        let mut s = Session::new(80, 24).unwrap();
+        let apply = |s: &mut Session, dark: bool, seed: u8| {
+            s.apply_theme(
+                dark,
+                [seed; 3],
+                [seed, seed, seed + 1],
+                [seed; 3],
+                [[seed; 3]; 16],
+            );
+        };
+
+        // Light applied before the subscription: no report, ordinary output only.
+        apply(&mut s, false, 10);
+        s.flush_events_for_test();
+        assert!(
+            !s.written
+                .iter()
+                .any(|chunk| chunk.contains(&0x9b) || chunk.starts_with(b"\x1b[?997")),
+            "no report before subscribing: {:?}",
+            s.written
+        );
+        s.written.clear();
+
+        // An unsubscribed terminal never gets unsolicited reports.
+        apply(&mut s, true, 10);
+        assert!(
+            s.written.is_empty(),
+            "unsubscribed change reported: {:?}",
+            s.written
+        );
+
+        // Subscribe, then Light -> Dark reports exactly once.
+        s.feed(b"\x1b[?2031h");
+        s.flush_events_for_test();
+        s.written.clear();
+        apply(&mut s, true, 11);
+        let reports: Vec<_> = s
+            .written
+            .iter()
+            .filter(|chunk| chunk.as_slice() == b"\x1b[?997;1n")
+            .collect();
+        assert_eq!(
+            reports.len(),
+            1,
+            "dark report missing or repeated: {:?}",
+            s.written
+        );
+        s.written.clear();
+
+        // An identical reapply says nothing.
+        apply(&mut s, true, 11);
+        assert!(
+            s.written.is_empty(),
+            "identical theme re-reported: {:?}",
+            s.written
+        );
+
+        // A palette change inside the dark bucket (Midnight) still reports once.
+        apply(&mut s, true, 99);
+        let reports: Vec<_> = s
+            .written
+            .iter()
+            .filter(|chunk| chunk.as_slice() == b"\x1b[?997;1n")
+            .collect();
+        assert_eq!(
+            reports.len(),
+            1,
+            "midnight palette change not reported: {:?}",
+            s.written
+        );
+        s.written.clear();
+
+        // Back to light.
+        apply(&mut s, false, 10);
+        let reports: Vec<_> = s
+            .written
+            .iter()
+            .filter(|chunk| chunk.as_slice() == b"\x1b[?997;2n")
+            .collect();
+        assert_eq!(reports.len(), 1, "light report missing: {:?}", s.written);
+        s.written.clear();
+
+        // Unsubscribing stops the reports.
+        s.feed(b"\x1b[?2031l");
+        s.flush_events_for_test();
+        s.written.clear();
+        apply(&mut s, true, 12);
+        assert!(
+            s.written.is_empty(),
+            "report after unsubscribe: {:?}",
+            s.written
+        );
+
+        // The explicit query keeps answering regardless.
+        s.feed(b"\x1b[?996n");
+        s.flush_events_for_test();
+        assert!(
+            s.written
+                .iter()
+                .any(|chunk| chunk.as_slice() == b"\x1b[?997;1n"),
+            "explicit query unanswered: {:?}",
+            s.written
         );
     }
 }

@@ -11,8 +11,10 @@ use crate::state::{Search, Selection, State};
 use crate::ui::terminal::terminal_line_height;
 use crate::view::view;
 
+mod agent_center;
 mod commands;
 mod git;
+mod history;
 mod input;
 mod ipc;
 mod pane_motion;
@@ -35,6 +37,25 @@ fn runtime_with_selection() -> rune::Runtime<State> {
     rt.on_key = Some(on_key);
     rt.frame(0.0);
     rt
+}
+
+#[test]
+fn block_elements_selected_after_ascii_prefix() {
+    let mut state = State::new();
+    state
+        .pane_mut()
+        .session
+        .feed("A\u{2580}\u{2584}\u{2588}X".as_bytes());
+    state.refresh();
+    state.pane_mut().selection = Some(Selection {
+        anchor: (1, 0),
+        head: (3, 0),
+    });
+    let mut rt = rune::Runtime::new(state, view, (900.0, 560.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+
+    assert!(rt.find("row-0-0").is_some(), "terminal row renders");
+    assert_eq!(rt.state.selected_text(), "\u{2580}\u{2584}\u{2588}");
 }
 
 fn command_c() -> KeyEvent {

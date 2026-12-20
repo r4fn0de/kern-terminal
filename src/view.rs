@@ -4,14 +4,14 @@ use rune_kit::{Button, ControlSize, Kit, Toast, ToastRegion};
 
 use crate::config::{SIDEBAR_MAX_W, SIDEBAR_MIN_W, TabLayout};
 use crate::state::State;
-use crate::theme::{
-    chrome_palette, color, color_to_srgb_u8, elevate_card, terminal_colors_with_custom,
-};
+use crate::theme::{chrome_palette, elevate_card, terminal_colors_with_custom};
+use crate::ui::agent_center::agent_center;
+use crate::ui::history_search::history_search;
 use crate::ui::palette::command_palette;
 use crate::ui::plugin_modal::plugin_modal;
 use crate::ui::sidebar::{session_header, sidebar, sidebar_resize_handle, split_traffic_chrome};
 use crate::ui::tab_bar::horizontal_tab_bar;
-use crate::ui::terminal::{pane_grid, tui_surface_bg};
+use crate::ui::terminal::pane_grid;
 
 pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let system_dark = cx.system_dark();
@@ -47,16 +47,9 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
             })
     };
 
-    let tui_rgb = if s.applied_dark == Some(dark) {
-        tui_surface_bg(s.pane(), color_to_srgb_u8(colors.bg))
-    } else {
-        None
-    };
+    let (surface, header_dark) = crate::theme::pane_surface(s, s.pane(), colors, dark);
     let opacity = s.config.opacity.clamp(0.60, 1.00);
-    let effective_card_bg = tui_rgb.map(color).unwrap_or(colors.bg);
-    let header_dark = tui_rgb
-        .map(|[r, g, b]| (0.2126 * r as f32 + 0.7152 * g as f32 + 0.0722 * b as f32) < 128.0)
-        .unwrap_or(dark);
+    let effective_card_bg = surface.unwrap_or(colors.bg);
     let header_pal = chrome_palette(header_dark);
     let inset = cx.titlebar_inset();
     let horizontal = s.tab_layout() == TabLayout::Horizontal;
@@ -281,6 +274,16 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         let (width, height) = cx.window_size();
         let palette = command_palette(s, &k, width, height);
         root = root.child(k.elevate(palette, &k.elevation.floating));
+    }
+    if s.history_search.is_some() {
+        let (width, height) = cx.window_size();
+        let search = history_search(s, &k, width, height);
+        root = root.child(k.elevate(search, &k.elevation.floating));
+    }
+    if s.agent_center.is_some() {
+        let (width, height) = cx.window_size();
+        let center = agent_center(s, &k, width, height);
+        root = root.child(k.elevate(center, &k.elevation.floating));
     }
     if s.plugin_modal.is_some() {
         let (width, height) = cx.window_size();

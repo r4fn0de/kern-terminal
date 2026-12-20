@@ -1,6 +1,8 @@
+pub mod agent_center;
 pub mod app_icon;
 pub mod command_blocks;
 pub mod git_badge;
+pub mod history_search;
 pub mod icons;
 pub mod palette;
 pub mod pane_card;

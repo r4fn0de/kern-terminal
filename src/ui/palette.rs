@@ -76,6 +76,12 @@ fn palette_row(index: usize, entry: &PaletteEntry, selected: bool, k: &Kit) -> E
             native_shortcut(*action).map(str::to_string),
             String::new(),
         ),
+        PaletteEntry::Workspace(name) => (
+            format!("Open Workspace: {name}"),
+            String::from("workspace"),
+            None,
+            format!("Open the saved workspace {name}"),
+        ),
         PaletteEntry::Plugin {
             title,
             plugin,

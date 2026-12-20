@@ -149,6 +149,16 @@ pub(crate) fn spec() -> AppSpec<State> {
                 s.pane_mut().session.feed_demo();
                 s.refresh();
             }),
+            ("block-elements", |s: &mut State| {
+                let blocks: String = ('\u{2580}'..='\u{259f}').collect();
+                let prompt = format!(
+                    "\x1b[?25l\x1b[48;2;202;208;218m{:74}\x1b[0m\r\n\x1b[38;2;202;208;218m{}\x1b[0m\r\n\r\n{blocks}\r\n",
+                    "",
+                    "\u{2580}".repeat(74)
+                );
+                s.pane_mut().session.feed(prompt.as_bytes());
+                s.refresh();
+            }),
             ("commands", |s: &mut State| {
                 let session = &mut s.pane_mut().session;
                 session.feed(

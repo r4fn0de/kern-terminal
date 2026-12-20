@@ -5,14 +5,12 @@ use rune_kit::Kit;
 
 use crate::program_status::ProgramState;
 use crate::state::{Pane, State};
-use crate::theme::{
-    ChromePalette, Colors, chrome_palette, color, color_to_srgb_u8, elevate_card, mix,
-};
+use crate::theme::{ChromePalette, Colors, chrome_palette, elevate_card, mix};
 use crate::ui::app_icon::{AppKind, pane_app_kind};
 use crate::ui::icons::close_icon;
 use crate::ui::sidebar::{header_row, header_subtitle, header_title, pane_front_icon};
 use crate::ui::tab_bar::compact_tab_title;
-use crate::ui::terminal::{pane_grid, tui_surface_bg};
+use crate::ui::terminal::pane_grid;
 
 fn home() -> Option<&'static str> {
     static HOME: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
@@ -323,19 +321,9 @@ pub(crate) fn pane_card(s: &State, index: usize, k: &Kit, colors: Colors, dark: 
     let pane = &s.panes[index];
     let active = index == s.active;
     let opacity = s.config.opacity.clamp(0.60, 1.00);
-    let default_bg = color_to_srgb_u8(colors.bg);
-    let tui_rgb = if s.applied_dark == Some(dark) {
-        tui_surface_bg(pane, default_bg)
-    } else {
-        None
-    };
+    let (surface, header_dark) = crate::theme::pane_surface(s, pane, colors, dark);
     let inactive = mix(colors.bg, Color::BLACK, if dark { 0.16 } else { 0.04 });
-    let base_bg = tui_rgb
-        .map(color)
-        .unwrap_or(if active { colors.bg } else { inactive });
-    let header_dark = tui_rgb
-        .map(|[r, g, b]| (0.2126 * r as f32 + 0.7152 * g as f32 + 0.0722 * b as f32) < 128.0)
-        .unwrap_or(dark);
+    let base_bg = surface.unwrap_or(if active { colors.bg } else { inactive });
     let header_pal = chrome_palette(header_dark);
     let motion_id = pane.motion_id;
     let card = col()
