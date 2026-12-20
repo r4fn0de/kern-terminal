@@ -37,7 +37,7 @@ impl Server {
         Server::start_at(path, waker)
     }
 
-    fn start_at(path: PathBuf, waker: Waker) -> std::io::Result<Server> {
+    pub(crate) fn start_at(path: PathBuf, waker: Waker) -> std::io::Result<Server> {
         if let Some(parent) = path.parent() {
             crate::fsutil::ensure_private_dir(parent)?;
         }
@@ -152,10 +152,13 @@ Control the running Kern terminal:
   resume [pane]              run a pane's saved resume command (resume_trust)
   blocks [pane]              list command blocks with exit codes and row ranges
   block <id> [pane]          print the output of one command block
+  sessions                   persistent sessions, even when Kern is closed
+  detach [pane]              close a pane but keep its session running
+  attach <id>                attach a pane to a running session
   skill                      print the agent skill for driving Kern
 
 Options:
-  -p, --pane <n>   target pane (default: $KERN_PANE, then the focused pane)
+  -p, --pane <n>   target pane (default: $KERN_SESSION_ID, then $KERN_PANE, then focus)
   --json           print the raw JSON response
   --force          close even when a command is running
 
@@ -183,6 +186,9 @@ pub fn maybe_run_cli() -> Option<i32> {
             | "blocks"
             | "block"
             | "skill"
+            | "sessions"
+            | "detach"
+            | "attach"
             | "help"
     ) {
         return None;
@@ -198,6 +204,23 @@ fn run_cli(command: &str, args: &[String]) -> i32 {
     if command == "help" {
         println!("{USAGE}");
         return 0;
+    }
+    if command == "sessions" {
+        let mut json_out = false;
+        for arg in args {
+            match arg.as_str() {
+                "--json" => json_out = true,
+                "-h" | "--help" => {
+                    println!("{USAGE}");
+                    return 0;
+                }
+                other => {
+                    eprintln!("kern: unknown argument {other}\n\n{USAGE}");
+                    return 2;
+                }
+            }
+        }
+        return run_sessions(json_out);
     }
     let mut json_out = false;
     let mut force = false;
@@ -230,70 +253,156 @@ fn run_cli(command: &str, args: &[String]) -> i32 {
         }
         i += 1;
     }
-    if pane.is_none() {
-        pane = std::env::var("KERN_PANE")
-            .ok()
-            .and_then(|value| value.parse().ok());
-    }
+    // Pane targeting precedence: explicit -p, then the command's positional pane, then the
+    // stable $KERN_SESSION_ID of the shell this runs in, then legacy positional $KERN_PANE.
+    // The id survives reorders, splits, and restores; pane numbers do not.
+    let env_pane = std::env::var("KERN_PANE")
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok());
+    let env_session = std::env::var("KERN_SESSION_ID")
+        .ok()
+        .filter(|id| crate::persistence::valid_id(id));
+    // An explicit positional pane that is not a number is a usage error: silently falling
+    // back to the environment would target the wrong pane (`close nope` must never close
+    // the caller's own pane).
+    let target = |positional_index: Option<usize>| -> Result<Value, String> {
+        let positional_pane = match positional_index.and_then(|index| positional.get(index)) {
+            Some(value) => match value.parse::<usize>() {
+                Ok(number) => Some(number),
+                Err(_) => return Err(format!("invalid pane number: {value}")),
+            },
+            None => None,
+        };
+        let mut map = serde_json::Map::new();
+        if let Some(number) = pane.or(positional_pane) {
+            map.insert(String::from("pane"), json!(number));
+        } else if let Some(id) = &env_session {
+            map.insert(String::from("session_id"), json!(id));
+        } else if let Some(number) = env_pane {
+            map.insert(String::from("pane"), json!(number));
+        }
+        Ok(Value::Object(map))
+    };
 
-    let request = match command {
-        "list" | "ls" => ("list", json!({})),
-        "split" => ("split", json!({})),
-        "new-tab" => ("new_tab", json!({})),
-        "close" => ("close", json!({ "pane": pane, "force": force })),
-        "focus" => {
-            let Some(target) = positional
-                .first()
-                .and_then(|value| value.parse::<usize>().ok())
-            else {
-                eprintln!("kern: focus needs a pane number");
-                return 2;
-            };
-            ("focus", json!({ "pane": target }))
-        }
-        "send" => {
-            let text = if positional.is_empty() {
-                let mut text = String::new();
-                if std::io::Read::read_to_string(&mut std::io::stdin(), &mut text).is_err() {
-                    eprintln!("kern: could not read stdin");
-                    return 1;
+    let build = || -> Result<(&str, Value), String> {
+        let request = match command {
+            "list" | "ls" => ("list", json!({})),
+            "split" => ("split", json!({})),
+            "new-tab" => ("new_tab", json!({})),
+            "close" => {
+                let mut args = target(Some(0))?;
+                args["force"] = json!(force);
+                ("close", args)
+            }
+            "focus" => {
+                let Some(target) = positional
+                    .first()
+                    .and_then(|value| value.parse::<usize>().ok())
+                else {
+                    return Err(String::from("focus needs a pane number"));
+                };
+                ("focus", json!({ "pane": target }))
+            }
+            "send" => {
+                // Text is never a pane index: send only targets through -p or the environment.
+                let text = if positional.is_empty() {
+                    let mut text = String::new();
+                    if std::io::Read::read_to_string(&mut std::io::stdin(), &mut text).is_err() {
+                        return Err(String::from("could not read stdin"));
+                    }
+                    text
+                } else {
+                    positional.join(" ")
+                };
+                let mut args = target(None)?;
+                args["text"] = json!(text);
+                ("send", args)
+            }
+            "capture" => ("capture", target(Some(0))?),
+            "zoom" => ("zoom", target(Some(0))?),
+            "resize" => {
+                let Some(delta) = positional
+                    .first()
+                    .and_then(|value| value.parse::<f32>().ok())
+                else {
+                    return Err(String::from("resize needs a number, e.g. +0.15 or -0.15"));
+                };
+                let mut args = target(None)?;
+                args["delta"] = json!(delta);
+                ("resize", args)
+            }
+            "balance" => ("balance", json!({})),
+            "resume" => ("resume", target(Some(0))?),
+            "blocks" => ("blocks", target(Some(0))?),
+            "block" => {
+                let Some(id) = positional
+                    .first()
+                    .and_then(|value| value.parse::<usize>().ok())
+                else {
+                    return Err(String::from("block needs a block id"));
+                };
+                let mut args = target(Some(1))?;
+                args["id"] = json!(id);
+                ("block", args)
+            }
+            "detach" => {
+                if positional.len() > 1 {
+                    return Err(String::from("detach takes at most one pane"));
                 }
-                text
+                ("detach", target(Some(0))?)
+            }
+            "attach" => {
+                let Some(id) = positional.first() else {
+                    return Err(String::from("attach needs a session id"));
+                };
+                if positional.len() > 1 {
+                    return Err(String::from("attach takes exactly one session id"));
+                }
+                preflight_attach(id)?;
+                ("attach", json!({ "session_id": id }))
+            }
+            _ => return Err(String::from("unknown command")),
+        };
+        Ok(request)
+    };
+    let request = match build() {
+        Ok(request) => request,
+        Err(message) => {
+            if json_out {
+                println!("{}", json!({ "ok": false, "error": message }));
             } else {
-                positional.join(" ")
-            };
-            ("send", json!({ "pane": pane, "text": text }))
+                eprintln!("kern: {message}");
+            }
+            return 2;
         }
-        "capture" => ("capture", json!({ "pane": pane })),
-        "zoom" => ("zoom", json!({ "pane": pane })),
-        "resize" => {
-            let Some(delta) = positional
-                .first()
-                .and_then(|value| value.parse::<f32>().ok())
-            else {
-                eprintln!("kern: resize needs a number, e.g. +0.15 or -0.15");
-                return 2;
-            };
-            ("resize", json!({ "pane": pane, "delta": delta }))
-        }
-        "balance" => ("balance", json!({})),
-        "resume" => ("resume", json!({ "pane": pane })),
-        "blocks" => ("blocks", json!({ "pane": pane })),
-        "block" => {
-            let Some(id) = positional
-                .first()
-                .and_then(|value| value.parse::<usize>().ok())
-            else {
-                eprintln!("kern: block needs a block id");
-                return 2;
-            };
-            ("block", json!({ "pane": pane, "id": id }))
-        }
-        _ => return 2,
     };
 
     match call(request.0, &request.1) {
         Ok(data) => {
+            // Attaching is asynchronous: the answer only means the pane opened. Verify the
+            // connection actually established before printing anything success-shaped.
+            if command == "attach"
+                && let Some(id) = positional.first()
+            {
+                return match verify_attach(id) {
+                    Ok(()) => {
+                        if json_out {
+                            println!("{data}");
+                        } else {
+                            println!("attached to session {id}");
+                        }
+                        0
+                    }
+                    Err(message) => {
+                        if json_out {
+                            println!("{}", json!({ "ok": false, "error": message }));
+                        } else {
+                            eprintln!("kern: {message}");
+                        }
+                        1
+                    }
+                };
+            }
             if json_out {
                 println!("{data}");
             } else {
@@ -310,6 +419,107 @@ fn run_cli(command: &str, args: &[String]) -> i32 {
             1
         }
     }
+}
+
+/// `kern-terminal sessions`: the host scan needs no running app at all.
+fn run_sessions(json_out: bool) -> i32 {
+    match crate::persistence::sessions() {
+        Ok(sessions) => {
+            if json_out {
+                println!("{}", json!({ "sessions": sessions }));
+            } else if sessions.is_empty() {
+                println!("no persistent sessions");
+            } else {
+                for info in &sessions {
+                    println!(
+                        "{}  pid {}  {}  {}  {}",
+                        info.id,
+                        info.pid,
+                        if info.attached {
+                            "attached"
+                        } else {
+                            "detached"
+                        },
+                        strip_control(&info.title),
+                        info.cwd.as_deref().map(strip_control).unwrap_or_default(),
+                    );
+                }
+            }
+            0
+        }
+        Err(err) => {
+            eprintln!("kern: could not list sessions: {err}");
+            1
+        }
+    }
+}
+
+/// Polls the running app until the attach either connects or fails, bounded at six
+/// seconds. Anything else — still connecting — is a failure of this command.
+fn verify_attach(id: &str) -> Result<(), String> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(6);
+    loop {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let status = call("list", &json!({})).ok().and_then(|data| {
+            data.get("panes")?
+                .as_array()?
+                .iter()
+                .find(|pane| pane.get("session_id").and_then(Value::as_str) == Some(id))
+                .map(|pane| {
+                    (
+                        pane.get("connected")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false),
+                        pane.get("connecting")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false),
+                    )
+                })
+        });
+        match status {
+            Some((true, _)) => return Ok(()),
+            Some((false, false)) => return Err(format!("session {id} failed to connect")),
+            _ => {
+                if std::time::Instant::now() >= deadline {
+                    return Err(format!("timed out connecting to session {id}"));
+                }
+            }
+        }
+    }
+}
+
+/// Terminal output is untrusted text: control characters never reach the user's terminal.
+fn strip_control(text: &str) -> String {
+    text.chars()
+        .map(|ch| if ch.is_control() { ' ' } else { ch })
+        .collect()
+}
+
+/// Pre-validates an attach target in the CLI process: nonexistent or foreign-attached
+/// sessions fail before the app is even asked, so a bogus id can never produce a shell.
+fn preflight_attach(id: &str) -> Result<(), String> {
+    if !crate::persistence::valid_id(id) {
+        return Err(String::from("invalid session id"));
+    }
+    let dir = crate::persistence::session_dir().map_err(|err| err.to_string())?;
+    let info = crate::persistence::client::query_info_in(&dir, id)
+        .map_err(|err| format!("session {id} is not running: {err}"))?;
+    if info.attached {
+        // Attached somewhere — but a pane of this very window may be the owner, in which
+        // case attach simply selects it.
+        let list = call("list", &json!({})).map_err(|err| err.to_string())?;
+        let already_open = list["panes"].as_array().is_some_and(|panes| {
+            panes.iter().any(|pane| {
+                pane["session_id"].as_str() == Some(id)
+                    && (pane["connected"].as_bool() == Some(true)
+                        || pane["connecting"].as_bool() == Some(true))
+            })
+        });
+        if !already_open {
+            return Err(format!("session {id} is attached elsewhere"));
+        }
+    }
+    Ok(())
 }
 
 fn print_human(command: &str, data: &Value) {
@@ -339,6 +549,24 @@ fn print_human(command: &str, data: &Value) {
                         if zoomed { " [zoomed]" } else { "" },
                         pane.get("cwd").and_then(Value::as_str).unwrap_or("")
                     );
+                    if let Some(id) = pane.get("session_id").and_then(Value::as_str) {
+                        let state = if pane
+                            .get("connected")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false)
+                        {
+                            "persistent"
+                        } else if pane
+                            .get("connecting")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false)
+                        {
+                            "connecting"
+                        } else {
+                            "disconnected"
+                        };
+                        println!("   session {id}  {state}");
+                    }
                 }
             }
         }

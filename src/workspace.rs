@@ -1,6 +1,8 @@
 //! The saved workspace: which tabs and panes were open, where their shells were, and how
 //! their split layout was arranged. Restored on the next launch when `restore_session` is on.
 
+use std::io::Write;
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -38,6 +40,8 @@ pub struct SavedPane {
     pub weight: f32,
     #[serde(default)]
     pub resume: Option<crate::resume::ResumeRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
 }
 
 impl Workspace {
@@ -55,7 +59,16 @@ impl Workspace {
             return Ok(());
         };
         let text = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
-        crate::fsutil::write_private_file(&path, text)
+        // Atomic within the private config dir: a quit interrupted mid-write never leaves
+        // half a workspace behind.
+        let dir = path.parent().unwrap_or_else(|| std::path::Path::new("."));
+        crate::fsutil::ensure_private_dir(dir)?;
+        let mut temp = tempfile::NamedTempFile::new_in(dir)?;
+        temp.write_all(text.as_bytes())?;
+        temp.flush()?;
+        std::fs::set_permissions(temp.path(), std::fs::Permissions::from_mode(0o600))?;
+        temp.persist(&path).map_err(|err| err.error)?;
+        Ok(())
     }
 
     pub fn from_state(s: &State) -> Workspace {
@@ -81,6 +94,7 @@ impl Workspace {
                             cwd: pane.session.cwd().map(str::to_string),
                             weight: pane.weight,
                             resume: pane.session.resume().cloned(),
+                            session_id: pane.session.persistent_id().map(str::to_owned),
                         }
                     })
                     .collect();

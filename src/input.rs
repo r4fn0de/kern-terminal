@@ -43,6 +43,8 @@ pub(crate) enum NativeAction {
     CopyLastOutput,
     CopyLastCommand,
     CommandActions,
+    DetachSession,
+    ReattachSession,
 }
 
 const NATIVE_COMMANDS: &[(&str, NativeAction)] = &[
@@ -70,6 +72,11 @@ const NATIVE_COMMANDS: &[(&str, NativeAction)] = &[
     ("Copy Last Command Output", NativeAction::CopyLastOutput),
     ("Copy Last Command", NativeAction::CopyLastCommand),
     ("Last Command Actions", NativeAction::CommandActions),
+    ("Detach Session", NativeAction::DetachSession),
+    (
+        "Reattach Last Detached Session",
+        NativeAction::ReattachSession,
+    ),
 ];
 
 /// The palette rows surviving the query: native commands first, then plugin commands.
@@ -81,7 +88,17 @@ pub(crate) fn palette_entries(s: &State) -> Vec<PaletteEntry> {
     let matches = |label: &str| needle.is_empty() || label.to_lowercase().contains(&needle);
     let mut out = Vec::new();
     for (label, action) in NATIVE_COMMANDS {
-        if matches(label) {
+        // Session actions only exist when they can act: detach needs a connected mirror in
+        // the focused pane, reattach needs a session detached earlier in this window.
+        let available = match action {
+            NativeAction::DetachSession => s
+                .panes
+                .get(s.active)
+                .is_some_and(|pane| pane.session.persistent_connected()),
+            NativeAction::ReattachSession => s.last_detached_session.is_some(),
+            _ => true,
+        };
+        if available && matches(label) {
             out.push(PaletteEntry::Native(label, *action));
         }
     }
@@ -180,6 +197,22 @@ pub(crate) fn run_palette_entry(s: &mut State, index: usize, tx: &mut Tx) {
         }
         Todo::Native(NativeAction::FocusPaneDown) => {
             s.focus_direction(Direction::Down);
+        }
+        Todo::Native(NativeAction::DetachSession) => match s.detach_pane(s.active) {
+            Ok(_) => s.notify_action("Session detached", tx),
+            Err(err) => s.notify_action(err, tx),
+        },
+        Todo::Native(NativeAction::ReattachSession) => {
+            let Some(id) = s.last_detached_session.clone() else {
+                return;
+            };
+            match s.attach_session(&id) {
+                Ok(_) => {
+                    s.last_detached_session = None;
+                    s.notify_action("Reattaching session", tx);
+                }
+                Err(err) => s.notify_action(err, tx),
+            }
         }
         Todo::Native(NativeAction::ResumeProgram) => match s.resume_pane(s.active) {
             Ok(pane) => s.notify_action(format!("Resumed in pane {pane}"), tx),

@@ -6,7 +6,7 @@ const MAX_OSC_BODY: usize = 8192;
 const MAX_RECORDS: usize = 32;
 const MAX_TEXT_BYTES: usize = 1024;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum ProgramState {
     Idle,
     Working,
@@ -15,14 +15,14 @@ pub enum ProgramState {
     Error,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum BlockedKind {
     Permission,
     Question,
     Auth,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ProgramRecord {
     pub state: ProgramState,
     pub kind: Option<BlockedKind>,
@@ -81,7 +81,7 @@ pub enum OscAction {
     },
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 enum ScanState {
     Ground,
     Escape,
@@ -92,6 +92,8 @@ enum ScanState {
 }
 
 /// Incrementally recognizes OSC sequences even when pty reads split them anywhere.
+/// Serialized mirror state stays bounded: the OSC buffer is capped while scanning.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct OscScanner {
     state: ScanState,
     osc: Vec<u8>,
@@ -288,6 +290,25 @@ pub(crate) fn percent_decode(input: &str) -> Option<String> {
 #[derive(Default)]
 pub struct ProgramStatusStore {
     records: BTreeMap<Option<String>, ProgramRecord>,
+}
+
+impl ProgramStatusStore {
+    /// Every record as a flat list, for snapshot metadata (JSON has no non-string map keys).
+    pub(crate) fn records_list(&self) -> Vec<(Option<String>, ProgramRecord)> {
+        self.records
+            .iter()
+            .map(|(id, record)| (id.clone(), record.clone()))
+            .collect()
+    }
+
+    /// Rebuilds a store from validated snapshot records, keeping the bounded size.
+    pub(crate) fn from_records_list(list: Vec<(Option<String>, ProgramRecord)>) -> Self {
+        let mut store = Self::default();
+        for (id, record) in list.into_iter().take(MAX_RECORDS) {
+            store.records.insert(id, record);
+        }
+        store
+    }
 }
 
 impl ProgramStatusStore {

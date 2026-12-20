@@ -50,8 +50,8 @@ Partir das sugestões do histórico do shell e dos [Command Blocks](docs/feature
 
 ### 7. Sessões persistentes (attach/detach)
 
-- [ ] Desconectar a interface sem encerrar os processos da sessão.
-- [ ] Listar sessões disponíveis e reconectar à mesma sessão, em vez de abrir um shell novo no diretório salvo.
+- [x] Desconectar a interface sem encerrar os processos da sessão.
+- [x] Listar sessões disponíveis e reconectar à mesma sessão, em vez de abrir um shell novo no diretório salvo.
 
 Impacto muito alto, esforço alto. Diferente dos workspaces, a persistência mantém os processos vivos, não apenas o layout.
 

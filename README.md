@@ -104,6 +104,22 @@ mouse-aware terminal application owns the grid. Set this in the configuration to
 shell_integration = false
 ```
 
+## Persistent sessions
+
+New terminals run inside small per-session host processes, so quitting or
+updating Kern no longer kills your shells or the agents running in them:
+reopening reattaches to the very same sessions. Closing a pane still ends its
+session — or detach it by hand and reattach later:
+
+```sh
+kern-terminal detach        # close the pane, keep the session running
+kern-terminal sessions      # list live sessions, even while Kern is closed
+kern-terminal attach <id>   # mirror a running session again
+```
+
+See [Session restore and persistent sessions](docs/features/session-restore.md)
+for how it works and how to turn it off.
+
 ## Plugins
 
 Kern is scriptable in **Lua 5.4**. Plugins register palette commands and keybindings, react to
@@ -144,6 +160,7 @@ copy_on_select = false
 notifications = true
 osc52_clipboard = allow     # allow | deny: whether programs may write the clipboard
 restore_session = true
+persistent_sessions = true   # keep terminals running when Kern quits
 resume_trust = claude,nvim   # programs allowed to resume
 ```
 

@@ -5,7 +5,7 @@
 //! [`Terminal`] itself is not `Send` and stays on the UI thread.
 
 use std::io::{Read, Write};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::time::{Duration, Instant};
 
 use ghostty_vt::Terminal;
@@ -30,6 +30,8 @@ use crate::program_status::{
 };
 use crate::screen::{Caret, Line, RowStyle, Run, Screen, ScreenImage, UnderlineStyle};
 
+pub(crate) mod persistent;
+
 /// How many finished command blocks a session keeps.
 const MAX_BLOCKS: usize = 128;
 /// Physical rows read by one non-mutating output-formatting pass.
@@ -39,7 +41,7 @@ const RENDER_HOLD_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// One shell command, delimited by OSC 133 marks: where its output starts and ends and
 /// what it exited with. Rows are absolute history rows, so they survive scrolling.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CommandBlock {
     pub id: usize,
     pub cwd: Option<String>,
@@ -108,6 +110,12 @@ pub struct Session {
 
     master: Option<Box<dyn MasterPty + Send>>,
     writer: Option<Box<dyn Write + Send>>,
+    /// Hosts route every PTY write through a bounded pump thread so a large paste can never
+    /// deadlock the loop against unread output. A full pump is a failure, not a drop.
+    write_pump: Option<std::sync::mpsc::SyncSender<Vec<u8>>>,
+    write_pump_failed: bool,
+    /// The pty reader hit EOF and its channel closed: no more output will ever arrive.
+    pty_eof: bool,
     child: Option<Box<dyn Child + Send + Sync>>,
     rx: Option<Receiver<Vec<u8>>>,
     pending_shell: Option<PendingShell>,
@@ -171,6 +179,25 @@ pub struct Session {
     /// Decoded Kitty image pixels keyed by image id, generation and source rect.
     image_cache: std::collections::HashMap<(u32, u64, u32, u32, u32, u32), rune::Pixels>,
     kitty_start: Instant,
+    /// The stable persistent-session id exported to the shell as KERN_SESSION_ID. Only
+    /// session hosts set this; direct GUI shells never inherit one.
+    pub(crate) session_env_id: Option<String>,
+    /// The live persistent-session mirror link, when this terminal mirrors a session host.
+    pub(crate) remote: Option<persistent::RemoteLink>,
+    /// Set when the last drain hit the chunk cap with more output likely queued.
+    drain_capped: bool,
+    /// Persistence is armed for the next shell/program start; consumed by the first spawn.
+    pub(crate) persist_enabled: bool,
+    /// The saved session id a restore wants to reattach to, valid hex only.
+    pub(crate) persist_saved_id: Option<String>,
+    /// The last theme applied, re-applied to a restored snapshot and sent to new hosts.
+    pub(crate) last_theme: Option<crate::persistence::Theme>,
+    /// The last scrollback limits applied, same reasoning.
+    pub(crate) last_limits: Option<(Option<usize>, Option<usize>)>,
+    /// The last cursor preferences applied, same reasoning.
+    pub(crate) last_cursor_prefs: Option<(CursorShape, bool)>,
+    /// Error text when a persistent link or snapshot failed, shown instead of a shell.
+    pub(crate) remote_error: Option<String>,
     #[cfg(test)]
     pub written: Vec<Vec<u8>>,
 }
@@ -196,6 +223,9 @@ impl Session {
             cells: CellIterator::new()?,
             master: None,
             writer: None,
+            write_pump: None,
+            write_pump_failed: false,
+            pty_eof: false,
             child: None,
             rx: None,
             pending_shell: None,
@@ -239,6 +269,15 @@ impl Session {
             image_iter: ImageIterator::new()?,
             image_cache: std::collections::HashMap::new(),
             kitty_start: Instant::now(),
+            session_env_id: None,
+            remote: None,
+            drain_capped: false,
+            persist_enabled: false,
+            persist_saved_id: None,
+            last_theme: None,
+            last_limits: None,
+            last_cursor_prefs: None,
+            remote_error: None,
             #[cfg(test)]
             written: Vec::new(),
         })
@@ -254,6 +293,18 @@ impl Session {
         integration: bool,
     ) -> std::io::Result<()> {
         self.pending_shell = None;
+        if self.persist_enabled
+            && self.start_persistent_if_enabled(
+                &waker,
+                &[shell.to_string()],
+                true,
+                pane,
+                cwd,
+                integration,
+            )?
+        {
+            return Ok(());
+        }
         let mut cmd = CommandBuilder::new(shell);
         cmd.arg("-l");
         self.integration_dir = if integration {
@@ -274,6 +325,11 @@ impl Session {
     ) -> std::io::Result<()> {
         self.pending_shell = None;
         self.integration_dir = None;
+        if self.persist_enabled
+            && self.start_persistent_if_enabled(&waker, argv, false, None, cwd, false)?
+        {
+            return Ok(());
+        }
         let Some(first) = argv.first() else {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
@@ -303,6 +359,13 @@ impl Session {
         cmd.env("OSC7577_TOKEN", self.resume_token.as_str());
         if let Some(pane) = pane {
             cmd.env("KERN_PANE", pane.to_string());
+        }
+        if let Some(id) = &self.session_env_id {
+            cmd.env("KERN_SESSION_ID", id);
+        } else {
+            // A GUI-spawned shell must never inherit the id of the host its terminal
+            // emulator happens to run inside.
+            cmd.env_remove("KERN_SESSION_ID");
         }
         if let Some(socket) = crate::ipc::socket_path() {
             cmd.env("KERN_SOCKET", socket);
@@ -337,7 +400,9 @@ impl Session {
             .try_clone_reader()
             .map_err(std::io::Error::other)?;
         let writer = pair.master.take_writer().map_err(std::io::Error::other)?;
-        let (tx, rx): (Sender<Vec<u8>>, Receiver<Vec<u8>>) = channel();
+        // Bounded so a fast program cannot queue unbounded chunks while the terminal is
+        // busy; the reader thread blocks as natural backpressure.
+        let (tx, rx): (SyncSender<Vec<u8>>, Receiver<Vec<u8>>) = sync_channel(64);
 
         std::thread::spawn(move || {
             let mut buf = [0u8; 16 * 1024];
@@ -352,6 +417,10 @@ impl Session {
                     }
                 }
             }
+            // EOF matters too: the consumer must observe the channel closing rather than
+            // parking forever on a dead pty.
+            drop(tx);
+            waker();
         });
 
         self.master = Some(pair.master);
@@ -361,33 +430,75 @@ impl Session {
         Ok(())
     }
 
-    /// Takes every chunk the reader thread has produced and feeds it to the terminal,
-    /// answering the terminal's own events. Returns whether anything arrived.
-    pub fn drain(&mut self) -> bool {
+    /// One output chunk on its way into the terminal: plugin capture, then the VT feed.
+    /// Session hosts tap every chunk here to forward the identical byte stream.
+    fn consume_output(&mut self, chunk: &[u8]) {
+        if self.capture_plugin_output {
+            const MAX_PLUGIN_OUTPUT: usize = 64 * 1024;
+            if self.plugin_output.len() < MAX_PLUGIN_OUTPUT {
+                let room = MAX_PLUGIN_OUTPUT - self.plugin_output.len();
+                self.plugin_output
+                    .extend_from_slice(&chunk[..chunk.len().min(room)]);
+            }
+        }
+        self.ingest(chunk);
+    }
+
+    /// How many chunks one drain pass processes before yielding, so a flooding program
+    /// cannot starve the rest of the loop; the caller arranges another pass.
+    pub(crate) const DRAIN_CHUNK_CAP: usize = 64;
+
+    /// Drains available output like [`Session::drain`], tapping every chunk in order before
+    /// it is consumed. Used by the session host, which forwards the identical byte stream.
+    /// Returns whether anything arrived. Remote-mirroring sessions drain their link instead.
+    pub(crate) fn drain_host(&mut self, mut output: impl FnMut(&[u8])) -> bool {
         let mut chunks = Vec::new();
         {
             let Some(rx) = &self.rx else { return false };
-            while let Ok(chunk) = rx.try_recv() {
-                chunks.push(chunk);
+            while chunks.len() < Self::DRAIN_CHUNK_CAP {
+                match rx.try_recv() {
+                    Ok(chunk) => chunks.push(chunk),
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        self.pty_eof = true;
+                        break;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                }
             }
         }
         let got = !chunks.is_empty();
+        // A full cap means more chunks are likely waiting; the caller re-drains immediately.
+        self.drain_capped = chunks.len() >= Self::DRAIN_CHUNK_CAP;
         for chunk in chunks {
-            if self.capture_plugin_output {
-                const MAX_PLUGIN_OUTPUT: usize = 64 * 1024;
-                if self.plugin_output.len() < MAX_PLUGIN_OUTPUT {
-                    let room = MAX_PLUGIN_OUTPUT - self.plugin_output.len();
-                    self.plugin_output
-                        .extend_from_slice(&chunk[..chunk.len().min(room)]);
-                }
-            }
-            self.ingest(&chunk);
+            output(&chunk);
+            self.consume_output(&chunk);
         }
         if got {
             self.handle_events();
             self.sync_blocks_after_output();
         }
         got
+    }
+
+    /// Whether the last drain hit the chunk cap, so more output is likely already queued
+    /// and the caller should arrange another pass immediately.
+    pub(crate) fn output_pending(&self) -> bool {
+        self.drain_capped
+    }
+
+    /// The pty reader reached EOF: nothing more will arrive, so exit handling can stop
+    /// waiting for trailing bytes.
+    pub(crate) fn pty_eof(&self) -> bool {
+        self.pty_eof
+    }
+
+    /// Takes every chunk the reader thread has produced and feeds it to the terminal,
+    /// answering the terminal's own events. Returns whether anything arrived.
+    pub fn drain(&mut self) -> bool {
+        if self.remote.is_some() {
+            return self.drain_remote();
+        }
+        self.drain_host(|_| {})
     }
 
     /// Feeds terminal bytes and applies scanner actions at their exact positions, so row
@@ -425,7 +536,11 @@ impl Session {
         }
         let before = self.program_status.summary().map(|summary| summary.state);
         match action {
-            OscAction::Query7501 => self.write(ProgramStatusStore::FEATURE_REPLY),
+            OscAction::Query7501 => {
+                if self.remote.is_none() {
+                    self.write(ProgramStatusStore::FEATURE_REPLY);
+                }
+            }
             OscAction::Report7501(body) => self.program_status.apply(&body),
             OscAction::PromptStart => {
                 self.typed.clear();
@@ -493,7 +608,9 @@ impl Session {
                 self.clear_command = false;
             }
             OscAction::CustomOsc { code, body } => {
-                if code == 7577 {
+                // The host is the only verifier of resume reports; a mirror never checks
+                // them again and never sees the token.
+                if code == 7577 && self.remote.is_none() {
                     crate::resume::handle_report(
                         &body,
                         self.resume_token.as_str(),
@@ -525,7 +642,13 @@ impl Session {
         let events: Vec<Event> = self.term.events().collect();
         for event in events {
             match event {
-                Event::PtyWrite(bytes) => self.write(&bytes),
+                // A mirror never answers terminal queries: the host already did, and
+                // duplicating replies would corrupt the shell's input stream.
+                Event::PtyWrite(bytes) => {
+                    if self.remote.is_none() {
+                        self.write(&bytes);
+                    }
+                }
                 Event::Bell => self.bell = true,
                 Event::ClipboardWrite(write) => {
                     // The first text representation wins; the app puts it on the clipboard.
@@ -587,10 +710,22 @@ impl Session {
         } else {
             ghostty_vt::terminal::ColorScheme::Light
         }));
+        let theme = crate::persistence::Theme {
+            dark,
+            fg,
+            bg,
+            cursor,
+            ansi,
+        };
+        self.last_theme = Some(theme.clone());
+        if let Some(link) = &mut self.remote {
+            link.send(crate::persistence::ClientCommand::Theme(theme));
+        }
     }
 
     /// Applies the app's cursor preference as the terminal's reset cursor style.
     pub fn apply_cursor_prefs(&mut self, style: CursorShape, blink: bool) {
+        let shape = style;
         let style = match style {
             CursorShape::Block => ghostty_vt::terminal::CursorStyle::Block,
             CursorShape::Bar => ghostty_vt::terminal::CursorStyle::Bar,
@@ -598,6 +733,7 @@ impl Session {
         };
         let _ = self.term.set_default_cursor_style(Some(style));
         let _ = self.term.set_default_cursor_blink(Some(blink));
+        self.last_cursor_prefs = Some((shape, blink));
     }
 
     /// Writes keyboard input and tracks the typed line for inline history completion.
@@ -673,6 +809,12 @@ impl Session {
                 Ok(_) => changed = true,
                 Err(err) => eprintln!("kern: could not set the scrollback line limit: {err}"),
             }
+        }
+        self.last_limits = Some((bytes, lines));
+        if let Some(link) = &mut self.remote {
+            link.send(crate::persistence::ClientCommand::Limits(
+                crate::persistence::Limits { bytes, lines },
+            ));
         }
         if changed {
             self.history_revision = self.history_revision.wrapping_add(1);
@@ -786,10 +928,51 @@ impl Session {
         self.start_pending();
         #[cfg(test)]
         self.written.push(bytes.to_vec());
+        if let Some(link) = &mut self.remote {
+            // The host owns the pty: input travels as commands, never silently dropped
+            // when the queue cannot accept them.
+            link.send_input(bytes);
+            return;
+        }
+        if let Some(pump) = &self.write_pump {
+            // Fail-closed: a saturated pump must never silently corrupt a paste, and once
+            // it trips the rest of the batch stops queuing immediately.
+            if self.write_pump_failed {
+                return;
+            }
+            if pump.try_send(bytes.to_vec()).is_err() {
+                self.write_pump_failed = true;
+            }
+            return;
+        }
         if let Some(writer) = &mut self.writer {
             let _ = writer.write_all(bytes);
             let _ = writer.flush();
         }
+    }
+
+    /// Whether the bounded write pump overflowed: the host turns this into a detach with
+    /// an error instead of continuing on a corrupted input stream.
+    pub(crate) fn write_pump_failed(&mut self) -> bool {
+        std::mem::take(&mut self.write_pump_failed)
+    }
+
+    /// Host side: moves the PTY writer onto a bounded pump thread. Ordering is preserved —
+    /// terminal answers and user input share the one queue.
+    pub(crate) fn install_write_pump(&mut self) {
+        let Some(mut writer) = self.writer.take() else {
+            return;
+        };
+        let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(128);
+        std::thread::spawn(move || {
+            while let Ok(bytes) = rx.recv() {
+                if writer.write_all(&bytes).is_err() {
+                    break;
+                }
+                let _ = writer.flush();
+            }
+        });
+        self.write_pump = Some(tx);
     }
 
     pub fn resize(&mut self, cols: u16, rows: u16, cell_w: u32, cell_h: u32) {
@@ -807,11 +990,26 @@ impl Session {
         self.cols = cols;
         self.rows = rows;
         let _ = self.term.resize(cols, rows, cell_w, cell_h);
+        if let Some(link) = &mut self.remote {
+            // The host resizes its authoritative terminal for every change, pixel-only
+            // ones included: glyph metrics drive reflow-independent behavior there too.
+            link.send(crate::persistence::ClientCommand::Resize(
+                crate::persistence::GridSize {
+                    cols,
+                    rows,
+                    cell_w,
+                    cell_h,
+                },
+            ));
+        }
         if !grid_changed {
             return;
         }
         self.history_revision = self.history_revision.wrapping_add(1);
         self.sync_blocks();
+        if self.remote.is_some() {
+            return;
+        }
         if let Some(master) = &self.master {
             let _ = master.resize(PtySize {
                 rows,
@@ -869,6 +1067,15 @@ impl Session {
     /// Whether a command is running in the foreground of this shell (not just the prompt):
     /// the pty's foreground process group is not the shell's own.
     pub fn foreground_job(&mut self) -> bool {
+        // A persistent session not even started yet is conservatively busy: closing it
+        // must never silently drop a shell the user expects to keep running.
+        if self.persist_enabled {
+            return true;
+        }
+        if let Some(link) = &self.remote {
+            // The host is authoritative; until its first answer arrives, assume work.
+            return link.foreground_busy.unwrap_or(true) && !link.exited;
+        }
         if let Some(child) = &mut self.child
             && !matches!(child.try_wait(), Ok(None))
         {
@@ -905,6 +1112,10 @@ impl Session {
 
     /// Refreshes the command name of the pty's foreground process group.
     pub fn refresh_foreground_command(&mut self) -> bool {
+        if self.remote.is_some() {
+            // The host reports foreground changes as events; there is no local pty.
+            return false;
+        }
         #[cfg(unix)]
         {
             let Some(master) = &self.master else {
@@ -951,6 +1162,25 @@ impl Session {
     #[cfg(test)]
     pub(crate) fn set_foreground_command_for_test(&mut self, command: Option<&str>) {
         self.fg_command = command.map(str::to_string);
+    }
+
+    /// The shell or program pid inside the pty, for host session listings.
+    pub(crate) fn child_pid(&self) -> Option<u32> {
+        self.child.as_ref().and_then(|child| child.process_id())
+    }
+
+    /// Whether the shell or program has exited, reaping its status.
+    pub(crate) fn child_finished(&mut self) -> bool {
+        match self.child.as_mut().map(|child| child.try_wait()) {
+            Some(Ok(None)) => false,
+            Some(Ok(Some(_))) => true,
+            _ => false,
+        }
+    }
+
+    /// Takes the child out for an explicit kill-and-reap close.
+    pub(crate) fn take_child(&mut self) -> Option<Box<dyn Child + Send + Sync>> {
+        self.child.take()
     }
 
     /// Takes the bell flag, if a BEL arrived.
@@ -1262,6 +1492,9 @@ impl Session {
     /// Clears finished statuses the user has now seen or interacted with.
     pub fn acknowledge_program_status(&mut self) {
         self.program_status.acknowledge_finished();
+        if let Some(link) = &mut self.remote {
+            link.send(crate::persistence::ClientCommand::Acknowledge);
+        }
     }
 
     /// Takes a status transition waiting to become a desktop notification.

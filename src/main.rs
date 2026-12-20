@@ -11,6 +11,7 @@ mod input;
 mod ipc;
 mod keymap;
 mod pane_layout;
+mod persistence;
 mod platform;
 mod plugins;
 mod program_status;
@@ -347,12 +348,19 @@ fn setup(s: &mut State, waker: Waker) {
     if let Some(dark) = s.applied_dark.or(s.observed_dark.get()) {
         s.sync_theme(dark);
     }
+    // Scenes, snapshots, scripts and other tooling runs are throwaway imagery: no control
+    // socket, no workspace IO, no shells — and so no session hosts, whatever the config says.
+    if rune::is_headless() {
+        return;
+    }
     s.waker = Some(waker.clone());
     match ipc::Server::start(waker.clone()) {
         Ok(server) => s.ipc = Some(server),
         Err(err) => eprintln!("kern: control socket unavailable: {err}"),
     }
-    let workspace = if s.config.restore_session {
+    // No control socket means another instance likely owns the workspace: loading it here
+    // would attach to (and later overwrite) state that is not ours. Stay transient instead.
+    let workspace = if s.config.restore_session && s.ipc.is_some() {
         workspace::Workspace::load()
     } else {
         None
@@ -425,7 +433,18 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             s.panes[i].session.capture_plugin_output = s.plugins.wants_output_capture();
         }
         changed |= s.panes[i].session.refresh_foreground_command();
+        let connecting = s.panes[i].session.persistent_connecting();
         let drained = s.panes[i].session.drain();
+        // A connecting mirror that is now connected just received its snapshot: repaint it even
+        // in a background tab and tell the host where focus really is. The replayed snapshot is
+        // not fresh output, so it marks nothing unread and touches no output timestamps.
+        let attached = connecting && s.panes[i].session.persistent_connected();
+        if attached {
+            s.panes[i]
+                .session
+                .send_focus(i == s.active && s.window_focused);
+            s.panes[i].refresh_screen();
+        }
         if drained {
             if i == s.active && STARTUP.get().is_some() {
                 FIRST_OUTPUT.call_once(|| startup_mark("output"));
@@ -447,14 +466,16 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                     last_output: None,
                     unread: false,
                 });
-            meta.last_activity = now;
-            if s.panes[i].session.foreground_command().is_some() {
-                meta.last_output = Some(now);
-            } else {
-                meta.last_output = None;
-            }
-            if inactive {
-                meta.unread = true;
+            if !attached {
+                meta.last_activity = now;
+                if s.panes[i].session.foreground_command().is_some() {
+                    meta.last_output = Some(now);
+                } else {
+                    meta.last_output = None;
+                }
+                if inactive {
+                    meta.unread = true;
+                }
             }
             if group == active_group {
                 s.panes[i].refresh_screen();
@@ -499,6 +520,21 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             &mut compression_budget,
         ) {
             tx.wake_after(wait);
+        }
+        // A mirror drain that hit its cap has more frames already queued behind it.
+        if s.panes[i].session.output_pending() {
+            tx.wake_after(std::time::Duration::from_millis(1));
+        }
+        // Link failures surface once, as fixed readable text inside the pane: the host's
+        // error string never reaches the terminal, where control characters would be live.
+        if let Some(err) = s.panes[i].session.take_persistent_error() {
+            eprintln!("kern: persistent session: {}", err.escape_default());
+            s.panes[i].session.feed(
+                b"\x18\r\n[kern: session disconnected. Run kern-terminal sessions to list live sessions.]\r\n",
+            );
+            s.panes[i].refresh_screen();
+            s.notify_action("Session disconnected", tx);
+            changed = true;
         }
         let title = s.panes[i].session.title.clone();
         if title != s.panes[i].title {
@@ -1038,6 +1074,15 @@ fn startup_mark(stage: &str) {
 }
 
 fn main() {
+    // A session host is a headless subprocess owning one persistent pty; it must never
+    // reach the CLI or graphics paths.
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--session-host")) {
+        if let Err(err) = persistence::run_host() {
+            eprintln!("kern: session host: {err}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if std::env::var_os("KERN_STARTUP_TRACE").is_some() {
         STARTUP.get_or_init(std::time::Instant::now);
     }

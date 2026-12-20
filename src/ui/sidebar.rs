@@ -1036,6 +1036,15 @@ pub(crate) fn session_header(
         }
         header = header.child(pill);
     }
+    for button in crate::ui::pane_card::pane_actions(
+        s,
+        s.active,
+        *pal,
+        s.pane_area[0].max(s.panes[s.active].grid[2]),
+        false,
+    ) {
+        header = header.child(button);
+    }
     if traffic_inset.is_some() {
         header = header.child(
             row()

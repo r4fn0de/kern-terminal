@@ -1571,6 +1571,7 @@ fn restore_defers_background_shells_and_immediate_input_starts_them() {
             cwd: Some(cwd.to_string()),
             weight: 1.0,
             resume: None,
+            session_id: None,
         }],
     };
     state.restore_workspace(crate::workspace::Workspace {
@@ -3416,6 +3417,7 @@ fn legacy_weights_and_invalid_layouts_restore_through_legacy_conversion() {
                 cwd: None,
                 weight: *weight,
                 resume: None,
+                session_id: None,
             })
             .collect(),
     };
@@ -5389,4 +5391,315 @@ fn plugin_status_bar_renders_left_and_right_items() {
     });
     rt.frame(0.0);
     assert!(rt.find("status-clock").is_none(), "bar hides when empty");
+}
+
+// ---- persistent sessions: state/workspace integration ----
+
+/// A state whose control socket exists, so `use_persistence` is on: socket in a private
+/// tempdir, nothing environmental mutated.
+fn persistent_state() -> (State, tempfile::TempDir) {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let waker: rune::Waker = std::sync::Arc::new(|| {});
+    let server = crate::ipc::Server::start_at(dir.path().join("kern.sock"), waker)
+        .expect("test control socket");
+    let mut state = State::new();
+    state.ipc = Some(server);
+    (state, dir)
+}
+
+/// Builds a workspace pane entry carrying a session id.
+fn saved_persistent(cwd: &str, id: &str) -> crate::workspace::SavedPane {
+    crate::workspace::SavedPane {
+        cwd: Some(cwd.to_string()),
+        weight: 1.0,
+        resume: None,
+        session_id: Some(id.to_string()),
+    }
+}
+
+#[test]
+fn workspace_roundtrip_preserves_session_ids_in_visual_order() {
+    let (mut state, _dir) = persistent_state();
+    let id_a = "aaaaaaaaaaaaaaaaaaaaaaaa";
+    let id_b = "bbbbbbbbbbbbbbbbbbbbbbbb";
+    state.restore_workspace(crate::workspace::Workspace {
+        tabs: vec![
+            crate::workspace::SavedTab {
+                id: 0,
+                pinned: false,
+                layout: None,
+                panes: vec![
+                    saved_persistent("/tmp", id_a),
+                    saved_persistent("/var", id_b),
+                ],
+            },
+            crate::workspace::SavedTab {
+                id: 1,
+                pinned: false,
+                layout: None,
+                panes: vec![saved_persistent("/", id_a)],
+            },
+        ],
+        active_pane: 0,
+    });
+    // Deferred restores expose their ids before ever starting.
+    assert_eq!(state.panes[0].session.persistent_id(), Some(id_a));
+    assert_eq!(state.panes[1].session.persistent_id(), Some(id_b));
+    // The duplicate id in the second tab degrades to a fresh shell: one id, one pane.
+    assert_eq!(state.panes[2].session.persistent_id(), None);
+
+    let workspace = crate::workspace::Workspace::from_state(&state);
+    assert_eq!(workspace.tabs[0].panes[0].session_id.as_deref(), Some(id_a));
+    assert_eq!(workspace.tabs[0].panes[1].session_id.as_deref(), Some(id_b));
+    assert_eq!(workspace.tabs[1].panes[0].session_id, None);
+}
+
+#[test]
+fn workspace_legacy_json_without_session_ids_loads() {
+    let legacy = r#"{"tabs":[{"id":0,"pinned":false,"panes":[{"cwd":"/tmp","weight":1.0}]}],"active_pane":0}"#;
+    let workspace: crate::workspace::Workspace = serde_json::from_str(legacy).expect("legacy");
+    assert_eq!(workspace.tabs[0].panes[0].session_id, None);
+    assert_eq!(workspace.tabs[0].panes[0].cwd.as_deref(), Some("/tmp"));
+}
+
+#[test]
+fn session_id_targets_the_same_pane_across_reorders_and_splits() {
+    let (mut state, _dir) = persistent_state();
+    let id = "cccccccccccccccccccccccc";
+    state.restore_workspace(crate::workspace::Workspace {
+        tabs: vec![
+            crate::workspace::SavedTab {
+                id: 0,
+                pinned: false,
+                layout: None,
+                panes: vec![
+                    saved_persistent("/tmp", id),
+                    saved_persistent("/var", "dddddddddddddddddddddddd"),
+                ],
+            },
+            crate::workspace::SavedTab {
+                id: 1,
+                pinned: false,
+                layout: None,
+                panes: vec![crate::workspace::SavedPane {
+                    cwd: None,
+                    weight: 1.0,
+                    resume: None,
+                    session_id: None,
+                }],
+            },
+        ],
+        active_pane: 0,
+    });
+    let resolve = |state: &State| {
+        state
+            .panes
+            .iter()
+            .position(|pane| pane.session.persistent_id() == Some(id))
+    };
+    let before = resolve(&state).expect("present");
+    // Reordering tabs and splitting panes shuffles pane indexes; the id never moves.
+    state.reorder_tab(0, 1, true);
+    state.focus(before);
+    state.split();
+    let after = resolve(&state).expect("still present");
+    assert_eq!(
+        state.panes[after].session.persistent_id(),
+        Some(id),
+        "the stable id still resolves after reorder and split"
+    );
+    // ipc targeting resolves it too.
+    let args = serde_json::json!({ "session_id": id });
+    assert_eq!(state.ipc_pane(&args), Ok(after));
+}
+
+#[test]
+fn attach_session_rejects_bad_unknown_and_duplicate_ids() {
+    let mut state = State::new();
+    state.waker = Some(std::sync::Arc::new(|| {}));
+    assert!(
+        state.attach_session("not-an-id").is_err(),
+        "bad id rejected"
+    );
+    assert!(state.attach_session("zzzzzzzzzzzzzzzzzzzzzzzz").is_err());
+
+    // A pane already mirroring the id is selected, never duplicated.
+    let id = "eeeeeeeeeeeeeeeeeeeeeeee";
+    state.panes[0].session.enable_persistence(Some(id));
+    let count = state.panes.len();
+    let index = state.attach_session(id).expect("existing selects");
+    assert_eq!(index, 0);
+    assert_eq!(state.panes.len(), count, "no new pane for an open id");
+}
+
+#[test]
+fn detach_refuses_transient_and_unconnected_panes() {
+    let mut state = State::new();
+    state.waker = Some(std::sync::Arc::new(|| {}));
+    // A plain transient shell has no persistent id at all.
+    assert!(
+        state.detach_pane(0).is_err(),
+        "transient pane refuses detach"
+    );
+    // An enabled-but-never-connected pane cannot detach either.
+    state.panes[0]
+        .session
+        .enable_persistence(Some("ffffffffffffffffffffffff"));
+    let result = state.detach_pane(0);
+    assert!(result.is_err(), "unconnected mirror refuses detach");
+}
+
+#[test]
+fn use_persistence_requires_config_and_control_socket() {
+    let mut state = State::new();
+    // No ipc in tests: scenes and headless runs never spawn session hosts.
+    assert!(!state.use_persistence());
+    state.config.persistent_sessions = false;
+    assert!(!state.use_persistence());
+    state.config.restore_session = false;
+    state.config.persistent_sessions = true;
+    assert!(!state.use_persistence());
+}
+
+#[test]
+fn settings_persistent_sessions_switch_toggles_and_implies_restore() {
+    let mut rt = configured_runtime();
+    rt.update(|s, _| {
+        s.config.restore_session = false;
+        s.config.persistent_sessions = false;
+    });
+    rt.key(command_key(Key::Command(',')));
+    rt.frame(0.0);
+    rt.with_window("settings", |settings| {
+        settings.frame(0.1);
+        settings.state.settings_section = SettingsSection::General;
+        settings.frame(0.2);
+        assert!(settings.find("settings-row-persistent-sessions").is_some());
+        assert!(settings.find("settings-row-restore-session").is_some());
+        let (x, y) = settings
+            .find("persistent-sessions")
+            .expect("persistence switch");
+        settings.pointer_down(x, y);
+        settings.pointer_up(x, y);
+        settings.frame(0.3);
+        assert!(settings.state.config.persistent_sessions);
+        assert!(
+            settings.state.config.restore_session,
+            "enabling persistence re-enables restore"
+        );
+    })
+    .expect("settings window");
+}
+
+#[test]
+fn persistent_attach_retries_a_disconnected_pane_and_reserves_tab_ids() {
+    use std::sync::Arc;
+
+    // The real flow needs session hosts spawning hosts: run inside an isolated child with
+    // its own XDG namespace so nothing touches the user's config, sockets, or hosts.
+    if std::env::var_os("KERN_TEST_RECONNECT").is_none() {
+        let isolated = tempfile::tempdir().unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "tests::persistent_attach_retries_a_disconnected_pane_and_reserves_tab_ids",
+                "--nocapture",
+            ])
+            .env("KERN_TEST_RECONNECT", "1")
+            .env("XDG_CONFIG_HOME", isolated.path())
+            .env_remove("KERN_SOCKET")
+            .env_remove("KERN_SESSION_ID")
+            .env_remove("KERN_PANE")
+            .status()
+            .unwrap();
+        assert!(status.success(), "isolated child failed");
+        return;
+    }
+
+    use crate::persistence::client;
+    use crate::persistence::testkit::{HostCleanup, spawn_test_host, test_dir, wait_for};
+
+    let xdg = std::path::PathBuf::from(std::env::var_os("XDG_CONFIG_HOME").unwrap());
+    let (id, initial, child) =
+        spawn_test_host(&xdg, &[String::from("/bin/sh")], true).expect("spawn host");
+    let _cleanup = HostCleanup::new(child);
+    let dir = test_dir(&xdg).expect("dir");
+
+    // The host is still attached to its launch connection: the mirror attach must fail.
+    let mut state = State::new();
+    state.waker = Some(Arc::new(|| {}));
+    let panes_before = state.panes.len();
+    let index = state.attach_session(&id).expect("attach opens a pane");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !state.panes[index].session.persistent_disconnected() {
+        state.panes[index].session.drain();
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the busy host never rejected the mirror"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(
+        state.panes.len(),
+        panes_before + 1,
+        "one pane, no duplicates"
+    );
+    assert!(
+        state.panes[index].session.take_persistent_error().is_some(),
+        "the failure surfaces once"
+    );
+    assert!(
+        state.panes[index].session.take_persistent_error().is_none(),
+        "and only once"
+    );
+    assert_eq!(
+        state.panes[index].session.persistent_id(),
+        Some(id.as_str()),
+        "the id survives the failure for a retry"
+    );
+
+    // Releasing the launch connection makes the host attachable again.
+    drop(initial);
+    assert!(
+        wait_for(
+            || client::query_info_in(&dir, &id).is_ok_and(|info| !info.attached),
+            3000
+        ),
+        "host reports detached"
+    );
+
+    // The retry reuses the failed pane — no duplicate tab, no replacement shell.
+    let again = state.attach_session(&id).expect("reattach");
+    assert_eq!(again, index, "the failed pane is reused");
+    assert_eq!(state.panes.len(), panes_before + 1, "still no duplicates");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !state.panes[index].session.persistent_connected() {
+        state.panes[index].session.drain();
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the retry never connected"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let pid = client::query_info_in(&dir, &id).expect("info").pid;
+    assert!(pid > 1, "the host still owns a live shell");
+
+    // A tab created after a manual attach gets its own group instead of becoming a split.
+    state.waker = None;
+    let attached_group = state.panes[index].group;
+    state.new_tab();
+    assert_ne!(
+        state.panes[state.active].group, attached_group,
+        "new tab is its own group"
+    );
+    assert!(
+        state.panes[state.active].session.persistent_id().is_none(),
+        "the new tab is not a persistent mirror"
+    );
+
+    state.panes[index].session.terminate_persistent();
+    assert!(
+        wait_for(|| client::query_info_in(&dir, &id).is_err(), 3000),
+        "the host exits on explicit close"
+    );
 }

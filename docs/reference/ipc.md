@@ -38,7 +38,10 @@ each is answered in order.
 
 ## Commands
 
-Panes are numbered `0 … n-1`. Omitting `pane` targets the focused pane.
+Panes are numbered `0 … n-1`. Omitting `pane` targets the focused pane. Any
+command accepting `pane` also accepts `session_id` — the stable id of a pane's
+persistent session — which keeps resolving to the same pane across reorders,
+splits, and workspace restores where pane numbers do not.
 
 | `cmd` | `args` | `data` |
 | --- | --- | --- |
@@ -55,6 +58,8 @@ Panes are numbered `0 … n-1`. Omitting `pane` targets the focused pane.
 | `resume` | `{pane?}` | `{pane, message}` |
 | `blocks` | `{pane?}` | `{pane, blocks}` |
 | `block` | `{id, pane?}` | `{pane, id, text}` |
+| `detach` | `{pane?}` | `{session_id, message}` |
+| `attach` | `{session_id}` | `{pane, session_id, message}` |
 
 ### `list`
 
@@ -62,13 +67,18 @@ Panes are numbered `0 … n-1`. Omitting `pane` targets the focused pane.
 {
   "panes": [
     {"id": 0, "tab": 0, "title": "zsh", "active": true,
-     "weight": 1.0, "zoomed": false, "cwd": "/Users/me"}
+     "weight": 1.0, "zoomed": false, "cwd": "/Users/me",
+     "session_id": "3f9a1c2e4b5d60718293a4b5", "connected": true, "connecting": false}
   ],
   "tabs": [{"id": 0, "title": "zsh", "active": true}],
   "active": 0,
   "zoomed": null
 }
 ```
+
+`session_id`, `connected`, and `connecting` are the pane's persistent-session
+state: the id it mirrors (or will start as), whether the mirror is live, and
+whether a connect is still in flight. Transient panes report `null`/`false`.
 
 ### `close`
 
@@ -80,6 +90,15 @@ Refuses the last pane, and refuses a pane with a foreground command unless
 Writes the text to the pane's PTY verbatim (include `\n` to run it). It also
 acknowledges the pane's finished program status, the same as typing at the
 prompt.
+
+### `detach` and `attach`
+
+`detach` closes the pane without ending its session; the answer's `session_id`
+is the handle for `attach` and `kern-terminal sessions`. It refuses transient
+panes, panes whose mirror has not connected yet, and panes with a pending close
+confirmation. `attach` opens a new tab mirroring the session — never spawning a
+shell — or selects the pane that already mirrors it. The answer only means the
+connect started; the CLI verifies the connection before exiting zero.
 
 ### `blocks` and `block`
 

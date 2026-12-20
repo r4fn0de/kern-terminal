@@ -230,6 +230,7 @@ pub struct Config {
     pub custom_theme: Option<String>,
     /// Whether tabs, panes and their working directories come back on the next launch.
     pub restore_session: bool,
+    pub persistent_sessions: bool,
     /// Program names the OSC 7577 resume action may run.
     pub resume_trust: Vec<String>,
 }
@@ -265,6 +266,7 @@ impl Default for Config {
             plugin_hot_reload: true,
             custom_theme: None,
             restore_session: true,
+            persistent_sessions: true,
             resume_trust: Vec::new(),
         }
     }
@@ -392,6 +394,10 @@ impl Config {
                 }
                 "restore_session" => {
                     self.restore_session = bool_value(value).unwrap_or(self.restore_session);
+                }
+                "persistent_sessions" => {
+                    self.persistent_sessions =
+                        bool_value(value).unwrap_or(self.persistent_sessions);
                 }
                 "resume_trust" => {
                     self.resume_trust = value
@@ -550,6 +556,10 @@ impl Config {
         }
         out.push_str(&format!("copy_on_select = {}\n", self.copy_on_select));
         out.push_str(&format!("restore_session = {}\n", self.restore_session));
+        out.push_str(&format!(
+            "persistent_sessions = {}\n",
+            self.persistent_sessions
+        ));
         if !self.resume_trust.is_empty() {
             out.push_str(&format!("resume_trust = {}\n", self.resume_trust.join(",")));
         }
@@ -683,6 +693,7 @@ mod tests {
             plugin_hot_reload: false,
             custom_theme: Some(String::from("midnight")),
             restore_session: false,
+            persistent_sessions: false,
             resume_trust: vec![String::from("claude")],
         };
         let formatted = config.format();
@@ -697,6 +708,7 @@ mod tests {
         assert_eq!(round_trip.shell, config.shell);
         assert_eq!(round_trip.copy_on_select, config.copy_on_select);
         assert_eq!(round_trip.theme, config.theme);
+        assert_eq!(round_trip.persistent_sessions, config.persistent_sessions);
         assert_eq!(round_trip.opacity, config.opacity);
         assert_eq!(round_trip.cursor_style, config.cursor_style);
         assert_eq!(round_trip.cursor_blink, config.cursor_blink);

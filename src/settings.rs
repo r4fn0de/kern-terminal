@@ -80,6 +80,8 @@ enum ControlKind {
     CursorBlink,
     SmoothScrolling,
     ShellIntegration,
+    RestoreSession,
+    PersistentSessions,
     CommandIndicators,
     CopyOnSelect,
     ActionNotifications,
@@ -114,6 +116,22 @@ const ROWS: &[RowSpec] = &[
         title: "Shell",
         description: "The shell new tabs and panes launch",
         control: ControlKind::Shell,
+    },
+    RowSpec {
+        section: SettingsSection::General,
+        card: "Configuration",
+        key: "restore-session",
+        title: "Restore session",
+        description: "Reopen your tabs and panes when Kern starts",
+        control: ControlKind::RestoreSession,
+    },
+    RowSpec {
+        section: SettingsSection::General,
+        card: "Configuration",
+        key: "persistent-sessions",
+        title: "Persistent sessions",
+        description: "Keep new terminals running after quitting Kern",
+        control: ControlKind::PersistentSessions,
     },
     RowSpec {
         section: SettingsSection::Appearance,
@@ -609,6 +627,30 @@ fn control_for(spec: &RowSpec, s: &State, k: &Kit) -> El {
                 })
                 .build(k)
         }
+        ControlKind::RestoreSession => switch_control(
+            "Restore session",
+            s.config.restore_session,
+            |s| s.update_config(|config| config.restore_session = !config.restore_session),
+            k,
+        )
+        .key("restore-session"),
+        ControlKind::PersistentSessions => switch_control(
+            "Persistent sessions",
+            s.config.restore_session && s.config.persistent_sessions,
+            |s| {
+                s.update_config(|config| {
+                    config.persistent_sessions =
+                        !(config.restore_session && config.persistent_sessions);
+                    // Persistence without restore is pointless for the automatic flow:
+                    // turning it on re-enables the workspace save that carries the ids.
+                    if config.persistent_sessions {
+                        config.restore_session = true;
+                    }
+                });
+            },
+            k,
+        )
+        .key("persistent-sessions"),
         ControlKind::Sidebar => switch_control(
             "Sidebar",
             s.config.sidebar,

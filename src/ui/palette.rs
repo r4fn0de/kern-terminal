@@ -33,6 +33,7 @@ fn native_shortcut(action: NativeAction) -> Option<&'static str> {
         NativeAction::JumpNextPrompt => Some("⌘↓"),
         NativeAction::CopyLastOutput | NativeAction::CopyLastCommand => None,
         NativeAction::CommandActions => None,
+        NativeAction::DetachSession | NativeAction::ReattachSession => None,
     }
 }
 

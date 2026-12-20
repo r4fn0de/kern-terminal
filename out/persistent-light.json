@@ -1,0 +1,3156 @@
+{
+  "accessibility": {
+    "bounds": [
+      0.0,
+      0.0,
+      900.0,
+      560.0
+    ],
+    "children": [
+      {
+        "bounds": [
+          0.0,
+          0.0,
+          900.0,
+          560.0
+        ],
+        "children": [
+          {
+            "bounds": [
+              0.0,
+              0.0,
+              900.0,
+              560.0
+            ],
+            "children": [
+              {
+                "bounds": [
+                  0.0,
+                  0.0,
+                  900.0,
+                  560.0
+                ],
+                "children": [
+                  {
+                    "bounds": [
+                      0.0,
+                      0.0,
+                      224.0,
+                      560.0
+                    ],
+                    "children": [
+                      {
+                        "bounds": [
+                          0.0,
+                          0.0,
+                          224.0,
+                          46.0
+                        ],
+                        "children": [
+                          {
+                            "bounds": [
+                              0.0,
+                              26.0,
+                              82.0,
+                              0.0
+                            ],
+                            "key": "traffic-space",
+                            "role": "group"
+                          },
+                          {
+                            "actions": [
+                              "click"
+                            ],
+                            "bounds": [
+                              156.0,
+                              12.0,
+                              28.0,
+                              28.0
+                            ],
+                            "key": "sidebar-toggle",
+                            "name": "Hide sidebar (⌘B)",
+                            "role": "button"
+                          },
+                          {
+                            "actions": [
+                              "click"
+                            ],
+                            "bounds": [
+                              188.0,
+                              12.0,
+                              28.0,
+                              28.0
+                            ],
+                            "key": "tab-new",
+                            "name": "New tab (⌘T)",
+                            "role": "button"
+                          }
+                        ],
+                        "key": "sidebar-top",
+                        "role": "group"
+                      },
+                      {
+                        "actions": [
+                          "scroll-up",
+                          "scroll-down",
+                          "set-scroll-offset"
+                        ],
+                        "bounds": [
+                          0.0,
+                          46.0,
+                          224.0,
+                          478.0
+                        ],
+                        "children": [
+                          {
+                            "actions": [
+                              "scroll-into-view"
+                            ],
+                            "bounds": [
+                              8.0,
+                              50.0,
+                              208.0,
+                              57.0
+                            ],
+                            "children": [
+                              {
+                                "actions": [
+                                  "scroll-into-view"
+                                ],
+                                "bounds": [
+                                  8.0,
+                                  50.0,
+                                  208.0,
+                                  22.0
+                                ],
+                                "children": [
+                                  {
+                                    "actions": [
+                                      "scroll-into-view"
+                                    ],
+                                    "bounds": [
+                                      18.0,
+                                      53.8,
+                                      50.3,
+                                      14.4
+                                    ],
+                                    "name": "Sessions",
+                                    "role": "label"
+                                  },
+                                  {
+                                    "actions": [
+                                      "scroll-into-view"
+                                    ],
+                                    "bounds": [
+                                      73.3,
+                                      53.8,
+                                      4.8,
+                                      14.4
+                                    ],
+                                    "name": "1",
+                                    "role": "label"
+                                  }
+                                ],
+                                "key": "sidebar-section-sessions-heading",
+                                "role": "group"
+                              },
+                              {
+                                "actions": [
+                                  "click",
+                                  "context-menu",
+                                  "scroll-into-view"
+                                ],
+                                "bounds": [
+                                  8.0,
+                                  75.0,
+                                  208.0,
+                                  32.0
+                                ],
+                                "children": [
+                                  {
+                                    "actions": [
+                                      "scroll-into-view"
+                                    ],
+                                    "bounds": [
+                                      183.8,
+                                      84.1,
+                                      22.2,
+                                      13.8
+                                    ],
+                                    "name": "now",
+                                    "role": "label"
+                                  }
+                                ],
+                                "key": "sidebar-tab-0",
+                                "name": "kern-terminal",
+                                "role": "button"
+                              }
+                            ],
+                            "key": "sidebar-section-sessions",
+                            "role": "group"
+                          }
+                        ],
+                        "key": "sidebar-list",
+                        "role": "scroll-view",
+                        "scroll": [
+                          0.0,
+                          0.0,
+                          0.0
+                        ],
+                        "states": [
+                          "clips"
+                        ]
+                      },
+                      {
+                        "bounds": [
+                          0.0,
+                          524.0,
+                          224.0,
+                          36.0
+                        ],
+                        "children": [
+                          {
+                            "bounds": [
+                              10.0,
+                              535.1,
+                              47.8,
+                              13.8
+                            ],
+                            "name": "1 session",
+                            "role": "label"
+                          },
+                          {
+                            "actions": [
+                              "click"
+                            ],
+                            "bounds": [
+                              186.0,
+                              528.0,
+                              28.0,
+                              28.0
+                            ],
+                            "key": "tab-settings",
+                            "name": "Settings (⌘,)",
+                            "role": "button"
+                          }
+                        ],
+                        "key": "sidebar-footer",
+                        "role": "group"
+                      }
+                    ],
+                    "key": "sidebar",
+                    "role": "group"
+                  },
+                  {
+                    "bounds": [
+                      224.0,
+                      0.0,
+                      676.0,
+                      560.0
+                    ],
+                    "children": [
+                      {
+                        "bounds": [
+                          224.0,
+                          6.0,
+                          670.0,
+                          548.0
+                        ],
+                        "children": [
+                          {
+                            "bounds": [
+                              224.0,
+                              6.0,
+                              670.0,
+                              548.0
+                            ],
+                            "children": [
+                              {
+                                "bounds": [
+                                  224.0,
+                                  6.0,
+                                  670.0,
+                                  40.0
+                                ],
+                                "children": [
+                                  {
+                                    "bounds": [
+                                      238.0,
+                                      17.0,
+                                      642.0,
+                                      18.0
+                                    ],
+                                    "children": [
+                                      {
+                                        "bounds": [
+                                          264.0,
+                                          17.9,
+                                          85.5,
+                                          16.3
+                                        ],
+                                        "name": "kern-terminal",
+                                        "role": "label"
+                                      },
+                                      {
+                                        "bounds": [
+                                          357.5,
+                                          18.5,
+                                          522.6,
+                                          15.0
+                                        ],
+                                        "name": "~/Documents/Developer/Desktop/kern-terminal",
+                                        "role": "label"
+                                      }
+                                    ],
+                                    "key": "session-header-left",
+                                    "role": "group"
+                                  }
+                                ],
+                                "key": "session-header",
+                                "role": "group"
+                              },
+                              {
+                                "bounds": [
+                                  224.0,
+                                  46.0,
+                                  670.0,
+                                  508.0
+                                ],
+                                "children": [
+                                  {
+                                    "actions": [
+                                      "context-menu"
+                                    ],
+                                    "bounds": [
+                                      232.0,
+                                      54.0,
+                                      654.0,
+                                      492.0
+                                    ],
+                                    "children": [
+                                      {
+                                        "bounds": [
+                                          232.0,
+                                          54.0,
+                                          654.0,
+                                          17.0
+                                        ],
+                                        "key": "row-0-0",
+                                        "name": "➜  kern-terminal git:(main) ✗                                                    ",
+                                        "role": "label"
+                                      },
+                                      {
+                                        "bounds": [
+                                          232.0,
+                                          71.0,
+                                          654.0,
+                                          17.0
+                                        ],
+                                        "key": "row-0-1",
+                                        "name": "                                                                                 ",
+                                        "role": "label"
+                                      },
+                                      {
+                                        "bounds": [
+                                          232.0,
+                                          88.0,
+                                          654.0,
+                                          17.0
+                                        ],
+                                        "key": "row-0-2",
+                                        "name": "                                                                                 ",
+                                        "role": "label"
+                                      },
+                                      {
+                                        "bounds": [
+                                          232.0,
+                                          105.0,
+                                          654.0,
+                                          17.0
+                                        ],
+                                        "key": "row-0-3",
+                                        "name": "                                                                                 ",
+                                        "role": "label"
+                                      },
+                                      {
+                                        "bounds": [
+                                          232.0,
+                                          122.0,
+                                          654.0,
+                                          17.0
+                                        ],
+                                        "key": "row-0-4",
+                                        "name": "                                                                                 ",
+                                        "role": "label"
+                                      },
+                                      {
+                                        "bounds": [
+                                          232.0,
+                                          139.0,
+                                          654.0,
+                                          17.0
+                                        ],
+                                        "key": "row-0-5",
+                                        "name": "                                                                                 ",
+                                        "role": "label"
+                                      },
+                                      {
+                                        "bounds": [
+                                          232.0,
+                                          156.0,
+                                          654.0,
+                                          17.0
+                                        ],
+                                        "key": "row-0-6",
+                                        "name": "                                                                                 ",
+                                        "role": "label"
+                                      },
+                                      {
+                                        "bounds": [
+                                          232.0,
+                                          173.0,
+                                          654.0,
+                                          17.0
+                                        ],
+                                        "key": "row-0-7",
+                                        "name": "                                                                                 ",
+                                        "role": "label"
+                                      },
+                                      {
+                                        "bounds": [
+                                          232.0,
+                                          190.0,
+                                          654.0,
+                                          17.0
+                                        ],
+                                        "key": "row-0-8",
+                                        "name": "                                                                                 ",
+                                        "role": "label"
+                                      },
+                                      {
+                                        "bounds": [
+                                          232.0,
+                                          207.0,
+                                          654.0,
+                                          17.0
+                                        ],
+                                        "key": "row-0-9",
+                                        "name": "                                                                                 ",
+                                        "role": "label"
+                                      },
+                                      {
+                                        "bounds": [
+                                          232.0,
+                                          224.0,
+                                          654.0,
+                                          17.0
+                                        ],
+                                        "key": "row-0-10",
+                                        "name": "                                                                                 ",
+                                        "role": "label"
+                                      },
+                                      {
+                                        "bounds": [
+                                          232.0,
+                                          241.0,
+                                          654.0,
+                                          17.0
+                                        ],
+                                        "key": "row-0-11",
+                                        "name": "                                                                                 ",
+                                        "role": "label"
+                                      },
+                                      {
+                                        "bounds": [
+                                          232.0,
+                                          258.0,
+                                          654.0,
+                                          17.0
+                                        ],
+                                        "key": "row-0-12",
+                                        "name": "                                                                                 ",
+                                        "role": "label"
+                                      },
+                                      {
+                                        "bounds": [
+                                          232.0,
+                                          275.0,
+                                          654.0,
+                                          17.0
+                                        ],
+                                        "key": "row-0-13",
+                                        "name": "                                                                                 ",
+                                        "role": "label"
+                                      },
+                                      {
+                                        "bounds": [
+                                          232.0,
+                                          292.0,
+                                          654.0,
+                                          17.0
+                                        ],
+                                        "key": "row-0-14",
+                                        "name": "                                                                                 ",
+                                        "role": "label"
+                                      },
+                                      {
+                                        "bounds": [
+                                          232.0,
+                                          309.0,
+                                          654.0,
+                                          17.0
+                                        ],
+                                        "key": "row-0-15",
+                                        "name": "                                                                                 ",
+                                        "role": "label"
+                                      },
+                                      {
+                                        "bounds": [
+                                          232.0,
+                                          326.0,
+                                          654.0,
+                                          17.0
+                                        ],
+                                        "key": "row-0-16",
+                                        "name": "                                                                                 ",
+                                        "role": "label"
+                                      },
+                                      {
+                                        "bounds": [
+                                          232.0,
+                                          343.0,
+                                          654.0,
+                                          17.0
+                                        ],
+                                        "key": "row-0-17",
+                                        "name": "                                                                                 ",
+                                        "role": "label"
+                                      },
+                                      {
+                                        "bounds": [
+                                          232.0,
+                                          360.0,
+                                          654.0,
+                                          17.0
+                                        ],
+                                        "key": "row-0-18",
+                                        "name": "                                                                                 ",
+                                        "role": "label"
+                                      },
+                                      {
+                                        "bounds": [
+                                          232.0,
+                                          377.0,
+                                          654.0,
+                                          17.0
+                                        ],
+                                        "key": "row-0-19",
+                                        "name": "                                                                                 ",
+                                        "role": "label"
+                                      },
+                                      {
+                                        "bounds": [
+                                          232.0,
+                                          394.0,
+                                          654.0,
+                                          17.0
+                                        ],
+                                        "key": "row-0-20",
+                                        "name": "                                                                                 ",
+                                        "role": "label"
+                                      },
+                                      {
+                                        "bounds": [
+                                          232.0,
+                                          411.0,
+                                          654.0,
+                                          17.0
+                                        ],
+                                        "key": "row-0-21",
+                                        "name": "                                                                                 ",
+                                        "role": "label"
+                                      },
+                                      {
+                                        "bounds": [
+                                          232.0,
+                                          428.0,
+                                          654.0,
+                                          17.0
+                                        ],
+                                        "key": "row-0-22",
+                                        "name": "                                                                                 ",
+                                        "role": "label"
+                                      },
+                                      {
+                                        "bounds": [
+                                          232.0,
+                                          445.0,
+                                          654.0,
+                                          17.0
+                                        ],
+                                        "key": "row-0-23",
+                                        "name": "                                                                                 ",
+                                        "role": "label"
+                                      },
+                                      {
+                                        "bounds": [
+                                          232.0,
+                                          462.0,
+                                          654.0,
+                                          17.0
+                                        ],
+                                        "key": "row-0-24",
+                                        "name": "                                                                                 ",
+                                        "role": "label"
+                                      },
+                                      {
+                                        "bounds": [
+                                          232.0,
+                                          479.0,
+                                          654.0,
+                                          17.0
+                                        ],
+                                        "key": "row-0-25",
+                                        "name": "                                                                                 ",
+                                        "role": "label"
+                                      },
+                                      {
+                                        "bounds": [
+                                          232.0,
+                                          496.0,
+                                          654.0,
+                                          17.0
+                                        ],
+                                        "key": "row-0-26",
+                                        "name": "                                                                                 ",
+                                        "role": "label"
+                                      },
+                                      {
+                                        "bounds": [
+                                          232.0,
+                                          513.0,
+                                          654.0,
+                                          17.0
+                                        ],
+                                        "key": "row-0-27",
+                                        "name": "                                                                                 ",
+                                        "role": "label"
+                                      },
+                                      {
+                                        "bounds": [
+                                          473.1,
+                                          54.0,
+                                          8.0,
+                                          17.0
+                                        ],
+                                        "children": [
+                                          {
+                                            "bounds": [
+                                              473.1,
+                                              54.0,
+                                              8.0,
+                                              17.0
+                                            ],
+                                            "name": " ",
+                                            "role": "label"
+                                          }
+                                        ],
+                                        "key": "caret-0",
+                                        "role": "group"
+                                      },
+                                      {
+                                        "bounds": [
+                                          473.1,
+                                          54.0,
+                                          8.0,
+                                          17.0
+                                        ],
+                                        "key": "ime-0",
+                                        "role": "group"
+                                      }
+                                    ],
+                                    "key": "grid-0",
+                                    "role": "group"
+                                  }
+                                ],
+                                "key": "terminal-area",
+                                "role": "group"
+                              }
+                            ],
+                            "key": "card",
+                            "role": "group"
+                          }
+                        ],
+                        "key": "panes",
+                        "role": "group"
+                      }
+                    ],
+                    "key": "body",
+                    "role": "group"
+                  },
+                  {
+                    "bounds": [
+                      221.0,
+                      0.0,
+                      6.0,
+                      560.0
+                    ],
+                    "key": "sidebar-resize-handle",
+                    "name": "Drag to resize sidebar (double-click to reset)",
+                    "role": "group"
+                  }
+                ],
+                "key": "main",
+                "role": "group"
+              }
+            ],
+            "key": "root",
+            "role": "group"
+          }
+        ],
+        "key": "kit-root",
+        "role": "group"
+      },
+      {
+        "bounds": [
+          0.0,
+          0.0,
+          1.0,
+          1.0
+        ],
+        "role": "status",
+        "states": [
+          "live-polite"
+        ]
+      }
+    ],
+    "name": "rafaelporto@Mac-Pro-de-Rafael:~/Documents/Developer/Desktop/kern-terminal",
+    "role": "window"
+  },
+  "anim_t": 0.0,
+  "animating": false,
+  "dark_system": false,
+  "elements": [
+    {
+      "backdropBlur": 0.0,
+      "baseline": 26.0,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "kit-root",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root",
+      "radius": 0.0,
+      "rect": [
+        0.0,
+        0.0,
+        900.0,
+        560.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 26.0,
+      "blur": 0.0,
+      "fill": "#eceef4e0",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "root",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root",
+      "radius": 0.0,
+      "rect": [
+        0.0,
+        0.0,
+        900.0,
+        560.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 26.0,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "main",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/main",
+      "radius": 0.0,
+      "rect": [
+        0.0,
+        0.0,
+        900.0,
+        560.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 26.0,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "sidebar",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/main/sidebar",
+      "radius": 0.0,
+      "rect": [
+        0.0,
+        0.0,
+        224.0,
+        560.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 26.0,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "sidebar-top",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/main/sidebar/sidebar-top",
+      "radius": 0.0,
+      "rect": [
+        0.0,
+        0.0,
+        224.0,
+        46.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "traffic-space",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/main/sidebar/sidebar-top/traffic-space",
+      "radius": 0.0,
+      "rect": [
+        0.0,
+        26.0,
+        82.0,
+        0.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/main/sidebar/sidebar-top/#1",
+      "radius": 0.0,
+      "rect": [
+        82.0,
+        26.0,
+        74.0,
+        0.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 33.25,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/main/sidebar/sidebar-top/#2",
+      "radius": 0.0,
+      "rect": [
+        156.0,
+        12.0,
+        60.0,
+        28.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 33.25,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "help": "Hide sidebar (⌘B)",
+      "inert": false,
+      "key": "sidebar-toggle",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/main/sidebar/sidebar-top/#2/sidebar-toggle",
+      "radius": 7.0,
+      "rect": [
+        156.0,
+        12.0,
+        28.0,
+        28.0
+      ],
+      "role": "button",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "color": "#6e6e78ff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/main/sidebar/sidebar-top/#2/sidebar-toggle/#0",
+      "radius": 0.0,
+      "rect": [
+        162.75,
+        18.75,
+        14.5,
+        14.5
+      ],
+      "role": "icon",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 32.75,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "help": "New tab (⌘T)",
+      "inert": false,
+      "key": "tab-new",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/main/sidebar/sidebar-top/#2/tab-new",
+      "radius": 7.0,
+      "rect": [
+        188.0,
+        12.0,
+        28.0,
+        28.0
+      ],
+      "role": "button",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "color": "#6e6e78ff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/main/sidebar/sidebar-top/#2/tab-new/#0",
+      "radius": 0.0,
+      "rect": [
+        195.25,
+        19.25,
+        13.5,
+        13.5
+      ],
+      "role": "icon",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 64.81,
+      "blur": 0.0,
+      "clips": true,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "sidebar-list",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/main/sidebar/sidebar-list",
+      "radius": 0.0,
+      "rect": [
+        0.0,
+        46.0,
+        224.0,
+        478.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 64.81,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "sidebar-section-sessions",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/main/sidebar/sidebar-list/sidebar-section-sessions",
+      "radius": 0.0,
+      "rect": [
+        8.0,
+        50.0,
+        208.0,
+        57.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 64.81,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "sidebar-section-sessions-heading",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/main/sidebar/sidebar-list/sidebar-section-sessions/sidebar-section-sessions-heading",
+      "radius": 0.0,
+      "rect": [
+        8.0,
+        50.0,
+        208.0,
+        22.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 64.81,
+      "blur": 0.0,
+      "color": "#6e6e78ff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/main/sidebar/sidebar-list/sidebar-section-sessions/sidebar-section-sessions-heading/#0",
+      "radius": 0.0,
+      "rect": [
+        18.0,
+        53.81,
+        50.28,
+        14.38
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "Sessions",
+      "textSize": [
+        50.28,
+        14.38
+      ],
+      "textStyle": {
+        "family": "Inter",
+        "italic": false,
+        "lineHeight": 14.38,
+        "size": 11.5,
+        "tracking": 0.0,
+        "weight": 650.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 64.81,
+      "blur": 0.0,
+      "color": "#a3a3adff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/main/sidebar/sidebar-list/sidebar-section-sessions/sidebar-section-sessions-heading/#1",
+      "radius": 0.0,
+      "rect": [
+        73.28,
+        53.81,
+        4.77,
+        14.38
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "1",
+      "textSize": [
+        4.77,
+        14.38
+      ],
+      "textStyle": {
+        "family": "Inter",
+        "italic": false,
+        "lineHeight": 14.38,
+        "size": 11.5,
+        "tracking": 0.0,
+        "weight": 500.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/main/sidebar/sidebar-list/sidebar-section-sessions/sidebar-section-sessions-heading/#2",
+      "radius": 0.0,
+      "rect": [
+        83.05,
+        61.0,
+        122.95,
+        0.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 100.0,
+      "blur": 0.0,
+      "borderColor": "#00000000",
+      "fill": "#ffffffff",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "help": "kern-terminal",
+      "inert": false,
+      "key": "sidebar-tab-0",
+      "label": "kern-terminal",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/main/sidebar/sidebar-list/sidebar-section-sessions/sidebar-tab-0",
+      "radius": 8.0,
+      "rect": [
+        8.0,
+        75.0,
+        208.0,
+        32.0
+      ],
+      "role": "button",
+      "scale": 1.0,
+      "shadows": [
+        {
+          "blur": 3.0,
+          "color": "#0000000f",
+          "inset": false,
+          "spread": 0.0,
+          "x": 0.0,
+          "y": 1.0
+        }
+      ]
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 100.0,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/main/sidebar/sidebar-list/sidebar-section-sessions/sidebar-tab-0/#0",
+      "radius": 0.0,
+      "rect": [
+        18.0,
+        82.0,
+        188.0,
+        18.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "sidebar-app-icon-0-stack",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/main/sidebar/sidebar-list/sidebar-section-sessions/sidebar-tab-0/#0/sidebar-app-icon-0-stack",
+      "radius": 0.0,
+      "rect": [
+        18.0,
+        82.0,
+        18.0,
+        18.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "borderColor": "#ffffff59",
+      "fill": "#00000012",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "sidebar-app-icon-0",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/main/sidebar/sidebar-list/sidebar-section-sessions/sidebar-tab-0/#0/sidebar-app-icon-0-stack/sidebar-app-icon-0",
+      "radius": 5.5,
+      "rect": [
+        18.0,
+        82.0,
+        18.0,
+        18.0
+      ],
+      "role": "group",
+      "scale": 1.0,
+      "shadows": [
+        {
+          "blur": 2.0,
+          "color": "#0000001a",
+          "inset": false,
+          "spread": 0.0,
+          "x": 0.0,
+          "y": 1.0
+        }
+      ]
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 96.75,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "sidebar-app-icon-0-glyph-shell",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/main/sidebar/sidebar-list/sidebar-section-sessions/sidebar-tab-0/#0/sidebar-app-icon-0-stack/sidebar-app-icon-0/sidebar-app-icon-0-glyph-shell",
+      "radius": 0.0,
+      "rect": [
+        18.0,
+        82.0,
+        18.0,
+        18.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "color": "#0000009e",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/main/sidebar/sidebar-list/sidebar-section-sessions/sidebar-tab-0/#0/sidebar-app-icon-0-stack/sidebar-app-icon-0/sidebar-app-icon-0-glyph-shell/#0",
+      "radius": 0.0,
+      "rect": [
+        21.25,
+        85.25,
+        11.5,
+        11.5
+      ],
+      "role": "icon",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 95.38,
+      "blur": 0.0,
+      "color": "#1d1d1fff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/main/sidebar/sidebar-list/sidebar-section-sessions/sidebar-tab-0/#0/#1",
+      "radius": 0.0,
+      "rect": [
+        44.0,
+        82.88,
+        131.8,
+        16.25
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "kern-terminal",
+      "textSize": [
+        85.45,
+        16.25
+      ],
+      "textStyle": {
+        "family": "Inter",
+        "italic": false,
+        "lineHeight": 16.25,
+        "size": 13.0,
+        "tracking": 0.0,
+        "weight": 600.0
+      },
+      "truncate": true
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 94.63,
+      "blur": 0.0,
+      "color": "#a3a3adff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/main/sidebar/sidebar-list/sidebar-section-sessions/sidebar-tab-0/#0/#2",
+      "radius": 0.0,
+      "rect": [
+        183.8,
+        84.13,
+        22.2,
+        13.75
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "now",
+      "textSize": [
+        22.2,
+        13.75
+      ],
+      "textStyle": {
+        "family": "Inter",
+        "italic": false,
+        "lineHeight": 13.75,
+        "size": 11.0,
+        "tracking": 0.0,
+        "weight": 430.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 545.63,
+      "blur": 0.0,
+      "borderColor": "#0000000f",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "sidebar-footer",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/main/sidebar/sidebar-footer",
+      "radius": 0.0,
+      "rect": [
+        0.0,
+        524.0,
+        224.0,
+        36.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 545.63,
+      "blur": 0.0,
+      "color": "#a3a3adff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/main/sidebar/sidebar-footer/#0",
+      "radius": 0.0,
+      "rect": [
+        10.0,
+        535.13,
+        47.77,
+        13.75
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "1 session",
+      "textSize": [
+        47.77,
+        13.75
+      ],
+      "textStyle": {
+        "family": "Inter",
+        "italic": false,
+        "lineHeight": 13.75,
+        "size": 11.0,
+        "tracking": 0.0,
+        "weight": 430.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/main/sidebar/sidebar-footer/#1",
+      "radius": 0.0,
+      "rect": [
+        57.77,
+        542.0,
+        128.23,
+        0.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 549.0,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "help": "Settings (⌘,)",
+      "inert": false,
+      "key": "tab-settings",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/main/sidebar/sidebar-footer/tab-settings",
+      "radius": 7.0,
+      "rect": [
+        186.0,
+        528.0,
+        28.0,
+        28.0
+      ],
+      "role": "button",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "color": "#6e6e78ff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/main/sidebar/sidebar-footer/tab-settings/#0",
+      "radius": 0.0,
+      "rect": [
+        193.0,
+        535.0,
+        14.0,
+        14.0
+      ],
+      "role": "icon",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 35.0,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "body",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/main/body",
+      "radius": 0.0,
+      "rect": [
+        224.0,
+        0.0,
+        676.0,
+        560.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 35.0,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "panes",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/main/body/panes",
+      "radius": 0.0,
+      "rect": [
+        224.0,
+        6.0,
+        670.0,
+        548.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 35.0,
+      "blur": 0.0,
+      "borderColor": "#0000000f",
+      "clips": true,
+      "fill": "#fffffff2",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "card",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/main/body/panes/card",
+      "radius": 10.0,
+      "rect": [
+        224.0,
+        6.0,
+        670.0,
+        548.0
+      ],
+      "role": "group",
+      "scale": 1.0,
+      "shadows": [
+        {
+          "blur": 8.0,
+          "color": "#00000008",
+          "inset": false,
+          "spread": 0.0,
+          "x": 0.0,
+          "y": 2.0
+        },
+        {
+          "blur": 3.0,
+          "color": "#0000000f",
+          "inset": false,
+          "spread": 0.0,
+          "x": 0.0,
+          "y": 1.0
+        }
+      ]
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 35.0,
+      "blur": 0.0,
+      "borderColor": "#0000000f",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "session-header",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/main/body/panes/card/session-header",
+      "radius": 0.0,
+      "rect": [
+        224.0,
+        6.0,
+        670.0,
+        40.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 35.0,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "session-header-left",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/main/body/panes/card/session-header/session-header-left",
+      "radius": 0.0,
+      "rect": [
+        238.0,
+        17.0,
+        642.0,
+        18.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "borderColor": "#ffffff59",
+      "fill": "#00000012",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "header-app-icon",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/main/body/panes/card/session-header/session-header-left/header-app-icon",
+      "radius": 5.5,
+      "rect": [
+        238.0,
+        17.0,
+        18.0,
+        18.0
+      ],
+      "role": "group",
+      "scale": 1.0,
+      "shadows": [
+        {
+          "blur": 2.0,
+          "color": "#0000001a",
+          "inset": false,
+          "spread": 0.0,
+          "x": 0.0,
+          "y": 1.0
+        }
+      ]
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 31.75,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "header-app-icon-glyph-shell",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/main/body/panes/card/session-header/session-header-left/header-app-icon/header-app-icon-glyph-shell",
+      "radius": 0.0,
+      "rect": [
+        238.0,
+        17.0,
+        18.0,
+        18.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "color": "#0000009e",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/main/body/panes/card/session-header/session-header-left/header-app-icon/header-app-icon-glyph-shell/#0",
+      "radius": 0.0,
+      "rect": [
+        241.25,
+        20.25,
+        11.5,
+        11.5
+      ],
+      "role": "icon",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 30.38,
+      "blur": 0.0,
+      "color": "#1d1d1fff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/main/body/panes/card/session-header/session-header-left/#1",
+      "radius": 0.0,
+      "rect": [
+        264.0,
+        17.88,
+        85.45,
+        16.25
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "kern-terminal",
+      "textSize": [
+        85.45,
+        16.25
+      ],
+      "textStyle": {
+        "family": "Inter",
+        "italic": false,
+        "lineHeight": 16.25,
+        "size": 13.0,
+        "tracking": 0.0,
+        "weight": 600.0
+      },
+      "truncate": true
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 30.0,
+      "blur": 0.0,
+      "color": "#6e6e78ff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/main/body/panes/card/session-header/session-header-left/#2",
+      "radius": 0.0,
+      "rect": [
+        357.45,
+        18.5,
+        522.55,
+        15.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "~/Documents/Developer/Desktop/kern-terminal",
+      "textSize": [
+        274.47,
+        15.0
+      ],
+      "textStyle": {
+        "family": "Inter",
+        "italic": false,
+        "lineHeight": 15.0,
+        "size": 12.0,
+        "tracking": 0.0,
+        "weight": 420.0
+      },
+      "truncate": true
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 67.5,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "terminal-area",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/main/body/panes/card/terminal-area",
+      "radius": 0.0,
+      "rect": [
+        224.0,
+        46.0,
+        670.0,
+        508.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 67.5,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "grid-0",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/main/body/panes/card/terminal-area/grid-0",
+      "radius": 0.0,
+      "rect": [
+        232.0,
+        54.0,
+        654.0,
+        492.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 67.5,
+      "blur": 0.0,
+      "color": "#ffffffff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "row-0-0",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/main/body/panes/card/terminal-area/grid-0/row-0-0",
+      "radius": 0.0,
+      "rect": [
+        232.0,
+        54.0,
+        654.0,
+        17.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "➜  kern-terminal git:(main) ✗                                                    ",
+      "textSize": [
+        650.93,
+        17.0
+      ],
+      "textStyle": {
+        "family": "Menlo",
+        "italic": false,
+        "lineHeight": 17.0,
+        "size": 13.0,
+        "tracking": 0.0,
+        "weight": 400.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 84.5,
+      "blur": 0.0,
+      "color": "#ffffffff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "row-0-1",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/main/body/panes/card/terminal-area/grid-0/row-0-1",
+      "radius": 0.0,
+      "rect": [
+        232.0,
+        71.0,
+        654.0,
+        17.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "                                                                                 ",
+      "textSize": [
+        650.93,
+        17.0
+      ],
+      "textStyle": {
+        "family": ".SF NS Mono",
+        "italic": false,
+        "lineHeight": 17.0,
+        "size": 13.0,
+        "tracking": 0.0,
+        "weight": 400.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 101.5,
+      "blur": 0.0,
+      "color": "#ffffffff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "row-0-2",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/main/body/panes/card/terminal-area/grid-0/row-0-2",
+      "radius": 0.0,
+      "rect": [
+        232.0,
+        88.0,
+        654.0,
+        17.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "                                                                                 ",
+      "textSize": [
+        650.93,
+        17.0
+      ],
+      "textStyle": {
+        "family": ".SF NS Mono",
+        "italic": false,
+        "lineHeight": 17.0,
+        "size": 13.0,
+        "tracking": 0.0,
+        "weight": 400.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 118.5,
+      "blur": 0.0,
+      "color": "#ffffffff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "row-0-3",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/main/body/panes/card/terminal-area/grid-0/row-0-3",
+      "radius": 0.0,
+      "rect": [
+        232.0,
+        105.0,
+        654.0,
+        17.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "                                                                                 ",
+      "textSize": [
+        650.93,
+        17.0
+      ],
+      "textStyle": {
+        "family": ".SF NS Mono",
+        "italic": false,
+        "lineHeight": 17.0,
+        "size": 13.0,
+        "tracking": 0.0,
+        "weight": 400.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 135.5,
+      "blur": 0.0,
+      "color": "#ffffffff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "row-0-4",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/main/body/panes/card/terminal-area/grid-0/row-0-4",
+      "radius": 0.0,
+      "rect": [
+        232.0,
+        122.0,
+        654.0,
+        17.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "                                                                                 ",
+      "textSize": [
+        650.93,
+        17.0
+      ],
+      "textStyle": {
+        "family": ".SF NS Mono",
+        "italic": false,
+        "lineHeight": 17.0,
+        "size": 13.0,
+        "tracking": 0.0,
+        "weight": 400.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 152.5,
+      "blur": 0.0,
+      "color": "#ffffffff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "row-0-5",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/main/body/panes/card/terminal-area/grid-0/row-0-5",
+      "radius": 0.0,
+      "rect": [
+        232.0,
+        139.0,
+        654.0,
+        17.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "                                                                                 ",
+      "textSize": [
+        650.93,
+        17.0
+      ],
+      "textStyle": {
+        "family": ".SF NS Mono",
+        "italic": false,
+        "lineHeight": 17.0,
+        "size": 13.0,
+        "tracking": 0.0,
+        "weight": 400.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 169.5,
+      "blur": 0.0,
+      "color": "#ffffffff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "row-0-6",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/main/body/panes/card/terminal-area/grid-0/row-0-6",
+      "radius": 0.0,
+      "rect": [
+        232.0,
+        156.0,
+        654.0,
+        17.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "                                                                                 ",
+      "textSize": [
+        650.93,
+        17.0
+      ],
+      "textStyle": {
+        "family": ".SF NS Mono",
+        "italic": false,
+        "lineHeight": 17.0,
+        "size": 13.0,
+        "tracking": 0.0,
+        "weight": 400.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 186.5,
+      "blur": 0.0,
+      "color": "#ffffffff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "row-0-7",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/main/body/panes/card/terminal-area/grid-0/row-0-7",
+      "radius": 0.0,
+      "rect": [
+        232.0,
+        173.0,
+        654.0,
+        17.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "                                                                                 ",
+      "textSize": [
+        650.93,
+        17.0
+      ],
+      "textStyle": {
+        "family": ".SF NS Mono",
+        "italic": false,
+        "lineHeight": 17.0,
+        "size": 13.0,
+        "tracking": 0.0,
+        "weight": 400.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 203.5,
+      "blur": 0.0,
+      "color": "#ffffffff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "row-0-8",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/main/body/panes/card/terminal-area/grid-0/row-0-8",
+      "radius": 0.0,
+      "rect": [
+        232.0,
+        190.0,
+        654.0,
+        17.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "                                                                                 ",
+      "textSize": [
+        650.93,
+        17.0
+      ],
+      "textStyle": {
+        "family": ".SF NS Mono",
+        "italic": false,
+        "lineHeight": 17.0,
+        "size": 13.0,
+        "tracking": 0.0,
+        "weight": 400.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 220.5,
+      "blur": 0.0,
+      "color": "#ffffffff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "row-0-9",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/main/body/panes/card/terminal-area/grid-0/row-0-9",
+      "radius": 0.0,
+      "rect": [
+        232.0,
+        207.0,
+        654.0,
+        17.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "                                                                                 ",
+      "textSize": [
+        650.93,
+        17.0
+      ],
+      "textStyle": {
+        "family": ".SF NS Mono",
+        "italic": false,
+        "lineHeight": 17.0,
+        "size": 13.0,
+        "tracking": 0.0,
+        "weight": 400.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 237.5,
+      "blur": 0.0,
+      "color": "#ffffffff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "row-0-10",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/main/body/panes/card/terminal-area/grid-0/row-0-10",
+      "radius": 0.0,
+      "rect": [
+        232.0,
+        224.0,
+        654.0,
+        17.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "                                                                                 ",
+      "textSize": [
+        650.93,
+        17.0
+      ],
+      "textStyle": {
+        "family": ".SF NS Mono",
+        "italic": false,
+        "lineHeight": 17.0,
+        "size": 13.0,
+        "tracking": 0.0,
+        "weight": 400.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 254.5,
+      "blur": 0.0,
+      "color": "#ffffffff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "row-0-11",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/main/body/panes/card/terminal-area/grid-0/row-0-11",
+      "radius": 0.0,
+      "rect": [
+        232.0,
+        241.0,
+        654.0,
+        17.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "                                                                                 ",
+      "textSize": [
+        650.93,
+        17.0
+      ],
+      "textStyle": {
+        "family": ".SF NS Mono",
+        "italic": false,
+        "lineHeight": 17.0,
+        "size": 13.0,
+        "tracking": 0.0,
+        "weight": 400.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 271.5,
+      "blur": 0.0,
+      "color": "#ffffffff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "row-0-12",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/main/body/panes/card/terminal-area/grid-0/row-0-12",
+      "radius": 0.0,
+      "rect": [
+        232.0,
+        258.0,
+        654.0,
+        17.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "                                                                                 ",
+      "textSize": [
+        650.93,
+        17.0
+      ],
+      "textStyle": {
+        "family": ".SF NS Mono",
+        "italic": false,
+        "lineHeight": 17.0,
+        "size": 13.0,
+        "tracking": 0.0,
+        "weight": 400.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 288.5,
+      "blur": 0.0,
+      "color": "#ffffffff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "row-0-13",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/main/body/panes/card/terminal-area/grid-0/row-0-13",
+      "radius": 0.0,
+      "rect": [
+        232.0,
+        275.0,
+        654.0,
+        17.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "                                                                                 ",
+      "textSize": [
+        650.93,
+        17.0
+      ],
+      "textStyle": {
+        "family": ".SF NS Mono",
+        "italic": false,
+        "lineHeight": 17.0,
+        "size": 13.0,
+        "tracking": 0.0,
+        "weight": 400.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 305.5,
+      "blur": 0.0,
+      "color": "#ffffffff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "row-0-14",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/main/body/panes/card/terminal-area/grid-0/row-0-14",
+      "radius": 0.0,
+      "rect": [
+        232.0,
+        292.0,
+        654.0,
+        17.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "                                                                                 ",
+      "textSize": [
+        650.93,
+        17.0
+      ],
+      "textStyle": {
+        "family": ".SF NS Mono",
+        "italic": false,
+        "lineHeight": 17.0,
+        "size": 13.0,
+        "tracking": 0.0,
+        "weight": 400.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 322.5,
+      "blur": 0.0,
+      "color": "#ffffffff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "row-0-15",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/main/body/panes/card/terminal-area/grid-0/row-0-15",
+      "radius": 0.0,
+      "rect": [
+        232.0,
+        309.0,
+        654.0,
+        17.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "                                                                                 ",
+      "textSize": [
+        650.93,
+        17.0
+      ],
+      "textStyle": {
+        "family": ".SF NS Mono",
+        "italic": false,
+        "lineHeight": 17.0,
+        "size": 13.0,
+        "tracking": 0.0,
+        "weight": 400.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 339.5,
+      "blur": 0.0,
+      "color": "#ffffffff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "row-0-16",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/main/body/panes/card/terminal-area/grid-0/row-0-16",
+      "radius": 0.0,
+      "rect": [
+        232.0,
+        326.0,
+        654.0,
+        17.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "                                                                                 ",
+      "textSize": [
+        650.93,
+        17.0
+      ],
+      "textStyle": {
+        "family": ".SF NS Mono",
+        "italic": false,
+        "lineHeight": 17.0,
+        "size": 13.0,
+        "tracking": 0.0,
+        "weight": 400.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 356.5,
+      "blur": 0.0,
+      "color": "#ffffffff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "row-0-17",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/main/body/panes/card/terminal-area/grid-0/row-0-17",
+      "radius": 0.0,
+      "rect": [
+        232.0,
+        343.0,
+        654.0,
+        17.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "                                                                                 ",
+      "textSize": [
+        650.93,
+        17.0
+      ],
+      "textStyle": {
+        "family": ".SF NS Mono",
+        "italic": false,
+        "lineHeight": 17.0,
+        "size": 13.0,
+        "tracking": 0.0,
+        "weight": 400.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 373.5,
+      "blur": 0.0,
+      "color": "#ffffffff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "row-0-18",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/main/body/panes/card/terminal-area/grid-0/row-0-18",
+      "radius": 0.0,
+      "rect": [
+        232.0,
+        360.0,
+        654.0,
+        17.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "                                                                                 ",
+      "textSize": [
+        650.93,
+        17.0
+      ],
+      "textStyle": {
+        "family": ".SF NS Mono",
+        "italic": false,
+        "lineHeight": 17.0,
+        "size": 13.0,
+        "tracking": 0.0,
+        "weight": 400.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 390.5,
+      "blur": 0.0,
+      "color": "#ffffffff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "row-0-19",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/main/body/panes/card/terminal-area/grid-0/row-0-19",
+      "radius": 0.0,
+      "rect": [
+        232.0,
+        377.0,
+        654.0,
+        17.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "                                                                                 ",
+      "textSize": [
+        650.93,
+        17.0
+      ],
+      "textStyle": {
+        "family": ".SF NS Mono",
+        "italic": false,
+        "lineHeight": 17.0,
+        "size": 13.0,
+        "tracking": 0.0,
+        "weight": 400.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 407.5,
+      "blur": 0.0,
+      "color": "#ffffffff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "row-0-20",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/main/body/panes/card/terminal-area/grid-0/row-0-20",
+      "radius": 0.0,
+      "rect": [
+        232.0,
+        394.0,
+        654.0,
+        17.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "                                                                                 ",
+      "textSize": [
+        650.93,
+        17.0
+      ],
+      "textStyle": {
+        "family": ".SF NS Mono",
+        "italic": false,
+        "lineHeight": 17.0,
+        "size": 13.0,
+        "tracking": 0.0,
+        "weight": 400.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 424.5,
+      "blur": 0.0,
+      "color": "#ffffffff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "row-0-21",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/main/body/panes/card/terminal-area/grid-0/row-0-21",
+      "radius": 0.0,
+      "rect": [
+        232.0,
+        411.0,
+        654.0,
+        17.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "                                                                                 ",
+      "textSize": [
+        650.93,
+        17.0
+      ],
+      "textStyle": {
+        "family": ".SF NS Mono",
+        "italic": false,
+        "lineHeight": 17.0,
+        "size": 13.0,
+        "tracking": 0.0,
+        "weight": 400.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 441.5,
+      "blur": 0.0,
+      "color": "#ffffffff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "row-0-22",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/main/body/panes/card/terminal-area/grid-0/row-0-22",
+      "radius": 0.0,
+      "rect": [
+        232.0,
+        428.0,
+        654.0,
+        17.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "                                                                                 ",
+      "textSize": [
+        650.93,
+        17.0
+      ],
+      "textStyle": {
+        "family": ".SF NS Mono",
+        "italic": false,
+        "lineHeight": 17.0,
+        "size": 13.0,
+        "tracking": 0.0,
+        "weight": 400.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 458.5,
+      "blur": 0.0,
+      "color": "#ffffffff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "row-0-23",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/main/body/panes/card/terminal-area/grid-0/row-0-23",
+      "radius": 0.0,
+      "rect": [
+        232.0,
+        445.0,
+        654.0,
+        17.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "                                                                                 ",
+      "textSize": [
+        650.93,
+        17.0
+      ],
+      "textStyle": {
+        "family": ".SF NS Mono",
+        "italic": false,
+        "lineHeight": 17.0,
+        "size": 13.0,
+        "tracking": 0.0,
+        "weight": 400.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 475.5,
+      "blur": 0.0,
+      "color": "#ffffffff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "row-0-24",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/main/body/panes/card/terminal-area/grid-0/row-0-24",
+      "radius": 0.0,
+      "rect": [
+        232.0,
+        462.0,
+        654.0,
+        17.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "                                                                                 ",
+      "textSize": [
+        650.93,
+        17.0
+      ],
+      "textStyle": {
+        "family": ".SF NS Mono",
+        "italic": false,
+        "lineHeight": 17.0,
+        "size": 13.0,
+        "tracking": 0.0,
+        "weight": 400.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 492.5,
+      "blur": 0.0,
+      "color": "#ffffffff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "row-0-25",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/main/body/panes/card/terminal-area/grid-0/row-0-25",
+      "radius": 0.0,
+      "rect": [
+        232.0,
+        479.0,
+        654.0,
+        17.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "                                                                                 ",
+      "textSize": [
+        650.93,
+        17.0
+      ],
+      "textStyle": {
+        "family": ".SF NS Mono",
+        "italic": false,
+        "lineHeight": 17.0,
+        "size": 13.0,
+        "tracking": 0.0,
+        "weight": 400.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 509.5,
+      "blur": 0.0,
+      "color": "#ffffffff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "row-0-26",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/main/body/panes/card/terminal-area/grid-0/row-0-26",
+      "radius": 0.0,
+      "rect": [
+        232.0,
+        496.0,
+        654.0,
+        17.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "                                                                                 ",
+      "textSize": [
+        650.93,
+        17.0
+      ],
+      "textStyle": {
+        "family": ".SF NS Mono",
+        "italic": false,
+        "lineHeight": 17.0,
+        "size": 13.0,
+        "tracking": 0.0,
+        "weight": 400.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 526.5,
+      "blur": 0.0,
+      "color": "#ffffffff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "row-0-27",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/main/body/panes/card/terminal-area/grid-0/row-0-27",
+      "radius": 0.0,
+      "rect": [
+        232.0,
+        513.0,
+        654.0,
+        17.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "                                                                                 ",
+      "textSize": [
+        650.93,
+        17.0
+      ],
+      "textStyle": {
+        "family": ".SF NS Mono",
+        "italic": false,
+        "lineHeight": 17.0,
+        "size": 13.0,
+        "tracking": 0.0,
+        "weight": 400.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 67.5,
+      "blur": 0.0,
+      "color": "#ffffffff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "probe-0",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 0.0,
+      "path": "kit-root/root/main/body/panes/card/terminal-area/grid-0/probe-0",
+      "radius": 0.0,
+      "rect": [
+        232.0,
+        54.0,
+        514.31,
+        17.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "MMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMM",
+      "textSize": [
+        514.31,
+        17.0
+      ],
+      "textStyle": {
+        "family": ".SF NS Mono",
+        "italic": false,
+        "lineHeight": 17.0,
+        "size": 13.0,
+        "tracking": 0.0,
+        "weight": 400.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 67.5,
+      "blur": 0.0,
+      "clips": true,
+      "fill": "#1d1d1fff",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "caret-0",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/main/body/panes/card/terminal-area/grid-0/caret-0",
+      "radius": 0.0,
+      "rect": [
+        473.09,
+        54.0,
+        8.04,
+        17.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 67.5,
+      "blur": 0.0,
+      "color": "#ffffffff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/main/body/panes/card/terminal-area/grid-0/caret-0/#0",
+      "radius": 0.0,
+      "rect": [
+        473.09,
+        54.0,
+        8.04,
+        17.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": " ",
+      "textSize": [
+        8.04,
+        17.0
+      ],
+      "textStyle": {
+        "family": ".SF NS Mono",
+        "italic": false,
+        "lineHeight": 17.0,
+        "size": 13.0,
+        "tracking": 0.0,
+        "weight": 400.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "ime-0",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/main/body/panes/card/terminal-area/grid-0/ime-0",
+      "radius": 0.0,
+      "rect": [
+        473.09,
+        54.0,
+        8.04,
+        17.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "help": "Drag to resize sidebar (double-click to reset)",
+      "inert": false,
+      "key": "sidebar-resize-handle",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/root/main/sidebar-resize-handle",
+      "radius": 0.0,
+      "rect": [
+        221.0,
+        0.0,
+        6.0,
+        560.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    }
+  ],
+  "imeArea": [
+    473.0,
+    54.0,
+    8.0,
+    17.0
+  ],
+  "reduced_motion": false,
+  "scale": 2.0,
+  "t": 0.0,
+  "time_scale": 1.0,
+  "title": "rafaelporto@Mac-Pro-de-Rafael:~/Documents/Developer/Desktop/kern-terminal",
+  "viewport": [
+    900.0,
+    560.0
+  ],
+  "warnings": [],
+  "windows": [
+    {
+      "focused": false,
+      "frame": [
+        -50.0,
+        -5.0,
+        900.0,
+        560.0
+      ],
+      "key": "main",
+      "visible": true
+    },
+    {
+      "focused": true,
+      "frame": [
+        20.0,
+        7.0,
+        760.0,
+        520.0
+      ],
+      "key": "settings",
+      "visible": true
+    }
+  ]
+}

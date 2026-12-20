@@ -227,6 +227,8 @@ pub struct State {
     pub(crate) plugins: PluginManager,
     /// The local control socket the CLI talks to, when it could be started.
     pub(crate) ipc: Option<crate::ipc::Server>,
+    /// The last successfully detached session id, for the palette's reattach action.
+    pub(crate) last_detached_session: Option<String>,
     /// The open Command Palette (⌘⇧P), if any.
     pub(crate) palette: Option<CommandPaletteState>,
     /// The open plugin modal, if any.
@@ -363,6 +365,7 @@ impl State {
             applied_dark: None,
             plugins: PluginManager::new(),
             ipc: None,
+            last_detached_session: None,
             palette: None,
             plugin_modal: None,
             pending_theme_event: false,
@@ -810,7 +813,20 @@ impl State {
     }
 
     /// A pane argument from the CLI: an explicit index, else the focused pane.
-    fn ipc_pane(&self, args: &serde_json::Value) -> Result<usize, String> {
+    pub(crate) fn ipc_pane(&self, args: &serde_json::Value) -> Result<usize, String> {
+        // A stable session id resolves through every reorder, split, and restore — unlike
+        // the positional pane indexes, which is why a shell inside Kern prefers it.
+        if let Some(value) = args.get("session_id") {
+            // An explicit but malformed id must never fall through to the focused pane.
+            let Some(id) = value.as_str().filter(|id| crate::persistence::valid_id(id)) else {
+                return Err(String::from("invalid session id"));
+            };
+            return self
+                .panes
+                .iter()
+                .position(|pane| pane.session.persistent_id() == Some(id))
+                .ok_or_else(|| format!("no pane for session {id}"));
+        }
         match args.get("pane").and_then(serde_json::Value::as_u64) {
             Some(pane) if (pane as usize) < self.panes.len() => Ok(pane as usize),
             Some(pane) => Err(format!("no pane {pane}")),
@@ -852,6 +868,9 @@ impl State {
                             "weight": pane.weight,
                             "zoomed": self.zoomed == Some(id),
                             "cwd": pane.session.cwd(),
+                            "session_id": pane.session.persistent_id(),
+                            "connected": pane.session.persistent_connected(),
+                            "connecting": pane.session.persistent_connecting(),
                         })
                     })
                     .collect();
@@ -913,6 +932,11 @@ impl State {
                     .and_then(serde_json::Value::as_str)
                     .ok_or("send needs text")?;
                 let session = &mut self.panes[pane].session;
+                if session.persistent_disconnected() {
+                    return Err(String::from(
+                        "session is disconnected; reattach it instead of typing blindly",
+                    ));
+                }
                 session.acknowledge_program_status();
                 session.write(text.as_bytes());
                 Ok(json!({ "pane": pane, "bytes": text.len() }))
@@ -985,6 +1009,26 @@ impl State {
                     .block_text(id)
                     .ok_or_else(|| format!("no block {id}"))?;
                 Ok(json!({ "pane": pane, "id": id, "text": text }))
+            }
+            "detach" => {
+                let pane = self.ipc_pane(args)?;
+                let id = self.detach_pane(pane)?;
+                Ok(json!({
+                    "session_id": id,
+                    "message": format!("detached session {id}; reattach with `kern-terminal attach {id}`"),
+                }))
+            }
+            "attach" => {
+                let id = args
+                    .get("session_id")
+                    .and_then(serde_json::Value::as_str)
+                    .ok_or("attach needs a session id")?;
+                let pane = self.attach_session(id)?;
+                Ok(json!({
+                    "pane": pane,
+                    "session_id": id,
+                    "message": format!("connecting to session {id}"),
+                }))
             }
             other => Err(format!("unknown command: {other}")),
         }
@@ -1355,6 +1399,9 @@ impl State {
             self.panes.len()
         };
         if let Some(waker) = &self.waker {
+            if self.use_persistence() {
+                session.enable_persistence(None);
+            }
             let result = match argv {
                 Some(argv) => {
                     session.start_program(waker.clone(), argv, cwd.map(std::path::Path::new))
@@ -1430,9 +1477,20 @@ impl State {
         }
     }
 
+    /// Whether new terminals in this instance run through session hosts. The control
+    /// socket doubles as the single-instance marker: without it this is a second instance
+    /// or a headless scene, and persistent sessions must not attach to (or overwrite) the
+    /// first instance's state.
+    pub(crate) fn use_persistence(&self) -> bool {
+        self.config.persistent_sessions && self.config.restore_session && self.ipc.is_some()
+    }
+
     /// Starts (or restarts) one pane's shell, optionally in `cwd`.
     pub(crate) fn start_pane_shell(&mut self, index: usize, cwd: Option<&str>) {
         let shell = self.config.shell();
+        if self.use_persistence() {
+            self.panes[index].session.enable_persistence(None);
+        }
         if let Some(waker) = &self.waker
             && let Err(err) = self.panes[index].session.start_shell(
                 waker.clone(),
@@ -1503,6 +1561,21 @@ impl State {
         self.zoomed = None;
         self.fit_all();
         self.waker = waker;
+        // The persistent identity of a restored pane is part of the workspace itself, so
+        // it is enabled whether or not the shell can start yet. A duplicated id can never
+        // attach twice — the second host attach is Busy and the pane would error — so
+        // repeats degrade to fresh shells instead.
+        let persistence = self.use_persistence();
+        let mut claimed = std::collections::HashSet::new();
+        for (index, saved) in tabs.iter().flat_map(|tab| &tab.panes).enumerate() {
+            if persistence {
+                let id = saved
+                    .session_id
+                    .as_deref()
+                    .filter(|id| claimed.insert((*id).to_string()));
+                self.panes[index].session.enable_persistence(id);
+            }
+        }
         if let Some(waker) = &self.waker {
             let shell = self.config.shell();
             for (index, saved) in tabs.iter().flat_map(|tab| &tab.panes).enumerate() {
@@ -1543,7 +1616,10 @@ impl State {
 
     /// Writes the current layout for the next launch, when session restore is on.
     pub(crate) fn save_workspace(&self) {
-        if !self.config.restore_session {
+        // No control socket means a second instance or a headless scene: neither may
+        // overwrite the first instance's workspace. Tests and scenes never reach this
+        // either way.
+        if !self.config.restore_session || self.ipc.is_none() {
             return;
         }
         let workspace = crate::workspace::Workspace::from_state(self);
@@ -1650,11 +1726,16 @@ impl State {
         self.split_focused(Axis::Rows);
     }
 
-    pub(crate) fn close_pane(&mut self) {
+    /// Removes the focused pane, optionally terminating a persistent session inside it.
+    /// Detach passes `false`: the host keeps running and the id stays attachable.
+    pub(crate) fn remove_active_pane(&mut self, terminate: bool) {
         if self.panes.len() == 1 {
             return;
         }
         let closed_index = self.active;
+        if terminate {
+            self.panes[closed_index].session.terminate_persistent();
+        }
         let closed_group = self.panes[closed_index].group;
         let closed_ordinal = self.group_ordinal(closed_index).unwrap_or(0);
         if let Some(layout) = self.layouts.get_mut(&closed_group) {
@@ -1724,6 +1805,10 @@ impl State {
         self.refresh();
     }
 
+    pub(crate) fn close_pane(&mut self) {
+        self.remove_active_pane(true);
+    }
+
     /// Closes the focused pane, asking first when a command is still running in it.
     pub(crate) fn close_pane_or_confirm(&mut self) {
         if self.panes.len() == 1 {
@@ -1743,6 +1828,89 @@ impl State {
         }
         self.select_group(group);
         self.close_pane_or_confirm();
+    }
+
+    /// Detaches the pane's persistent session: the pane closes, the shell keeps running in
+    /// its host, and the id stays attachable. Transient panes, not-yet-connected mirrors,
+    /// and panes with a pending close confirmation are refused.
+    pub(crate) fn detach_pane(&mut self, index: usize) -> Result<String, String> {
+        let Some(pane) = self.panes.get(index) else {
+            return Err(String::from("no such pane"));
+        };
+        // Any pending confirmation is about positions that shift when the pane leaves.
+        if self.confirm_close.is_some() {
+            return Err(String::from("a pane has a pending close confirmation"));
+        }
+        let Some(id) = pane.session.persistent_id().map(str::to_string) else {
+            return Err(String::from("pane is not a persistent session"));
+        };
+        if !pane.session.persistent_connected() {
+            return Err(String::from("session is not connected yet"));
+        }
+        // Never leave the user looking at an empty window: a solo pane gets a fresh
+        // replacement tab first. Removal itself refocuses the neighbor.
+        if self.panes.len() == 1 {
+            self.new_tab();
+        }
+        self.focus(index);
+        if self.window_focused {
+            self.panes[index].session.send_focus(false);
+        }
+        self.remove_active_pane(false);
+        self.last_detached_session = Some(id.clone());
+        Ok(id)
+    }
+
+    /// Attaches a pane to an existing session host by id. A pane already mirroring that id
+    /// — even a failed or disconnected one — is selected instead of duplicating; a fresh
+    /// attach always opens a new tab without starting a shell.
+    pub(crate) fn attach_session(&mut self, id: &str) -> Result<usize, String> {
+        if !crate::persistence::valid_id(id) {
+            return Err(String::from("invalid session id"));
+        }
+        let Some(waker) = self.waker.clone() else {
+            return Err(String::from("app is not ready yet"));
+        };
+        if self.last_detached_session.as_deref() == Some(id) {
+            self.last_detached_session = None;
+        }
+        if let Some(index) = self
+            .panes
+            .iter()
+            .position(|pane| pane.session.persistent_id() == Some(id))
+        {
+            self.focus(index);
+            // A disconnected or still-pending mirror must genuinely reconnect — focusing
+            // alone leaves it dead — while a live or connecting pane only needs the focus.
+            let session = &self.panes[index].session;
+            let stale = session.persistent_disconnected()
+                || (session.shell_pending() && !session.persistent_connected());
+            if stale {
+                self.panes[index].selection = None;
+                self.panes[index].block_selection = None;
+                self.panes[index]
+                    .session
+                    .attach_persistent(id, waker)
+                    .map_err(|err| format!("could not attach: {err}"))?;
+            } else {
+                self.panes[index].session.start_pending();
+            }
+            return Ok(index);
+        }
+        let group = self.next_group;
+        self.next_group += 1;
+        // A bare new tab: no shell, no fallback — the pane only ever mirrors this host.
+        let held = self.waker.take();
+        self.open_pane_spawn(group, None, None, true, Axis::Columns);
+        self.waker = held;
+        let index = self.active;
+        self.panes[index]
+            .session
+            .attach_persistent(id, waker)
+            .map_err(|err| format!("could not attach: {err}"))?;
+        self.pending_plugin_events
+            .push((String::from("tab_open"), serde_json::json!({ "id": group })));
+        Ok(index)
     }
 
     /// Closes the pane the confirmation was about.

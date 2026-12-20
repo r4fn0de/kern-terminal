@@ -248,60 +248,74 @@ fn pane_header(s: &State, index: usize, dark: bool, header_pal: ChromePalette) -
     }
 
     if active {
-        let width = pane.grid[2];
-        let show_right = width >= 178.0;
-        let show_below = width >= 144.0;
-        let show_zoom = width >= 110.0;
-        let ink = header_pal.text_muted;
-        if show_right {
-            header = header.child(action_button(
-                format!("pane-split-right-{index}"),
-                "Split pane right",
-                "Split right (⌘D)",
-                split_right_icon(ink),
-                header_pal,
-                focus_then(index, State::split),
-            ));
+        for button in pane_actions(s, index, header_pal, pane.grid[2], true) {
+            header = header.child(button);
         }
-        if show_below {
-            header = header.child(action_button(
-                format!("pane-split-below-{index}"),
-                "Split pane below",
-                "Split below (⌘⇧D)",
-                split_below_icon(ink),
-                header_pal,
-                focus_then(index, State::split_below),
-            ));
-        }
-        if show_zoom {
-            let zoomed = s.zoomed == Some(index);
-            header = header.child(action_button(
-                format!("pane-zoom-{index}"),
-                if zoomed { "Restore pane" } else { "Zoom pane" },
-                if zoomed {
-                    "Restore split (⌘⇧Enter)"
-                } else {
-                    "Zoom pane (⌘⇧Enter)"
-                },
-                if zoomed {
-                    restore_icon(ink)
-                } else {
-                    zoom_icon(ink)
-                },
-                header_pal,
-                focus_then(index, State::toggle_zoom),
-            ));
-        }
-        header = header.child(action_button(
-            format!("pane-close-{index}"),
-            "Close pane",
-            "Close pane (⌘W)",
-            close_icon(10.0, ink),
-            header_pal,
-            focus_then(index, State::close_pane_or_confirm),
-        ));
     }
     header
+}
+
+/// The split, zoom and close controls at the right edge of a pane header.
+pub(crate) fn pane_actions(
+    s: &State,
+    index: usize,
+    pal: ChromePalette,
+    width: f32,
+    allow_zoom: bool,
+) -> Vec<El> {
+    let mut buttons = Vec::new();
+    let show_right = width >= 178.0;
+    let show_below = width >= 144.0;
+    let show_zoom = allow_zoom && width >= 110.0;
+    let ink = pal.text_muted;
+    if show_right {
+        buttons.push(action_button(
+            format!("pane-split-right-{index}"),
+            "Split pane right",
+            "Split right (⌘D)",
+            split_right_icon(ink),
+            pal,
+            focus_then(index, State::split),
+        ));
+    }
+    if show_below {
+        buttons.push(action_button(
+            format!("pane-split-below-{index}"),
+            "Split pane below",
+            "Split below (⌘⇧D)",
+            split_below_icon(ink),
+            pal,
+            focus_then(index, State::split_below),
+        ));
+    }
+    if show_zoom {
+        let zoomed = s.zoomed == Some(index);
+        buttons.push(action_button(
+            format!("pane-zoom-{index}"),
+            if zoomed { "Restore pane" } else { "Zoom pane" },
+            if zoomed {
+                "Restore split (⌘⇧Enter)"
+            } else {
+                "Zoom pane (⌘⇧Enter)"
+            },
+            if zoomed {
+                restore_icon(ink)
+            } else {
+                zoom_icon(ink)
+            },
+            pal,
+            focus_then(index, State::toggle_zoom),
+        ));
+    }
+    buttons.push(action_button(
+        format!("pane-close-{index}"),
+        "Close pane",
+        "Close pane (⌘W)",
+        close_icon(10.0, ink),
+        pal,
+        focus_then(index, State::close_pane_or_confirm),
+    ));
+    buttons
 }
 
 /// A split terminal with its own compact header, surface, hairline and shadow.

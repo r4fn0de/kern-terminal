@@ -50,6 +50,7 @@ command_indicators = errors_only
 | `action_notices` | `true` | show a toast for actions such as splitting or balancing |
 | `notifications` | `true` | allow desktop notifications from programs |
 | `restore_session` | `true` | save and restore tabs, panes, cwds and resume records |
+| `persistent_sessions` | `true` | run new terminals in private local session hosts that survive quitting Kern; reopening reattaches (see [session restore](../features/session-restore.md)); no effect when `restore_session` is off |
 | `resume_trust` | empty | comma-separated program names that may be resumed |
 
 ### Plugins
