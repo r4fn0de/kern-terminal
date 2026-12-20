@@ -9,7 +9,7 @@ use rune_kit::{Kit, TextInput};
 use crate::config::{SIDEBAR_MAX_W, SIDEBAR_MIN_W};
 use crate::program_status::{ProgramState, ProgramSummary};
 use crate::state::{Pane, State, TAB_H};
-use crate::theme::{ChromePalette, chrome_palette, color as rgb, elevate_selected};
+use crate::theme::{ChromePalette, color as rgb, elevate_selected};
 use crate::ui::app_icon::{
     AppKind, app_icon, custom_app_icon, detect_app, pane_app_kind, stacked_icon,
 };
@@ -327,6 +327,18 @@ pub(super) fn header_row(pal: &ChromePalette) -> El {
         .border_sides([0.0, 0.0, 1.0, 0.0], pal.divider)
 }
 
+/// Compact CPU/memory label for a pane header or sidebar row.
+pub(super) fn usage_label(cpu: f32, rss_kb: u64) -> String {
+    let mem = if rss_kb >= 1024 * 1024 {
+        format!("{:.1}G", rss_kb as f32 / (1024.0 * 1024.0))
+    } else if rss_kb >= 1024 {
+        format!("{:.0}M", rss_kb as f32 / 1024.0)
+    } else {
+        format!("{rss_kb}K")
+    };
+    format!("{cpu:.0}% {mem}")
+}
+
 pub(super) fn header_title(name: String, pal: &ChromePalette) -> El {
     text(name)
         .font(TextStyle::new(13.0, 600.0))
@@ -423,6 +435,29 @@ pub(super) fn rename_input(s: &State, k: &Kit) -> El {
         .min_w(0.0)
 }
 
+/// Aggregate CPU and memory for all panes in one tab.
+fn usage_badge(s: &State, group: usize, pal: &ChromePalette) -> Option<El> {
+    let mut cpu = 0.0f32;
+    let mut rss = 0u64;
+    let mut any = false;
+    for pane in s.panes.iter().filter(|pane| pane.group == group) {
+        if let Some(value) = pane.cpu_percent {
+            cpu += value;
+            any = true;
+        }
+        if let Some(value) = pane.rss_kb {
+            rss += value;
+            any = true;
+        }
+    }
+    any.then(|| {
+        text(usage_label(cpu, rss))
+            .key(format!("sidebar-usage-{group}"))
+            .font(TextStyle::new(10.0, 430.0))
+            .color(pal.text_faint)
+    })
+}
+
 fn session_row(s: &State, group: usize, k: &Kit, pal: &ChromePalette) -> El {
     let active = group == s.active_group();
     let panes = s.panes.iter().filter(|pane| pane.group == group).count();
@@ -486,6 +521,7 @@ fn session_row(s: &State, group: usize, k: &Kit, pal: &ChromePalette) -> El {
                     })
                     .collect::<Vec<El>>(),
             )
+            .children(usage_badge(s, group, pal))
             .child(
                 text(age)
                     .font(TextStyle::new(11.0, 430.0))
@@ -546,6 +582,11 @@ fn session_row(s: &State, group: usize, k: &Kit, pal: &ChromePalette) -> El {
         })
         .label(a11y_title.clone())
         .help(a11y_title)
+        .role("tab")
+        .a11y_selected(active)
+        .focusable(true)
+        .keyboard_focus_only()
+        .focus_ring(2.0, -2.0, k.c.border_focus)
         .on_press(move |s: &mut State, _tx: &mut rune::Tx| s.select_group(group))
         .on_hover_change(move |s: &mut State, inside, _tx: &mut rune::Tx| {
             if inside {
@@ -663,8 +704,7 @@ pub(crate) fn sidebar_resize_handle(pal: ChromePalette) -> El {
         })
 }
 
-pub(crate) fn sidebar(s: &State, k: &Kit, dark: bool, inset: f32) -> El {
-    let pal = chrome_palette(dark);
+pub(crate) fn sidebar(s: &State, k: &Kit, pal: ChromePalette, inset: f32) -> El {
     let groups = s.groups();
     let pinned: Vec<usize> = groups
         .iter()

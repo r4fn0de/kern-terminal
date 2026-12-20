@@ -341,7 +341,7 @@ pub(crate) fn spec() -> AppSpec<State> {
                 git_scene_panes(s, true);
             }),
             ("settings", |s: &mut State| {
-                rune::scene_window(settings::window_spec());
+                rune::scene_window(settings::window_spec(s.config.solid_window));
                 s.pane_mut().session.feed(
                     b"\x1b[32mkern-terminal\x1b[0m \x1b[34mgit:(\x1b[31mmain\x1b[34m)\x1b[0m\r\n",
                 );
@@ -367,7 +367,7 @@ pub(crate) fn spec() -> AppSpec<State> {
                 s.open_palette();
             }),
             ("plugins-settings", |s: &mut State| {
-                rune::scene_window(settings::window_spec());
+                rune::scene_window(settings::window_spec(s.config.solid_window));
                 load_demo_plugins(s);
                 // A second demo entry stuck in pending approval, as a fresh Git install would be.
                 let _ = s.plugins.load_inline(

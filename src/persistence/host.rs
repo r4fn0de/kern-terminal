@@ -65,6 +65,15 @@ impl Drop for SocketGuard {
     }
 }
 
+/// Removes the persisted launch spec when the host ends (shell exit or explicit close).
+struct SpecGuard(String);
+
+impl Drop for SpecGuard {
+    fn drop(&mut self) {
+        super::remove_spec(&self.0);
+    }
+}
+
 /// The host entry point: reads the private launch handshake from stdin — the inherited
 /// socketpair end — then serves the session until the shell exits or the owning client
 /// closes it.
@@ -98,6 +107,16 @@ pub(crate) fn run_host() -> io::Result<()> {
     }
     let listener = UnixListener::bind(&path)?;
     let _guard = SocketGuard(Some(path.clone()));
+    // Only shell sessions are reboot-recoverable: a directly spawned program is never
+    // restarted behind the user's back. The spec lives until the host ends.
+    let _spec_guard = if launch.shell {
+        super::save_spec(&launch)
+            .ok()
+            .map(|()| SpecGuard(launch.id.clone()))
+    } else {
+        super::remove_spec(&launch.id);
+        None
+    };
     // Only this user may even open the control socket.
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
 

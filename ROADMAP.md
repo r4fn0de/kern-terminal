@@ -52,19 +52,21 @@ Partir das sugestões do histórico do shell e dos [Command Blocks](docs/feature
 
 - [x] Desconectar a interface sem encerrar os processos da sessão.
 - [x] Listar sessões disponíveis e reconectar à mesma sessão, em vez de abrir um shell novo no diretório salvo.
+- [x] Reconectar automaticamente ao abrir o Kern às sessões vivas destacadas.
+- [x] Ressuscitar sessões shell após quit, crash ou reboot com host supervisionado (LaunchAgent no macOS).
 
 Impacto muito alto, esforço alto. Diferente dos workspaces, a persistência mantém os processos vivos, não apenas o layout.
 
 ## Outras melhorias
 
-| Funcionalidade | Impacto | Esforço |
-| --- | --- | --- |
+| Funcionalidade | Impacto | Esforço | Status |
+| --- | --- | --- | --- |
 | Histórico da área de transferência | Alto | Médio |
 | Busca global entre abas e panes | Alto | Médio |
 | Modo de cópia com navegação estilo Vim | Alto | Médio |
 | Pré-visualização de arquivos e imagens com Quick Look | Alto | Médio |
-| Links para abrir arquivos no editor na linha e coluna indicadas | Alto | Baixo |
+| Links para abrir arquivos no editor na linha e coluna indicadas | Alto | Baixo | ✅ |
 | Perfis personalizados de terminal | Alto | Médio |
 | Importação de temas do Ghostty | Médio | Baixo |
-| Monitoramento de CPU e memória por pane | Médio | Médio |
+| Monitoramento de CPU e memória por pane | Médio | Médio | ✅ |
 | Confirmação antes de colar comandos com várias linhas | Alto | Baixo |

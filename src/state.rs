@@ -102,6 +102,9 @@ pub(crate) struct Pane {
     pub(crate) block_selection_rows: Option<(usize, usize)>,
     /// Viewport top cached once per refresh so cell painting never re-enters ghostty.
     pub(crate) viewport_top_cache: usize,
+    /// Latest sampled CPU percent and resident memory (KiB) for this pane's process.
+    pub(crate) cpu_percent: Option<f32>,
+    pub(crate) rss_kb: Option<u64>,
 }
 
 impl Pane {
@@ -250,6 +253,9 @@ pub struct State {
     pub(crate) plugin_expanded_logs: std::collections::HashSet<String>,
     /// Settings → Plugins: the last install attempt's status line.
     pub(crate) plugin_install_status: Option<String>,
+    /// Per-pane CPU/memory sampling: last request time, sender, and in-flight result.
+    pub(crate) last_usage_sample: std::time::Instant,
+    pub(crate) usage_rx: Option<std::sync::mpsc::Receiver<Vec<(u32, f32, u64)>>>,
 }
 
 pub(crate) struct HistorySearch {
@@ -372,6 +378,8 @@ impl State {
             block_selection: None,
             block_selection_rows: None,
             viewport_top_cache: 0,
+            cpu_percent: None,
+            rss_kb: None,
         };
         State {
             panes: vec![pane],
@@ -436,6 +444,8 @@ impl State {
             plugin_git_url_edit: TextEdit::default(),
             plugin_expanded_logs: std::collections::HashSet::new(),
             plugin_install_status: None,
+            last_usage_sample: std::time::Instant::now(),
+            usage_rx: None,
         }
     }
 
@@ -809,7 +819,7 @@ impl State {
             }
             self.settings_window = None;
         }
-        let handle = tx.open_shared_window(settings::window_spec());
+        let handle = tx.open_shared_window(settings::window_spec(self.config.solid_window));
         self.settings_window = Some(handle);
     }
 
@@ -1668,6 +1678,8 @@ impl State {
             block_selection: None,
             block_selection_rows: None,
             viewport_top_cache: 0,
+            cpu_percent: None,
+            rss_kb: None,
         };
         self.next_pane_id = self.next_pane_id.wrapping_add(1);
         self.tab_meta_mut(group);
@@ -1791,6 +1803,8 @@ impl State {
             block_selection: None,
             block_selection_rows: None,
             viewport_top_cache: 0,
+            cpu_percent: None,
+            rss_kb: None,
         }];
         self.next_pane_id = self.next_pane_id.wrapping_add(1);
         self.active = 0;
@@ -2165,6 +2179,32 @@ impl State {
         Ok(id)
     }
 
+    /// Attaches every live, detached persistent session not already mirrored by a pane.
+    /// Returns how many panes were opened.
+    pub(crate) fn auto_attach_sessions(&mut self) -> usize {
+        if !self.use_persistence() {
+            return 0;
+        }
+        let Ok(list) = crate::persistence::sessions() else {
+            return 0;
+        };
+        let existing: std::collections::HashSet<String> = self
+            .panes
+            .iter()
+            .filter_map(|pane| pane.session.persistent_id().map(str::to_string))
+            .collect();
+        let mut opened = 0;
+        for info in list {
+            if info.attached || existing.contains(&info.id) {
+                continue;
+            }
+            if self.attach_session(&info.id).is_ok() {
+                opened += 1;
+            }
+        }
+        opened
+    }
+
     /// Attaches a pane to an existing session host by id. A pane already mirroring that id
     /// — even a failed or disconnected one — is selected instead of duplicating; a fresh
     /// attach always opens a new tab without starting a shell.
@@ -2527,6 +2567,21 @@ impl State {
         )
     }
 
+    /// Opens an OSC 8 link: web URLs through the browser, local file paths in the editor.
+    fn open_link(&self, uri: &str, line: Option<(u32, Option<u32>)>) {
+        if uri.starts_with("https://") || uri.starts_with("http://") {
+            open_url(uri);
+            return;
+        }
+        let raw = uri.strip_prefix("file://").unwrap_or(uri);
+        let decoded = percent_decode(raw);
+        let path = std::path::Path::new(&decoded);
+        if path.is_file() {
+            let (l, c) = line.unwrap_or((1, None));
+            crate::platform::open_editor(path, l, c, self.config.editor.as_deref());
+        }
+    }
+
     pub(crate) fn on_press(
         &mut self,
         index: usize,
@@ -2595,6 +2650,20 @@ impl State {
                     self.apply_plugin_effects(effects, tx);
                     return;
                 }
+            }
+            if let Some(uri) = self.pane().screen.link_at(cell).map(str::to_string) {
+                self.open_link(&uri, None);
+                return;
+            }
+            let cwd = self.pane().session.cwd().map(str::to_string);
+            if let Some(link) = self.pane().screen.file_link_at(cell, cwd.as_deref()) {
+                crate::platform::open_editor(
+                    &link.path,
+                    link.line,
+                    link.col,
+                    self.config.editor.as_deref(),
+                );
+                return;
             }
             if let Some(url) = self.pane().screen.url_at(cell) {
                 open_url(&url);
@@ -2950,6 +3019,11 @@ pub(crate) fn apply_config(s: &mut State, config: Config) {
             scrollback_changed = true;
         }
     }
+    if s.config.solid_window != config.solid_window
+        && let Some(window) = &s.settings_window
+    {
+        window.set_transparent(!config.solid_window);
+    }
     s.config = config;
     s.fit_all();
     if scrollback_changed {
@@ -2985,4 +3059,24 @@ pub(crate) fn remember_window_placement(
     });
     save_config_async(&s.config);
     false
+}
+
+/// Decodes `%XX` escapes in a `file://` URI path.
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).ok();
+            if let Some(value) = hex.and_then(|h| u8::from_str_radix(h, 16).ok()) {
+                out.push(value);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }

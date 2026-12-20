@@ -1690,15 +1690,34 @@ impl Session {
             line.offsets.push(0);
             line.col_starts.push(0);
             let mut visual_col = 0u16;
+            let viewport_y = row.viewport_y().ok().filter(|y| *y >= 0).map(|y| y as u32);
+            let mut cell_x = 0u16;
             let mut cell_iter = match cells.update(row) {
                 Ok(it) => it,
                 Err(_) => break,
             };
             while let Some(cell) = cell_iter.next() {
-                let wide = cell
-                    .raw_cell()
-                    .and_then(|c| c.wide())
-                    .unwrap_or(CellWide::Narrow);
+                let x = cell_x;
+                cell_x = cell_x.saturating_add(1);
+                let raw = cell.raw_cell().ok();
+                if raw.and_then(|c| c.has_hyperlink().ok()).unwrap_or(false)
+                    && let Some(y) = viewport_y
+                    && let Ok(grid) = self
+                        .term
+                        .grid_ref(Point::Viewport(PointCoordinate { x, y }))
+                {
+                    let mut buf = [0u8; 2048];
+                    if let Ok(len) = grid.hyperlink_uri(&mut buf)
+                        && len > 0
+                        && let Ok(uri) = std::str::from_utf8(&buf[..len])
+                    {
+                        match line.links.last_mut() {
+                            Some((_, to, prev)) if prev == uri && *to == x => *to = x + 1,
+                            _ => line.links.push((x, x + 1, uri.to_string())),
+                        }
+                    }
+                }
+                let wide = raw.and_then(|c| c.wide().ok()).unwrap_or(CellWide::Narrow);
                 if matches!(wide, CellWide::SpacerTail | CellWide::SpacerHead) {
                     // The second half of a wide glyph draws nothing; the glyph covers both cells.
                     continue;

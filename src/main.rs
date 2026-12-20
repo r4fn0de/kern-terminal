@@ -55,6 +55,14 @@ fn setup(s: &mut State, waker: Waker) {
     }
     // No control socket means another instance likely owns the workspace: loading it here
     // would attach to (and later overwrite) state that is not ours. Stay transient instead.
+    if s.config.persistent_sessions && s.ipc.is_some() {
+        if s.config.session_supervisor {
+            crate::persistence::ensure_supervisor_agent();
+        }
+        // Bring dead shell sessions back before restoring the workspace so saved pane ids
+        // attach to their resurrected hosts instead of falling back to fresh shells.
+        crate::persistence::ensure_sessions();
+    }
     let workspace = if s.config.restore_session && s.ipc.is_some() {
         workspace::Workspace::load()
     } else {
@@ -63,6 +71,9 @@ fn setup(s: &mut State, waker: Waker) {
     match workspace {
         Some(workspace) => s.restore_workspace(workspace),
         None => s.start_pane_shell(0, None),
+    }
+    if s.config.restore_session && s.ipc.is_some() {
+        s.auto_attach_sessions();
     }
     startup_mark("workspace");
     if s.config.plugins_enabled {
@@ -108,6 +119,12 @@ fn main() {
             std::process::exit(1);
         }
         return;
+    }
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--session-supervisor")) {
+        loop {
+            persistence::ensure_sessions();
+            std::thread::sleep(std::time::Duration::from_secs(2));
+        }
     }
     if std::env::var_os("KERN_STARTUP_TRACE").is_some() {
         STARTUP.get_or_init(std::time::Instant::now);

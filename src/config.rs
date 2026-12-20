@@ -267,6 +267,7 @@ pub struct Config {
     pub dark_theme: ThemeMode,
     /// Opacity of the terminal card's base fill.
     pub opacity: f32,
+    pub solid_window: bool,
     /// The cursor shape programs return to when they reset their cursor style.
     pub cursor_style: CursorShape,
     /// Whether the cursor blinks.
@@ -304,8 +305,12 @@ pub struct Config {
     /// Whether tabs, panes and their working directories come back on the next launch.
     pub restore_session: bool,
     pub persistent_sessions: bool,
+    /// Installs a launchd agent on macOS that keeps detached shell hosts alive across reboots.
+    pub session_supervisor: bool,
     /// Program names the OSC 7577 resume action may run.
     pub resume_trust: Vec<String>,
+    /// Editor command for file links; `None` uses `$VISUAL`/`$EDITOR` and falls back to the system opener.
+    pub editor: Option<String>,
 }
 
 impl Default for Config {
@@ -323,6 +328,7 @@ impl Default for Config {
             light_theme: ThemeMode::Light,
             dark_theme: ThemeMode::Dark,
             opacity: 0.95,
+            solid_window: false,
             cursor_style: CursorShape::Block,
             cursor_blink: true,
             action_notices: true,
@@ -342,7 +348,9 @@ impl Default for Config {
             custom_theme: None,
             restore_session: true,
             persistent_sessions: true,
+            session_supervisor: true,
             resume_trust: Vec::new(),
+            editor: None,
         }
     }
 }
@@ -474,6 +482,12 @@ impl Config {
                     self.persistent_sessions =
                         bool_value(value).unwrap_or(self.persistent_sessions);
                 }
+                "session_supervisor" => {
+                    self.session_supervisor = bool_value(value).unwrap_or(self.session_supervisor);
+                }
+                "editor" => {
+                    self.editor = (!value.is_empty()).then(|| value.to_string());
+                }
                 "resume_trust" => {
                     self.resume_trust = value
                         .split(',')
@@ -507,6 +521,9 @@ impl Config {
                         .parse()
                         .map(|opacity: f32| opacity.clamp(0.60, 1.00))
                         .unwrap_or(self.opacity);
+                }
+                "solid_window" => {
+                    self.solid_window = bool_value(value).unwrap_or(self.solid_window);
                 }
                 "cursor_style" => {
                     self.cursor_style = CursorShape::from_str(value).unwrap_or(self.cursor_style);
@@ -577,16 +594,14 @@ impl Config {
         out.push_str(&format!("theme = {}\n", self.theme.as_str()));
         out.push_str(&format!(
             "light_theme = {}\n",
-            self.effective_light_theme().as_str()
+            self.theme_for(false).as_str()
         ));
-        out.push_str(&format!(
-            "dark_theme = {}\n",
-            self.effective_dark_theme().as_str()
-        ));
+        out.push_str(&format!("dark_theme = {}\n", self.theme_for(true).as_str()));
         out.push_str(&format!(
             "opacity = {:.2}\n",
             self.opacity.clamp(0.60, 1.00)
         ));
+        out.push_str(&format!("solid_window = {}\n", self.solid_window));
         out.push_str(&format!("cursor_style = {}\n", self.cursor_style.as_str()));
         out.push_str(&format!("cursor_blink = {}\n", self.cursor_blink));
         out.push_str(&format!("action_notices = {}\n", self.action_notices));
@@ -657,6 +672,13 @@ impl Config {
             "persistent_sessions = {}\n",
             self.persistent_sessions
         ));
+        out.push_str(&format!(
+            "session_supervisor = {}\n",
+            self.session_supervisor
+        ));
+        if let Some(editor) = &self.editor {
+            out.push_str(&format!("editor = {}\n", quoted(editor)));
+        }
         if !self.resume_trust.is_empty() {
             out.push_str(&format!("resume_trust = {}\n", self.resume_trust.join(",")));
         }
@@ -676,24 +698,18 @@ impl Config {
         crate::fsutil::write_private_file(&path, self.format())
     }
 
-    fn effective_light_theme(&self) -> ThemeMode {
-        if self.theme.resolved_dark(None) == Some(false) {
-            self.theme
-        } else {
-            self.light_theme
-        }
-    }
-
-    fn effective_dark_theme(&self) -> ThemeMode {
-        if self.theme.resolved_dark(None) == Some(true) {
-            self.theme
-        } else {
-            self.dark_theme
-        }
-    }
-
-    /// The palette effective for one brightness, honoring an explicit opposite-brightness
+    /// The palette effective for one brightness, honoring an explicit matching-brightness
     /// override and otherwise the remembered per-appearance choice.
+    /// The opacity terminals render with: a solid window is fully opaque while the saved
+    /// opacity preference is left untouched for when solid is turned off again.
+    pub(crate) fn terminal_opacity(&self) -> f32 {
+        if self.solid_window {
+            1.0
+        } else {
+            self.opacity.clamp(0.60, 1.00)
+        }
+    }
+
     pub(crate) fn theme_for(&self, dark: bool) -> ThemeMode {
         if self.theme.resolved_dark(None) == Some(dark) {
             self.theme
@@ -860,10 +876,12 @@ mod tests {
             zoom: 1.2,
             shell: Some(String::from("/bin/zsh")),
             copy_on_select: true,
+            editor: None,
             theme: ThemeMode::System,
             light_theme: ThemeMode::Parchment,
             dark_theme: ThemeMode::Lagoon,
             opacity: 0.82,
+            solid_window: true,
             cursor_style: CursorShape::Bar,
             cursor_blink: false,
             action_notices: false,
@@ -883,6 +901,7 @@ mod tests {
             custom_theme: Some(String::from("midnight")),
             restore_session: false,
             persistent_sessions: false,
+            session_supervisor: false,
             resume_trust: vec![String::from("claude")],
         };
         let formatted = config.format();
@@ -901,6 +920,7 @@ mod tests {
         assert_eq!(round_trip.dark_theme, config.dark_theme);
         assert_eq!(round_trip.persistent_sessions, config.persistent_sessions);
         assert_eq!(round_trip.opacity, config.opacity);
+        assert_eq!(round_trip.solid_window, config.solid_window);
         assert_eq!(round_trip.cursor_style, config.cursor_style);
         assert_eq!(round_trip.cursor_blink, config.cursor_blink);
         assert_eq!(round_trip.action_notices, config.action_notices);

@@ -1,5 +1,5 @@
 use rune::{Color, El, Shadow};
-use rune_kit::{AnsiPalette, Kit};
+use rune_kit::{AnsiPalette, Kit, PaletteFocus, PaletteSeed};
 
 use crate::screen::RowStyle;
 
@@ -15,6 +15,36 @@ pub(crate) fn color(c: [u8; 3]) -> Color {
 pub(crate) fn color_to_srgb_u8(c: Color) -> [u8; 3] {
     let channel = |v: f32| (rune::color::srgb_encode(v.clamp(0.0, 1.0)) * 255.0).round() as u8;
     [channel(c.r), channel(c.g), channel(c.b)]
+}
+
+pub(crate) fn contrast_ratio(a: Color, b: Color) -> f32 {
+    let (a, b) = (a.luminance(), b.luminance());
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+/// Perceptual mix in OKLab so tinted surfaces keep a palette's warmth without going muddy.
+fn tone(a: Color, b: Color, amount: f32) -> Color {
+    let a = a.to_oklab();
+    let b = b.to_oklab();
+    Color::from_oklab(std::array::from_fn(|i| a[i] + (b[i] - a[i]) * amount))
+}
+
+/// The window backdrop: on macOS a native material replaces the fill of its own element, so
+/// the material sits on a static underlay while the content above carries the theme tint.
+/// Solid windows skip the material entirely and paint opaque.
+pub(crate) fn window_surface(content: El, tint: Color, solid: bool) -> El {
+    let base = rune::el().w_full().h_full().fill(tint.alpha(1.0));
+    let base = if solid {
+        base
+    } else {
+        base.system_material(rune::SystemMaterial::Sidebar)
+    };
+    base.child(
+        content
+            .w_full()
+            .h_full()
+            .fill(if solid { tint.alpha(1.0) } else { tint }),
+    )
 }
 
 #[derive(Clone, Copy)]
@@ -35,6 +65,17 @@ pub(crate) struct ChromePalette {
     pub(crate) danger: Color,
 }
 
+impl ChromePalette {
+    /// Falls back to the neutral scheme when a full-surface TUI forces the opposite brightness.
+    pub(crate) fn for_header(self, dark: bool, header_dark: bool) -> Self {
+        if dark == header_dark {
+            self
+        } else {
+            chrome_palette(header_dark)
+        }
+    }
+}
+
 pub(crate) fn chrome_palette(dark: bool) -> ChromePalette {
     if dark {
         ChromePalette {
@@ -43,7 +84,7 @@ pub(crate) fn chrome_palette(dark: bool) -> ChromePalette {
             card_border: Color::WHITE.alpha(0.06),
             row_selected: color([44, 44, 50]),
             row_selected_hover: color([52, 52, 58]),
-            row_selected_border: Color::TRANSPARENT,
+            row_selected_border: Color::WHITE.alpha(0.08),
             row_hover: Color::WHITE.alpha(0.05),
             row_press: Color::WHITE.alpha(0.08),
             divider: Color::WHITE.alpha(0.07),
@@ -60,7 +101,7 @@ pub(crate) fn chrome_palette(dark: bool) -> ChromePalette {
             card_border: Color::BLACK.alpha(0.06),
             row_selected: color([255, 255, 255]),
             row_selected_hover: color([255, 255, 255]),
-            row_selected_border: Color::TRANSPARENT,
+            row_selected_border: Color::BLACK.alpha(0.13),
             row_hover: Color::BLACK.alpha(0.04),
             row_press: Color::BLACK.alpha(0.07),
             divider: Color::BLACK.alpha(0.06),
@@ -71,6 +112,80 @@ pub(crate) fn chrome_palette(dark: bool) -> ChromePalette {
             danger: color([217, 58, 53]),
         }
     }
+}
+
+/// The whole-app chrome derived from the terminal palette in effect. Native Light and Dark
+/// keep the exact neutral chrome; named built-ins and matching plugin themes tint the Kit and
+/// the app-specific navigation palette together.
+pub(crate) fn app_style(dark: bool, theme: Option<&CustomTheme>) -> (Kit, ChromePalette) {
+    let Some(theme) = theme.filter(|theme| theme.dark == dark) else {
+        return (Kit::neutral(dark), chrome_palette(dark));
+    };
+    let bg = color(theme.bg);
+    let fg = color(theme.fg);
+    // Plugin metadata may disagree with the palette; keep Kit and the native appearance in sync.
+    if (fg.luminance() > bg.luminance()) != dark {
+        return (Kit::neutral(dark), chrome_palette(dark));
+    }
+
+    let accent = color(theme.accent());
+    let accent = rune_kit::legible_on_all(accent, &[bg], 4.5);
+    let mut kit = Kit::from_palette_focus(PaletteSeed { bg, fg, accent }, PaletteFocus::Accent);
+
+    // Coherent elevation steps mixed perceptually from the palette itself: the base sits
+    // behind everything, the panel carries cards, and selected rows lift a step further.
+    let base = if dark {
+        tone(bg, Color::BLACK, 0.16)
+    } else {
+        tone(bg, fg, 0.085)
+    };
+    let panel = if dark {
+        tone(bg, fg, 0.048)
+    } else {
+        tone(bg, Color::WHITE, 0.46)
+    };
+    let selected = if dark {
+        tone(bg, fg, 0.135)
+    } else {
+        tone(bg, Color::WHITE, 0.76)
+    };
+    let selected_hover = if dark {
+        tone(selected, fg, 0.042)
+    } else {
+        tone(selected, accent, 0.035)
+    };
+    kit.c.page = if dark { bg } else { tone(bg, fg, 0.035) };
+    kit.c.bg_deep = base;
+    kit.c.bg_base = panel;
+    kit.c.surface_base = selected;
+    // The switch thumb sits on the accent track when on: pick the extreme that reads on it.
+    kit.c.knob_on = if contrast_ratio(Color::WHITE, accent) >= contrast_ratio(Color::BLACK, accent)
+    {
+        Color::WHITE
+    } else {
+        Color::BLACK
+    };
+
+    let c = &kit.c;
+    let surfaces = [base, panel, bg, selected, selected_hover, c.page];
+    let status_surfaces = [bg, base];
+    let pal = ChromePalette {
+        sidebar_bg: base.alpha(if dark { 0.80 } else { 0.82 }),
+        card_bg: bg,
+        card_border: c.border_base,
+        row_selected: selected,
+        row_selected_hover: selected_hover,
+        row_selected_border: fg.alpha(if dark { 0.14 } else { 0.13 }),
+        row_hover: c.hover,
+        row_press: c.pressed,
+        divider: c.border_base,
+        text: c.text_base,
+        text_muted: rune_kit::legible_on_all(c.text_muted, &surfaces, 4.5),
+        text_faint: rune_kit::legible_on_all(c.text_faint, &surfaces, 4.5),
+        attention: rune_kit::legible_on_all(color(theme.ansi[3]), &status_surfaces, 4.5),
+        danger: rune_kit::legible_on_all(color(theme.ansi[1]), &status_surfaces, 4.5),
+    };
+    (kit, pal)
 }
 
 fn shadow(x: f32, y: f32, blur: f32, spread: f32, color: Color, inset: bool) -> Shadow {
@@ -102,17 +217,14 @@ pub(crate) fn elevate_card(el: El, k: &Kit, dark: bool) -> El {
 }
 
 pub(crate) fn elevate_selected(el: El, k: &Kit, dark: bool) -> El {
-    if dark {
-        k.elevate(
-            el,
-            &[shadow(0.0, 1.0, 4.0, 0.0, Color::BLACK.alpha(0.14), false)],
-        )
-    } else {
-        k.elevate(
-            el,
-            &[shadow(0.0, 1.0, 3.0, 0.0, Color::BLACK.alpha(0.06), false)],
-        )
-    }
+    let (near, far) = if dark { (0.16, 0.10) } else { (0.06, 0.035) };
+    k.elevate(
+        el,
+        &[
+            shadow(0.0, 1.0, 2.0, 0.0, Color::BLACK.alpha(near), false),
+            shadow(0.0, 2.0, 5.0, 0.0, Color::BLACK.alpha(far), false),
+        ],
+    )
 }
 
 /// The terminal palette on the card surface, tuned from Kero and held to terminal-text contrast.
@@ -261,6 +373,18 @@ pub struct CustomTheme {
     pub ansi: [[u8; 3]; 16],
 }
 
+impl CustomTheme {
+    /// The palette accent used for focus and selection chrome; cursors matching the foreground
+    /// use the blue ANSI entry so they remain distinct.
+    pub(crate) fn accent(&self) -> [u8; 3] {
+        if self.cursor == self.fg {
+            self.ansi[4]
+        } else {
+            self.cursor
+        }
+    }
+}
+
 /// The built-in Midnight dark palette, applied when `theme = midnight` unless a matching
 /// plugin theme is active.
 pub(crate) fn midnight_theme() -> CustomTheme {
@@ -297,11 +421,9 @@ pub(crate) fn midnight_theme() -> CustomTheme {
 pub(crate) fn builtin_theme(mode: crate::config::ThemeMode) -> Option<CustomTheme> {
     use crate::config::ThemeMode;
 
-    if mode == ThemeMode::Midnight {
-        return Some(midnight_theme());
-    }
     let spec = match mode {
         ThemeMode::System | ThemeMode::Light | ThemeMode::Dark => None,
+        ThemeMode::Midnight => return Some(midnight_theme()),
         ThemeMode::Glacier => Some((
             0x24364B,
             0xF2F7FD,
@@ -382,7 +504,6 @@ pub(crate) fn builtin_theme(mode: crate::config::ThemeMode) -> Option<CustomThem
                 0x929CC3, 0xFF6E6E, 0x69FF94, 0xFFFFA5, 0xD6ACFF, 0xFF92DF, 0xA4FFFF, 0xFFFFFF,
             ],
         )),
-        ThemeMode::Midnight => unreachable!(),
     }?;
     let rgb = |v: u32| {
         let [_, r, g, b] = v.to_be_bytes();
@@ -391,7 +512,7 @@ pub(crate) fn builtin_theme(mode: crate::config::ThemeMode) -> Option<CustomThem
     let (fg, bg, cursor, selection, ansi) = spec;
     Some(CustomTheme {
         name: mode.label().into(),
-        dark: mode.resolved_dark(None).unwrap_or(true),
+        dark: mode.resolved_dark(None)?,
         fg: rgb(fg),
         bg: rgb(bg),
         cursor: rgb(cursor),
@@ -414,7 +535,7 @@ pub(crate) fn terminal_colors_with_custom(
         colors.fg = color(custom.fg);
         colors.bg = color(custom.bg);
         colors.sel = color(custom.selection);
-        let attention = chrome_palette(dark).attention;
+        let attention = color(custom.ansi[3]);
         colors.hit = mix(colors.bg, attention, if dark { 0.16 } else { 0.20 });
         colors.hit_current = mix(colors.bg, attention, if dark { 0.24 } else { 0.40 });
     }
@@ -520,11 +641,6 @@ mod tests {
     }
     use crate::session::Session;
 
-    fn contrast_ratio(a: Color, b: Color) -> f32 {
-        let (a, b) = (a.luminance(), b.luminance());
-        (a.max(b) + 0.05) / (a.min(b) + 0.05)
-    }
-
     #[test]
     fn terminal_theme_meets_wcag_contrast_in_light_and_dark() {
         for dark in [false, true] {
@@ -619,6 +735,97 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn app_style_tints_kit_and_chrome_for_every_named_palette() {
+        use crate::config::ThemeMode;
+
+        for mode in ThemeMode::LIGHT.into_iter().chain(ThemeMode::DARK) {
+            let Some(theme) = builtin_theme(mode) else {
+                continue;
+            };
+            let dark = theme.dark;
+            let (kit, pal) = app_style(dark, Some(&theme));
+            let neutral = Kit::neutral(dark);
+            let neutral_pal = chrome_palette(dark);
+            assert_eq!(pal.card_bg, color(theme.bg), "{} card bg", theme.name);
+            assert_eq!(kit.c.text_base, color(theme.fg), "{} fg", theme.name);
+            assert_ne!(kit.c.page, neutral.c.page, "{} page", theme.name);
+            assert_ne!(
+                pal.row_selected, neutral_pal.row_selected,
+                "{} selected row",
+                theme.name
+            );
+            assert_eq!(
+                pal.row_selected.a, 1.0,
+                "{} selected row is opaque",
+                theme.name
+            );
+            assert_eq!(
+                pal.row_selected_hover.a, 1.0,
+                "{} selected hover row is opaque",
+                theme.name
+            );
+            for (label, ink) in [
+                ("text", pal.text),
+                ("muted", pal.text_muted),
+                ("faint", pal.text_faint),
+            ] {
+                for (surface_name, surface) in [
+                    ("page", kit.c.page),
+                    ("background", color(theme.bg)),
+                    ("selected", pal.row_selected),
+                    ("selected-hover", pal.row_selected_hover),
+                ] {
+                    assert!(
+                        contrast_ratio(ink, surface) >= 4.5,
+                        "{} {label}/{surface_name} contrast {}",
+                        theme.name,
+                        contrast_ratio(ink, surface)
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn app_style_preserves_neutral_chrome_without_a_matching_palette() {
+        for dark in [false, true] {
+            let (kit, pal) = app_style(dark, None);
+            let neutral = Kit::neutral(dark);
+            let neutral_pal = chrome_palette(dark);
+            assert_eq!(kit.c.bg_base, neutral.c.bg_base);
+            assert_eq!(kit.c.page, neutral.c.page);
+            assert_eq!(pal.row_selected, neutral_pal.row_selected);
+
+            let mut mismatched = sample_theme();
+            mismatched.dark = !dark;
+            let (kit, pal) = app_style(dark, Some(&mismatched));
+            assert_eq!(kit.c.bg_base, neutral.c.bg_base);
+            assert_eq!(pal.row_selected, neutral_pal.row_selected);
+        }
+
+        // Metadata saying dark cannot make an actually light palette drive dark chrome.
+        let mut inverted = sample_theme();
+        inverted.dark = true;
+        inverted.fg = [12, 14, 18];
+        inverted.bg = [240, 244, 250];
+        let (kit, pal) = app_style(true, Some(&inverted));
+        assert_eq!(kit.c.bg_base, Kit::neutral(true).c.bg_base);
+        assert_eq!(pal.row_selected, chrome_palette(true).row_selected);
+    }
+
+    #[test]
+    fn chrome_palette_header_falls_back_only_across_brightness() {
+        let lagoon = builtin_theme(crate::config::ThemeMode::Lagoon).unwrap();
+        let (_, pal) = app_style(true, Some(&lagoon));
+        assert_eq!(pal.for_header(true, true).row_selected, pal.row_selected);
+        let fallback = pal.for_header(true, false);
+        let neutral_light = chrome_palette(false);
+        assert_eq!(fallback.row_selected, neutral_light.row_selected);
+        assert_eq!(fallback.text, neutral_light.text);
+        assert_eq!(fallback.card_border, neutral_light.card_border);
     }
 
     #[test]

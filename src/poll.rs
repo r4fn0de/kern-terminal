@@ -27,6 +27,41 @@ fn should_notify(enabled: bool, group: usize, active_group: usize, window_focuse
 pub(crate) fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
     s.history.refresh();
+    // Per-pane CPU/memory: apply the previous sample and start the next one off-thread so
+    // `ps` never stalls a frame.
+    if let Some(rx) = &s.usage_rx {
+        match rx.try_recv() {
+            Ok(samples) => {
+                for (pid, cpu, rss) in samples {
+                    for pane in &mut s.panes {
+                        if pane.session.child_pid() == Some(pid) {
+                            pane.cpu_percent = Some(cpu);
+                            pane.rss_kb = Some(rss);
+                            changed = true;
+                        }
+                    }
+                }
+                s.usage_rx = None;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => s.usage_rx = None,
+        }
+    }
+    if s.usage_rx.is_none() && s.last_usage_sample.elapsed() >= std::time::Duration::from_secs(2) {
+        s.last_usage_sample = std::time::Instant::now();
+        let pids: Vec<u32> = s
+            .panes
+            .iter()
+            .filter_map(|pane| pane.session.child_pid())
+            .collect();
+        if !pids.is_empty() {
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = tx.send(crate::platform::sample_process_usage(&pids));
+            });
+            s.usage_rx = Some(rx);
+        }
+    }
     let requests: Vec<ipc::Request> = s.ipc.as_ref().map(ipc::Server::drain).unwrap_or_default();
     for request in requests {
         let (response, animates_panes) = s.answer_ipc_with_motion(&request.line);
@@ -46,10 +81,13 @@ pub(crate) fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             tx.wake_after(std::time::Duration::from_millis(16));
         }
     }
-    if !s.transparent {
-        // A transparent window is what lets the system material behind it blur.
-        tx.set_window_transparent(true);
-        s.transparent = true;
+    // A transparent window is what lets the system material behind it blur; a solid window
+    // is opaque again, in both directions as the setting changes.
+    let transparent = !s.config.solid_window;
+    if s.transparent != transparent {
+        tx.set_window_transparent(transparent);
+        s.transparent = transparent;
+        changed = true;
     }
     if let Some(dark) = s.observed_dark.get()
         && s.applied_dark != Some(dark)

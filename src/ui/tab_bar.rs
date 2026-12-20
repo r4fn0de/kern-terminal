@@ -4,7 +4,7 @@ use rune_kit::Kit;
 use crate::config::TabLayout;
 use crate::program_status::ProgramState;
 use crate::state::State;
-use crate::theme::{chrome_palette, elevate_selected};
+use crate::theme::{ChromePalette, elevate_selected};
 use crate::ui::icons::{close_icon, plus_icon, settings_icon};
 use crate::ui::sidebar::{
     group_icon, group_osc_progress, group_program_status, group_working, osc_progress_icon,
@@ -122,8 +122,7 @@ pub(super) fn tab_menu(
     });
 }
 
-fn horizontal_tab(s: &State, group: usize, tab_count: usize, k: &Kit) -> El {
-    let pal = chrome_palette(k.dark);
+fn horizontal_tab(s: &State, group: usize, tab_count: usize, k: &Kit, pal: ChromePalette) -> El {
     let active = group == s.active_group();
     let panes = s.panes.iter().filter(|pane| pane.group == group).count();
     let bell = s.panes.iter().any(|pane| pane.group == group && pane.bell);
@@ -193,6 +192,11 @@ fn horizontal_tab(s: &State, group: usize, tab_count: usize, k: &Kit) -> El {
         })
         .label(a11y_title.clone())
         .help(a11y_title)
+        .role("tab")
+        .a11y_selected(active)
+        .focusable(true)
+        .keyboard_focus_only()
+        .focus_ring(2.0, -2.0, k.c.border_focus)
         .on_press(move |s: &mut State, _tx: &mut rune::Tx| s.select_group(group))
         .on_hover_change(move |s: &mut State, inside, _tx: &mut rune::Tx| {
             if inside {
@@ -217,7 +221,16 @@ fn horizontal_tab(s: &State, group: usize, tab_count: usize, k: &Kit) -> El {
             ))
             .child(
                 text(title)
-                    .font(TextStyle::new(12.5, if emphasized { 480.0 } else { 380.0 }))
+                    .font(TextStyle::new(
+                        12.5,
+                        if active {
+                            600.0
+                        } else if emphasized {
+                            520.0
+                        } else {
+                            440.0
+                        },
+                    ))
                     .color(if emphasized { pal.text } else { pal.text_muted })
                     .truncate()
                     .grow(1.0)
@@ -230,11 +243,7 @@ fn horizontal_tab(s: &State, group: usize, tab_count: usize, k: &Kit) -> El {
     let tab = tab.border(
         1.0,
         if active {
-            if k.dark {
-                Color::WHITE.alpha(0.08)
-            } else {
-                Color::BLACK.alpha(0.16)
-            }
+            pal.row_selected_border
         } else {
             Color::TRANSPARENT
         },
@@ -283,8 +292,7 @@ fn horizontal_actions() -> El {
         .pr(8.0)
 }
 
-pub(crate) fn horizontal_tab_bar(s: &State, k: &Kit, dark: bool, traffic_inset: f32) -> El {
-    let pal = chrome_palette(dark);
+pub(crate) fn horizontal_tab_bar(s: &State, k: &Kit, pal: ChromePalette, traffic_inset: f32) -> El {
     let groups = s.groups();
     let tab_count = groups.len();
     let mut tabs = row()
@@ -298,7 +306,7 @@ pub(crate) fn horizontal_tab_bar(s: &State, k: &Kit, dark: bool, traffic_inset: 
         .gap(4.0)
         .pr(6.0);
     for group in groups {
-        tabs = tabs.child(horizontal_tab(s, group, tab_count, k));
+        tabs = tabs.child(horizontal_tab(s, group, tab_count, k, pal));
     }
 
     col()

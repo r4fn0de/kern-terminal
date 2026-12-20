@@ -43,9 +43,11 @@ screen contents are).
 ## What does not
 
 - Zoom, selections, and search state.
-- Anything across a machine reboot or logout: session hosts are ordinary
-  processes and die with the login session. There is no remote access either —
-  persistence is local to this machine and this user.
+- Processes themselves across a machine reboot: session hosts die with the
+  login session. Shell sessions are respawned with their saved launch spec
+  (shell and working directory) when Kern opens, and on macOS a launchd agent
+  (`session_supervisor`) brings them back at login. There is no remote access
+  either — persistence is local to this machine and this user.
 - Sessions from before this feature existed, or from panes started while it
   was disabled: those fall back to a fresh shell in the saved directory,
   exactly as older versions did.
@@ -55,9 +57,10 @@ screen contents are).
   start a fallback shell over it.
 
 A session whose host died while Kern was closed (a crash, `kill`, a reboot)
-falls back the same way: shells come back as fresh login shells in their saved
-working directory; programs started with an explicit argv are never silently
-re-executed.
+is resurrected from its saved spec when Kern opens: shells come back as fresh
+login shells in their saved working directory, and detached live sessions are
+attached automatically. Programs started with an explicit argv are never
+silently re-executed.
 
 ## The file
 

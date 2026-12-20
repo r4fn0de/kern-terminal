@@ -286,6 +286,32 @@ fn spawn_stream(launch: Launch) -> io::Result<UnixStream> {
     }
 }
 
+/// Spawns a detached host for `launch` and drops the initial attachment immediately, so the
+/// session keeps running with no client (used to bring shell sessions back after a reboot).
+pub(crate) fn spawn_detached(launch: Launch) -> io::Result<()> {
+    spawn_stream(launch).map(drop)
+}
+
+/// Starts a host for every persisted shell spec whose socket is gone. Live hosts are left
+/// alone; dead non-shell specs are dropped because programs are never restarted.
+pub(crate) fn ensure_sessions() {
+    let dir = match session_dir() {
+        Ok(dir) => dir,
+        Err(_) => return,
+    };
+    for launch in super::specs() {
+        // A socket file left behind by a crash still exists; only a live Info reply counts.
+        if query_info_in(&dir, &launch.id).is_ok() {
+            continue;
+        }
+        if launch.shell {
+            let _ = spawn_detached(launch);
+        } else {
+            super::remove_spec(&launch.id);
+        }
+    }
+}
+
 /// Attaches synchronously. Test helper: production connects through [`connect_async`].
 #[cfg(test)]
 pub(crate) fn attach_in(dir: &std::path::Path, id: &str, waker: Waker) -> io::Result<Connection> {

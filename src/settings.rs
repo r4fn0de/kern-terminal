@@ -2,8 +2,7 @@
 
 use rune::tok::Family;
 use rune::{
-    Color, El, Key, KeyEvent, PopupItem, PopupMenu, ScrollSpec, SystemMaterial, TextStyle, Tx, col,
-    el, row, text,
+    Color, El, Key, KeyEvent, PopupItem, PopupMenu, ScrollSpec, TextStyle, Tx, col, el, row, text,
 };
 use rune_kit::{Button, ControlSize, Kit, SegmentedControl, SegmentedMetrics, Switch, TextInput};
 
@@ -11,11 +10,11 @@ use crate::State;
 use crate::config::{CommandIndicators, Config, CursorShape, TabLayout, ThemeMode};
 use crate::theme::color;
 use crate::ui::app_icon::badge_surface;
-mod themes;
-
 use crate::ui::icons::{
     bell_icon, command_icon, palette_icon, puzzle_icon, sliders_icon, terminal_icon, text_icon,
 };
+
+mod themes;
 
 /// The top-level pages in Settings.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -71,6 +70,7 @@ enum ControlKind {
     ConfigPath,
     Shell,
     Theme,
+    SolidWindow,
     Opacity,
     TabLayout,
     Sidebar,
@@ -142,6 +142,14 @@ const ROWS: &[RowSpec] = &[
         title: "Color scheme",
         description: "Follow macOS or choose a fixed appearance",
         control: ControlKind::Theme,
+    },
+    RowSpec {
+        section: SettingsSection::Appearance,
+        card: "Theme",
+        key: "solid-window",
+        title: "Solid window",
+        description: "Turn off background blur and transparency",
+        control: ControlKind::SolidWindow,
     },
     RowSpec {
         section: SettingsSection::Appearance,
@@ -413,7 +421,6 @@ fn sidebar(s: &State, k: &Kit, dark: bool) -> El {
         .key("settings-sidebar")
         .w(220.0)
         .h_full()
-        .fill(k.c.bg_base.alpha(if dark { 0.45 } else { 0.55 }))
         .child(
             el().key("settings-sidebar-drag")
                 .w_full()
@@ -603,6 +610,16 @@ fn control_for(spec: &RowSpec, s: &State, k: &Kit) -> El {
                 })
                 .build(&fit_k)
         }
+        ControlKind::SolidWindow => switch_control(
+            "Solid window",
+            s.config.solid_window,
+            |s| s.update_config(|config| config.solid_window = !config.solid_window),
+            k,
+        )
+        .key("solid-window"),
+        ControlKind::Opacity if s.config.solid_window => text("100% (solid)")
+            .font(TextStyle::new(12.0, 500.0))
+            .color(k.c.text_muted),
         ControlKind::Opacity => {
             let opacity = (s.config.opacity * 100.0).round() as i32;
             stepper_value(
@@ -1852,7 +1869,7 @@ fn content_pane(s: &State, k: &Kit) -> El {
         .shrink()
         .min_w(0.0)
         .h_full()
-        .fill(k.c.page.alpha(0.96))
+        .fill(k.c.page)
         .child(
             row()
                 .key("settings-header")
@@ -1903,11 +1920,11 @@ fn settings_poll(s: &mut State, _t: f64, _tx: &mut Tx) -> bool {
 }
 
 /// The shared secondary native window Settings lives in.
-pub fn window_spec() -> rune::SharedWindowSpec<State> {
+pub fn window_spec(solid_window: bool) -> rune::SharedWindowSpec<State> {
     rune::SharedWindowSpec::new("settings", "Settings", (760.0, 520.0), window_view)
         .min_size((640.0, 440.0))
         .centered()
-        .options(rune::WindowOptions::default().transparent(true))
+        .options(rune::WindowOptions::default().transparent(!solid_window))
         .titlebar(rune::Titlebar::new(44.0).traffic_lights(16.0, 16.0))
         .poll(settings_poll)
         .on_key_capture(on_settings_key)
@@ -1920,13 +1937,12 @@ pub fn window_view(s: &State, cx: &mut rune::Cx<State>) -> El {
     // The main window alone records the OS appearance; this secondary view only reads it.
     let system_dark = cx.system_dark();
     let dark = s.effective_dark(system_dark);
-    let k = Kit::neutral(dark);
-    row()
+    let (k, pal) = crate::theme::app_style(dark, s.terminal_theme(dark).as_ref());
+    let solid = s.config.solid_window || cx.system_reduced_transparency();
+    let root = row()
         .key("settings-window")
         .w_full()
         .h_full()
-        .system_material(SystemMaterial::Sidebar)
-        .fill(k.c.page.alpha(if dark { 0.86 } else { 0.90 }))
         .child(sidebar(s, &k, dark))
         .child(
             el().key("settings-sidebar-divider")
@@ -1935,5 +1951,6 @@ pub fn window_view(s: &State, cx: &mut rune::Cx<State>) -> El {
                 .fill(k.c.border_base)
                 .a11y_hidden(),
         )
-        .child(content_pane(s, &k))
+        .child(content_pane(s, &k));
+    crate::theme::window_surface(root, pal.sidebar_bg, solid)
 }

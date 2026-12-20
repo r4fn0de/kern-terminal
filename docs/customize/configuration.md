@@ -31,6 +31,7 @@ command_indicators = errors_only
 | `dark_theme` | `dark` | one of the dark palettes: `dark`, `midnight`, `lagoon`, `ember`, `nord`, `dracula` |
 | `custom_theme` | none | a theme name registered by a plugin, or `none` |
 | `opacity` | `0.95` | `0.60 … 1.00` window opacity |
+| `solid_window` | `false` | boolean |
 | `cursor_style` | `block` | `block`, `bar`, `underline` |
 | `cursor_blink` | `true` | boolean |
 | `sidebar` | `true` | show the sidebar |
@@ -40,8 +41,10 @@ command_indicators = errors_only
 The built-in catalog has five light palettes — Kern Light, Glacier, Parchment,
 Sage and Blossom — and six dark palettes — Kern Dark, Midnight, Lagoon, Ember,
 Nord and Dracula. `light` and `dark` are the default Kern palettes; the other
-values are fixed terminal palettes whose cursor, selection and sixteen ANSI
-colors replace the defaults while chrome follows their brightness.
+values are fixed palettes whose cursor, selection and sixteen ANSI colors
+replace the terminal defaults, and whose tones tint the whole app: sidebar,
+tabs, pane headers, overlays, controls and the Settings window all follow the
+palette, while native macOS materials and menus keep following light or dark.
 
 Settings (`⌘,`) → Appearance shows the catalog in Light Mode and Dark Mode
 rows. Choosing a card applies that fixed theme immediately and remembers it for
@@ -53,6 +56,11 @@ choices; values from the wrong brightness group are ignored.
 A plugin theme registered through `kern.themes.register` still wins when it is
 active and its brightness matches the effective appearance. A plugin theme of
 the opposite brightness does not apply.
+
+`solid_window` turns off the background blur and transparency entirely: the
+window becomes opaque while the saved `opacity` is left untouched, so turning
+solid off restores the translucency exactly as it was. macOS's own Reduce
+Transparency preference has the same effect without changing any setting.
 
 A fixed scheme or named palette applies to both the main window
 and the Settings window even when it opposes the OS mode: native chrome, menus
@@ -92,6 +100,8 @@ for the component fonts) and falls back to it automatically for those glyphs.
 | `notifications` | `true` | allow desktop notifications from programs |
 | `restore_session` | `true` | save and restore tabs, panes, cwds and resume records |
 | `persistent_sessions` | `true` | run new terminals in private local session hosts that survive quitting Kern; reopening reattaches (see [session restore](../features/session-restore.md)); no effect when `restore_session` is off |
+| `session_supervisor` | `true` | on macOS, install a launchd agent that resurrects detached shell sessions after a reboot or login |
+| `editor` | empty | editor command used when clicking `path:line[:col]` output or `file://` OSC 8 links; empty uses `$VISUAL`/`$EDITOR` |
 | `resume_trust` | empty | comma-separated program names that may be resumed |
 
 ### Plugins

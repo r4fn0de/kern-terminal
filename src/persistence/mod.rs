@@ -106,6 +106,116 @@ pub(crate) fn socket_path(dir: &Path, id: &str) -> io::Result<PathBuf> {
     Ok(dir.join(format!("{id}.sock")))
 }
 
+/// Spawns hosts for persisted shell specs whose socket is gone.
+pub(crate) fn ensure_sessions() {
+    client::ensure_sessions();
+}
+
+/// Installs (or refreshes) the macOS LaunchAgent that runs `kern --session-supervisor` at
+/// login and keeps it alive. No-op on other platforms.
+pub(crate) fn ensure_supervisor_agent() {
+    #[cfg(target_os = "macos")]
+    {
+        let Ok(exe) = std::env::current_exe() else {
+            return;
+        };
+        let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
+            return;
+        };
+        let dir = home.join("Library").join("LaunchAgents");
+        let path = dir.join("dev.kern.sessions.plist");
+        let escape = |s: &str| {
+            s.replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;")
+        };
+        let plist = format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\n  <key>Label</key><string>dev.kern.sessions</string>\n  <key>ProgramArguments</key><array><string>{}</string><string>--session-supervisor</string></array>\n  <key>RunAtLoad</key><true/>\n  <key>KeepAlive</key><true/>\n  <key>ProcessType</key><string>Background</string>\n</dict></plist>\n",
+            escape(&exe.to_string_lossy())
+        );
+        let current = std::fs::read_to_string(&path).ok();
+        if current.as_deref() == Some(plist.as_str()) {
+            return;
+        }
+        if std::fs::create_dir_all(&dir).is_err()
+            || crate::fsutil::write_private_file(&path, plist).is_err()
+        {
+            return;
+        }
+        let uid = unsafe { libc::getuid() };
+        let domain = format!("gui/{uid}");
+        let _ = std::process::Command::new("launchctl")
+            .args(["bootout", &domain])
+            .arg(&path)
+            .output();
+        let _ = std::process::Command::new("launchctl")
+            .args(["bootstrap", &domain])
+            .arg(&path)
+            .output();
+    }
+}
+
+/// Directory holding one persisted [`Launch`] spec per shell session so a supervisor can
+/// bring shells back after a reboot.
+pub(crate) fn spec_dir() -> io::Result<PathBuf> {
+    crate::plugins::manifest::config_dir()
+        .map(|dir| dir.join("sessions"))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no config directory"))
+}
+
+pub(crate) fn spec_path(dir: &Path, id: &str) -> io::Result<PathBuf> {
+    if !valid_id(id) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid session id",
+        ));
+    }
+    Ok(dir.join(format!("{id}.json")))
+}
+
+/// Persists a session's launch spec for reboot recovery.
+pub(crate) fn save_spec(launch: &Launch) -> io::Result<()> {
+    save_spec_in(&spec_dir()?, launch)
+}
+
+pub(crate) fn save_spec_in(dir: &Path, launch: &Launch) -> io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let path = spec_path(dir, &launch.id)?;
+    let text = serde_json::to_string_pretty(launch).map_err(io::Error::other)?;
+    crate::fsutil::write_private_file(&path, text)
+}
+
+/// Removes a session's persisted launch spec; missing files are fine.
+pub(crate) fn remove_spec(id: &str) {
+    if let Ok(dir) = spec_dir() {
+        remove_spec_in(&dir, id);
+    }
+}
+
+pub(crate) fn remove_spec_in(dir: &Path, id: &str) {
+    if let Ok(path) = spec_path(dir, id) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// Every persisted launch spec on disk; unreadable entries are skipped.
+pub(crate) fn specs() -> Vec<Launch> {
+    spec_dir().map(|dir| specs_in(&dir)).unwrap_or_default()
+}
+
+pub(crate) fn specs_in(dir: &Path) -> Vec<Launch> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "json"))
+        .filter_map(|entry| std::fs::read_to_string(entry.path()).ok())
+        .filter_map(|text| serde_json::from_str::<Launch>(&text).ok())
+        .filter(|launch| valid_id(&launch.id) && !launch.argv.is_empty())
+        .collect()
+}
+
 /// What a session lists as. `pid` is the shell or program inside the pty, never the host;
 /// the struct is informational, not a control handle.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -863,5 +973,42 @@ mod tests {
                 .iter()
                 .all(|info| info.id != id)
         );
+    }
+}
+
+#[cfg(test)]
+mod spec_tests {
+    use super::*;
+
+    #[test]
+    fn launch_specs_round_trip_and_remove() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let launch = Launch {
+            id: new_id().unwrap(),
+            argv: vec!["/bin/zsh".to_string(), "-l".to_string()],
+            shell: true,
+            pane: None,
+            cwd: Some(std::path::PathBuf::from("/tmp")),
+            integration: false,
+            size: GridSize {
+                cols: 80,
+                rows: 24,
+                cell_w: 8,
+                cell_h: 16,
+            },
+            limits: Limits {
+                bytes: None,
+                lines: None,
+            },
+            theme: None,
+            resume: None,
+        };
+        save_spec_in(dir.path(), &launch).unwrap();
+        let loaded = specs_in(dir.path());
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].id, launch.id);
+        assert_eq!(loaded[0].argv, launch.argv);
+        remove_spec_in(dir.path(), &launch.id);
+        assert!(specs_in(dir.path()).is_empty());
     }
 }

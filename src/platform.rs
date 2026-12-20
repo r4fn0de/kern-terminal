@@ -185,6 +185,100 @@ pub(crate) fn open_url(url: &str) {
     open_target(url);
 }
 
+/// Samples CPU percent and resident memory (KiB) for each pid through one `ps` call.
+pub(crate) fn sample_process_usage(pids: &[u32]) -> Vec<(u32, f32, u64)> {
+    if pids.is_empty() {
+        return Vec::new();
+    }
+    let list = pids
+        .iter()
+        .map(u32::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    let Ok(output) = std::process::Command::new("ps")
+        .args(["-o", "pid=,%cpu=,rss=", "-p", &list])
+        .output()
+    else {
+        return Vec::new();
+    };
+    if !output.status.success() {
+        return Vec::new();
+    }
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.split_whitespace();
+            let pid = parts.next()?.parse::<u32>().ok()?;
+            let cpu = parts.next()?.parse::<f32>().ok()?;
+            let rss = parts.next()?.parse::<u64>().ok()?;
+            Some((pid, cpu, rss))
+        })
+        .collect()
+}
+
+/// Opens `path` at `line`/`col` in the configured editor (`editor`, then `$VISUAL`, then
+/// `$EDITOR`). Without one, falls back to the platform's default text opener.
+pub(crate) fn open_editor(
+    path: &std::path::Path,
+    line: u32,
+    col: Option<u32>,
+    configured: Option<&str>,
+) {
+    let editor = configured
+        .map(str::to_string)
+        .or_else(|| {
+            std::env::var("VISUAL")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+        })
+        .or_else(|| {
+            std::env::var("EDITOR")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+        });
+    let Some(editor) = editor else {
+        let target = path.to_string_lossy();
+        if cfg!(target_os = "macos") {
+            let mut cmd = std::process::Command::new("open");
+            cmd.arg("-t").arg(target.as_ref());
+            if let Err(err) = cmd.spawn() {
+                eprintln!("kern: could not open {target}: {err}");
+            }
+        } else {
+            open_target(&target);
+        }
+        return;
+    };
+    let mut words = editor.split_whitespace();
+    let Some(program) = words.next() else {
+        return;
+    };
+    let base = std::path::Path::new(program)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(program);
+    let mut cmd = std::process::Command::new(program);
+    cmd.args(words);
+    let spec = match col {
+        Some(col) => format!("{}:{line}:{col}", path.display()),
+        None => format!("{}:{line}", path.display()),
+    };
+    match base {
+        "code" | "code-insiders" | "cursor" | "windsurf" | "codium" | "zed" => {
+            cmd.arg("-g").arg(spec);
+        }
+        _ => {
+            cmd.arg(format!("+{line}")).arg(path);
+        }
+    }
+    if let Err(err) = cmd.spawn() {
+        eprintln!(
+            "kern: could not open {} in {program}: {err}",
+            path.display()
+        );
+    }
+}
+
 /// Reveals a local path in the file manager (a directory or file the user already owns).
 pub(crate) fn open_path(path: &str) {
     open_target(path);

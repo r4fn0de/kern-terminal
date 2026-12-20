@@ -43,6 +43,13 @@ inside it. Neither operation restarts anything — the shell processes, scrollba
 and focus stay exactly where they are; only the visual order changes. The new
 order is saved with the workspace.
 
+## Process usage
+
+Each pane header shows the pane process's CPU and resident memory, sampled
+every two seconds in the background via `ps`; the sidebar aggregates the same
+figures per tab. Programs spawned directly as a pane's argv are measured the
+same way.
+
 ## Git status
 
 When a pane's working directory is inside a Git repository, its header (or the

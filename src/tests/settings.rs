@@ -767,3 +767,153 @@ fn settings_theme_cards_remember_system_palettes_and_reset() {
         "reset restores the default System palettes"
     );
 }
+
+#[test]
+fn settings_theme_cards_retint_app_chrome() {
+    // Chrome fills transition over a few hundred milliseconds, so settle them before reading.
+    let click_key = |settings: &mut rune::Runtime<State>, key: &str, frame: f64| {
+        let (x, y) = settings
+            .find(key)
+            .unwrap_or_else(|| panic!("{key} theme card"));
+        settings.pointer_down(x, y);
+        settings.pointer_up(x, y);
+        for step in 0..24 {
+            settings.frame(frame + f64::from(step) / 60.0);
+        }
+    };
+    let window_fill = |settings: &rune::Runtime<State>| {
+        settings
+            .elements()
+            .into_iter()
+            .find(|element| element.key.as_deref() == Some("settings-window") && !element.exiting)
+            .expect("settings-window element")
+            .effective_fill
+            .expect("settings window fill")
+    };
+
+    let mut rt = configured_runtime();
+    rt.set_system_dark(false);
+    rt.key(command_key(Key::Command(',')));
+    rt.frame(0.5 / 60.0);
+
+    rt.with_window("settings", |settings| {
+        settings.set_system_dark(false);
+        settings.frame(1.0 / 60.0);
+        let (x, y) = settings
+            .find("settings-nav-appearance")
+            .expect("appearance nav row");
+        settings.pointer_down(x, y);
+        settings.pointer_up(x, y);
+        settings.frame(1.5 / 60.0);
+
+        let default_fill = window_fill(settings);
+
+        click_key(settings, "settings-theme-parchment", 0.1);
+        let parchment_fill = window_fill(settings);
+        assert_ne!(
+            parchment_fill, default_fill,
+            "Parchment retints the Settings window chrome"
+        );
+
+        click_key(settings, "settings-theme-lagoon", 0.6);
+        let lagoon_fill = window_fill(settings);
+        assert_ne!(
+            lagoon_fill, parchment_fill,
+            "Lagoon retints the Settings window chrome"
+        );
+
+        // Same-brightness switches also move the chrome, not just the terminal.
+        click_key(settings, "settings-theme-midnight", 1.1);
+        let midnight_fill = window_fill(settings);
+        click_key(settings, "settings-theme-lagoon", 1.6);
+        assert_eq!(window_fill(settings), lagoon_fill);
+        assert_ne!(
+            midnight_fill, lagoon_fill,
+            "Midnight and Lagoon are both dark but tint the chrome differently"
+        );
+        assert_ne!(
+            midnight_fill, default_fill,
+            "Midnight chrome differs from the neutral default"
+        );
+    })
+    .expect("settings shared window");
+}
+
+#[test]
+fn settings_solid_window_disables_blur_and_restores_saved_opacity() {
+    let mut rt = configured_runtime();
+    rt.set_system_dark(false);
+    rt.update(|s, _| s.update_config(|config| config.opacity = 0.60));
+    rt.frame(0.0);
+    assert_eq!(rt.state.config.opacity, 0.60);
+    assert!(!rt.state.config.solid_window);
+    rt.frame(0.1);
+    assert!(
+        !rt.system_materials().is_empty(),
+        "translucent windows keep a blurred material backdrop"
+    );
+
+    rt.key(command_key(Key::Command(',')));
+    rt.frame(0.2);
+    rt.with_window("settings", |settings| {
+        settings.set_system_dark(false);
+        settings.frame(0.3);
+        let (x, y) = settings
+            .find("settings-nav-appearance")
+            .expect("appearance nav row");
+        settings.pointer_down(x, y);
+        settings.pointer_up(x, y);
+        settings.frame(0.4);
+        settings.update(|_, tx| tx.scroll_into_view("settings-row-solid-window"));
+        settings.frame(0.5);
+        let (x, y) = settings.find("solid-window").expect("solid window switch");
+        settings.pointer_down(x, y);
+        settings.pointer_up(x, y);
+        settings.frame(0.6);
+        assert!(settings.state.config.solid_window, "switch turns solid on");
+        assert!(
+            settings.system_materials().is_empty(),
+            "solid Settings window drops the material"
+        );
+    })
+    .expect("settings shared window");
+
+    rt.frame(0.7);
+    assert!(rt.state.config.solid_window);
+    assert!(
+        rt.system_materials().is_empty(),
+        "solid main window drops the material"
+    );
+    assert_eq!(
+        rt.state.config.terminal_opacity(),
+        1.0,
+        "solid windows render terminals opaque"
+    );
+    assert_eq!(
+        rt.state.config.opacity, 0.60,
+        "the saved opacity preference survives solid mode"
+    );
+
+    rt.with_window("settings", |settings| {
+        settings.frame(0.8);
+        let (x, y) = settings.find("solid-window").expect("solid window switch");
+        settings.pointer_down(x, y);
+        settings.pointer_up(x, y);
+        settings.frame(0.9);
+        assert!(!settings.state.config.solid_window, "switch turns solid off");
+        assert!(
+            !settings.system_materials().is_empty(),
+            "translucency restores the Settings material"
+        );
+    })
+    .expect("settings shared window");
+
+    rt.frame(1.0);
+    assert!(!rt.state.config.solid_window);
+    assert!(
+        !rt.system_materials().is_empty(),
+        "translucency restores the main material"
+    );
+    assert_eq!(rt.state.config.opacity, 0.60);
+    assert!(rt.state.config.terminal_opacity() < 1.0);
+}

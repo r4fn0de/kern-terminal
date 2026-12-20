@@ -1,10 +1,10 @@
 use rune::tok::TextStyle;
-use rune::{Cx, El, SystemMaterial, col, row, text};
-use rune_kit::{Button, ControlSize, Kit, Toast, ToastRegion};
+use rune::{Cx, El, col, row, text};
+use rune_kit::{Button, ControlSize, Toast, ToastRegion};
 
 use crate::config::{SIDEBAR_MAX_W, SIDEBAR_MIN_W, TabLayout};
 use crate::state::State;
-use crate::theme::{chrome_palette, elevate_card, terminal_colors_with_custom};
+use crate::theme::{app_style, elevate_card, terminal_colors_with_custom};
 use crate::ui::agent_center::agent_center;
 use crate::ui::history_search::history_search;
 use crate::ui::palette::command_palette;
@@ -23,9 +23,9 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     {
         waker();
     }
-    let k = Kit::neutral(dark);
-    let colors = terminal_colors_with_custom(&k, dark, s.terminal_theme(dark).as_ref());
-    let pal = chrome_palette(dark);
+    let theme = s.terminal_theme(dark);
+    let (k, pal) = app_style(dark, theme.as_ref());
+    let colors = terminal_colors_with_custom(&k, dark, theme.as_ref());
 
     let split = s
         .panes
@@ -38,8 +38,6 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let material = |root: El| {
         root.w_full()
             .h_full()
-            .system_material(SystemMaterial::Sidebar)
-            .fill(pal.sidebar_bg)
             .on_window_focus(|s: &mut State, focused, tx| {
                 s.window_focused = focused;
                 s.pane_mut().session.send_focus(focused);
@@ -48,9 +46,9 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     };
 
     let (surface, header_dark) = crate::theme::pane_surface(s, s.pane(), colors, dark);
-    let opacity = s.config.opacity.clamp(0.60, 1.00);
+    let opacity = s.config.terminal_opacity();
     let effective_card_bg = surface.unwrap_or(colors.bg);
-    let header_pal = chrome_palette(header_dark);
+    let header_pal = pal.for_header(dark, header_dark);
     let inset = cx.titlebar_inset();
     let horizontal = s.tab_layout() == TabLayout::Horizontal;
     let content = if split {
@@ -63,13 +61,13 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .min_w(0.0)
                 .min_h(0.0)
                 .child(split_traffic_chrome(&pal, inset))
-                .child(crate::ui::panes::pane_strip(s, &k, colors, dark));
+                .child(crate::ui::panes::pane_strip(s, &k, colors, pal));
             if pane_motion_instant {
                 content = content.transition(rune::Transition::none());
             }
             content
         } else {
-            crate::ui::panes::pane_strip(s, &k, colors, dark)
+            crate::ui::panes::pane_strip(s, &k, colors, pal)
         }
     } else {
         let terminal = col()
@@ -118,7 +116,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let mut root = if horizontal {
         let mut root = col()
             .key("root")
-            .child(horizontal_tab_bar(s, &k, dark, inset))
+            .child(horizontal_tab_bar(s, &k, pal, inset))
             .child(
                 col()
                     .key("body")
@@ -143,7 +141,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
             .shrink()
             .min_w(0.0)
             .min_h(0.0)
-            .child(sidebar(s, &k, dark, inset))
+            .child(sidebar(s, &k, pal, inset))
             .child(
                 col()
                     .key("body")
@@ -304,5 +302,6 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     } else {
         Vec::new()
     };
-    rune_kit::root(root, overlays)
+    let solid = s.config.solid_window || cx.system_reduced_transparency();
+    crate::theme::window_surface(rune_kit::root(root, overlays), pal.sidebar_bg, solid)
 }

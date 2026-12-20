@@ -1,11 +1,11 @@
 //! One independently framed terminal pane in a split layout.
 
-use rune::{Color, El, LineCap, Shape, Spring, Transition, Tx, canvas, col, row};
+use rune::{Color, El, LineCap, Shape, Spring, TextStyle, Transition, Tx, canvas, col, row, text};
 use rune_kit::Kit;
 
 use crate::program_status::ProgramState;
 use crate::state::{Pane, State};
-use crate::theme::{ChromePalette, Colors, chrome_palette, elevate_card, mix};
+use crate::theme::{ChromePalette, Colors, elevate_card, mix};
 use crate::ui::app_icon::{AppKind, pane_app_kind};
 use crate::ui::icons::close_icon;
 use crate::ui::sidebar::{header_row, header_subtitle, header_title, pane_front_icon};
@@ -217,6 +217,16 @@ fn pane_header(s: &State, index: usize, dark: bool, header_pal: ChromePalette) -
         );
     }
 
+    if let (Some(cpu), Some(rss)) = (pane.cpu_percent, pane.rss_kb) {
+        title = title.child(
+            text(crate::ui::sidebar::usage_label(cpu, rss))
+                .key(format!("pane-usage-{index}"))
+                .font(TextStyle::new(10.5, 430.0))
+                .color(header_pal.text_faint)
+                .help("CPU and memory of this pane's process"),
+        );
+    }
+
     if let Some(status) = pane.session.program_status()
         && matches!(status.state, ProgramState::Blocked | ProgramState::Error)
     {
@@ -317,14 +327,21 @@ pub(crate) fn pane_actions(
 }
 
 /// A split terminal with its own compact header, surface, hairline and shadow.
-pub(crate) fn pane_card(s: &State, index: usize, k: &Kit, colors: Colors, dark: bool) -> El {
+pub(crate) fn pane_card(
+    s: &State,
+    index: usize,
+    k: &Kit,
+    colors: Colors,
+    pal: ChromePalette,
+) -> El {
+    let dark = k.dark;
     let pane = &s.panes[index];
     let active = index == s.active;
-    let opacity = s.config.opacity.clamp(0.60, 1.00);
+    let opacity = s.config.terminal_opacity();
     let (surface, header_dark) = crate::theme::pane_surface(s, pane, colors, dark);
     let inactive = mix(colors.bg, Color::BLACK, if dark { 0.16 } else { 0.04 });
     let base_bg = surface.unwrap_or(if active { colors.bg } else { inactive });
-    let header_pal = chrome_palette(header_dark);
+    let header_pal = pal.for_header(dark, header_dark);
     let motion_id = pane.motion_id;
     let card = col()
         .key(format!("pane-card-{}", pane.motion_id))
