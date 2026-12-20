@@ -8,7 +8,6 @@ macro_rules! ui_svg {
 
 static SIDEBAR_ICON: Icon = ui_svg!("sidebar", "sidebar.svg");
 static PLUS_ICON: Icon = ui_svg!("plus", "plus.svg");
-static SETTINGS_ICON: Icon = ui_svg!("settings", "settings.svg");
 static CLOSE_ICON: Icon = ui_svg!("close", "close.svg");
 static SLIDERS_ICON: Icon = ui_svg!("sliders", "sliders.svg");
 static PALETTE_ICON: Icon = ui_svg!("palette", "palette.svg");
@@ -17,6 +16,7 @@ static TERMINAL_ICON: Icon = ui_svg!("terminal", "terminal.svg");
 static BELL_ICON: Icon = ui_svg!("bell", "bell.svg");
 static COMMAND_ICON: Icon = ui_svg!("command", "command.svg");
 static PUZZLE_ICON: Icon = ui_svg!("puzzle", "puzzle.svg");
+static PIN_ICON: Icon = ui_svg!("pin", "pin.svg");
 
 fn ui_icon(svg: &'static Icon, size: f32, color: Color) -> El {
     icon(svg, size).color(color).a11y_hidden()
@@ -28,10 +28,6 @@ pub(crate) fn sidebar_icon(size: f32, color: Color) -> El {
 
 pub(crate) fn plus_icon(size: f32, color: Color) -> El {
     ui_icon(&PLUS_ICON, size, color)
-}
-
-pub(crate) fn settings_icon(size: f32, color: Color) -> El {
-    ui_icon(&SETTINGS_ICON, size, color)
 }
 
 pub(crate) fn close_icon(size: f32, color: Color) -> El {
@@ -66,6 +62,10 @@ pub(crate) fn puzzle_icon(size: f32, color: Color) -> El {
     ui_icon(&PUZZLE_ICON, size, color)
 }
 
+pub(crate) fn pin_icon(size: f32, color: Color) -> El {
+    ui_icon(&PIN_ICON, size, color)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -75,7 +75,6 @@ mod tests {
         for icon in [
             &SIDEBAR_ICON,
             &PLUS_ICON,
-            &SETTINGS_ICON,
             &CLOSE_ICON,
             &SLIDERS_ICON,
             &PALETTE_ICON,
@@ -84,6 +83,7 @@ mod tests {
             &BELL_ICON,
             &COMMAND_ICON,
             &PUZZLE_ICON,
+            &PIN_ICON,
         ] {
             assert!(icon.view_box().is_some(), "{} has no viewBox", icon.name);
             assert!(

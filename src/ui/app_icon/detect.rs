@@ -110,7 +110,7 @@ fn scoped_pair(scope: &str, name: &str) -> Option<AppKind> {
         ("@anthropic-ai", "claude-code") => Some(AppKind::ClaudeCode),
         ("@openai", "codex") => Some(AppKind::Codex),
         ("@google", "gemini-cli") => Some(AppKind::Gemini),
-        ("@mariozechner", "pi-coding-agent") => Some(AppKind::Pi),
+        ("@mariozechner" | "@earendil-works", "pi-coding-agent") => Some(AppKind::Pi),
         ("@xai-official", "grok") => Some(AppKind::Grok),
         ("@kilocode", "cli") => Some(AppKind::Kilo),
         ("@augmentcode", "auggie") => Some(AppKind::Auggie),
@@ -460,6 +460,14 @@ fn command_kind(value: &str) -> Option<AppKind> {
     }
     if n == 0 {
         return None;
+    }
+    // Pre-upgrade hosts sent the executable followed by Pi's rewritten argv[0].
+    if n == 2
+        && unquote(buf[0]).contains('/')
+        && matches!(unquote(buf[0]).rsplit('/').next(), Some("node" | "nodejs"))
+        && unquote(buf[1]).trim_end() == "pi"
+    {
+        return Some(AppKind::Pi);
     }
     let start = if n >= 2 && same_process_identity(unquote(buf[0]), unquote(buf[1])) {
         buf[1] = buf[0];

@@ -15,10 +15,15 @@ fn one() -> f32 {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Workspace {
+    /// The named session this workspace belongs to; `None` in legacy files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     #[serde(default)]
     pub tabs: Vec<SavedTab>,
     #[serde(default)]
     pub active_pane: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub session_order: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -30,6 +35,37 @@ pub struct SavedTab {
     pub panes: Vec<SavedPane>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) layout: Option<crate::pane_layout::Layout>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) custom_name: Option<String>,
+    /// A display hint only — terminal-supplied titles may contain argv or shell output,
+    /// so they are never written to disk and never seed a real pane title.
+    #[serde(skip)]
+    pub(crate) title: Option<String>,
+    /// The currently observed running app — transient because a saved file can never
+    /// prove what is running now. Only persistent panes keep one across a session
+    /// switch, and the live host refresh corrects it within seconds.
+    #[serde(skip)]
+    pub(crate) icon: Option<crate::ui::app_icon::AppKind>,
+}
+
+impl SavedTab {
+    /// Display-only label: explicit custom name, recorded title hint, working directory
+    /// basename, or a plain shell. Never a resume program — that is history.
+    pub(crate) fn display_label(&self) -> &str {
+        if let Some(custom) = self.custom_name.as_deref().filter(|name| !name.is_empty()) {
+            return custom;
+        }
+        if let Some(title) = self.title.as_deref().filter(|title| !title.is_empty()) {
+            return title;
+        }
+        self.panes
+            .iter()
+            .filter_map(|pane| pane.cwd.as_deref())
+            .next()
+            .and_then(|cwd| cwd.trim_end_matches('/').rsplit('/').next())
+            .filter(|name| !name.is_empty())
+            .unwrap_or("shell")
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -114,6 +150,15 @@ impl Workspace {
         serde_json::from_str(&text).map_err(|err| format!("workspace {name} is invalid: {err}"))
     }
 
+    pub fn delete_named(name: &str) -> Result<(), String> {
+        let path = Self::named_path(name)?;
+        match std::fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(err) => Err(err.to_string()),
+        }
+    }
+
     pub fn list_named() -> Vec<String> {
         let Some(dir) = Self::named_dir() else {
             return Vec::new();
@@ -164,6 +209,19 @@ impl Workspace {
                         }
                     })
                     .collect();
+                let raw_title = s.tab_raw_title(id);
+                let title = crate::ui::tab_bar::compact_tab_title(raw_title);
+                let title = (!title.is_empty() && title != "kern" && title != "shell")
+                    .then(|| title.chars().take(256).collect::<String>());
+                let icon = indexes
+                    .iter()
+                    .filter_map(|&index| {
+                        let session = &s.panes[index].session;
+                        session.persistent_id()?;
+                        Some(crate::ui::app_icon::running_app_kind(session))
+                    })
+                    .find(|kind| *kind != crate::ui::app_icon::AppKind::Shell)
+                    .or_else(|| s.reconnecting_tab_icon(id));
                 SavedTab {
                     id,
                     pinned: s.tabs.get(&id).is_some_and(|meta| meta.pinned),
@@ -172,10 +230,18 @@ impl Workspace {
                         .get(&id)
                         .filter(|layout| layout.valid(panes.len()))
                         .cloned(),
+                    custom_name: s.tabs.get(&id).and_then(|meta| meta.custom_name.clone()),
+                    title,
+                    icon,
                     panes,
                 }
             })
             .collect();
-        Workspace { tabs, active_pane }
+        Workspace {
+            name: None,
+            tabs,
+            active_pane,
+            session_order: s.session_order.clone(),
+        }
     }
 }

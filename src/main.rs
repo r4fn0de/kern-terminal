@@ -26,6 +26,7 @@ mod state;
 #[cfg(test)]
 mod tests;
 mod theme;
+mod theme_files;
 mod ui;
 mod view;
 mod workspace;
@@ -42,6 +43,9 @@ fn setup(s: &mut State, waker: Waker) {
     startup_mark("setup");
     // Startup IO belongs here rather than in `init`, which must stay instant.
     apply_config(s, LAUNCH_CONFIG.get().cloned().unwrap_or_else(Config::load));
+    if let Some(dir) = theme_files::directory() {
+        s.theme_files = theme_files::Catalog::load(&dir);
+    }
     s.sync_configured_theme();
     // Scenes, snapshots, scripts and other tooling runs are throwaway imagery: no control
     // socket, no workspace IO, no shells — and so no session hosts, whatever the config says.
@@ -71,6 +75,9 @@ fn setup(s: &mut State, waker: Waker) {
     match workspace {
         Some(workspace) => s.restore_workspace(workspace),
         None => s.start_pane_shell(0, None),
+    }
+    if s.ipc.is_some() {
+        s.load_session_catalog();
     }
     if s.config.restore_session && s.ipc.is_some() {
         s.auto_attach_sessions();
@@ -162,6 +169,12 @@ fn main() {
         .on_ime(on_ime)
         .on_placement(state::remember_window_placement)
         .on_close(|s: &mut State, _tx: &mut Tx| s.save_workspace())
+        .menu_item(
+            MenuItem::new("Settings…", State::open_settings)
+                .id("settings")
+                .key_equivalent("mod+,".parse().unwrap())
+                .keys_first(),
+        )
         .menu_item(
             MenuItem::new("Toggle Sidebar", menu_toggle_sidebar)
                 .menu("View")

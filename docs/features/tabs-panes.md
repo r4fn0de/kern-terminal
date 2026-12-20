@@ -18,6 +18,24 @@ columns. Every pane owns a shell session, a title, and a working directory.
   visible pane count to the title; the count remains in accessibility text.
 - Right-clicking a tab opens a menu for pinning, renaming, splitting, or
   closing it; opening or dismissing the menu does not change the session.
+  **Pin Tab** pins the tab in both layouts: pinned tabs cluster at the start —
+  the top of the sidebar or a separate scrollable lane at the left of the
+  horizontal strip, set apart by a thin divider — and keep their own drag
+  order. A pinned horizontal tab shows a small pin next to its title. Pins are
+  shared across layouts, and **Unpin Tab** returns the tab to the regular
+  section.
+
+## Sessions in the sidebar
+
+The sidebar lists every named session at once, each with all of its tabs:
+the live session renders its real rows, and every other session renders the
+tabs it saved — pinned tabs first, exactly like the live ones. Click a tab to
+switch directly into its session with that tab focused (split-aware, so the
+right pane is active). Icons reflect live host reports, not saved resume
+commands. On macOS, Kern checks the terminal's foreground process when an
+older host doesn't report an icon. Session headers collapse and expand their
+group, and the hover
+`+` opens a new tab in that session.
 
 ## Splitting
 
@@ -35,7 +53,7 @@ saved layouts; they are clamped to `0.2 … 8.0`.
 ## Dragging tabs and panes
 
 Tabs reorder by dragging: sidebar rows vertically, horizontal pills sideways. A
-thin accent line shows where the tab will land; in the sidebar, pinned tabs only
+thin accent line shows where the tab will land; in either layout, pinned tabs only
 reorder among themselves. Panes move inside their tab by dragging the pane
 header title onto another pane: dropping on the center swaps their positions,
 dropping near an edge splits the target in that direction with the dragged pane

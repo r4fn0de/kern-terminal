@@ -592,4 +592,3 @@ fn command_chrome_is_suppressed_for_a_foreground_program() {
         "command chrome hidden while a foreground program owns the shell"
     );
 }
-

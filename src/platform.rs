@@ -295,6 +295,27 @@ fn open_target(target: &str) {
     }
 }
 
+/// Older persistent hosts expose the shell PID but not the foreground app.
+#[cfg(target_os = "macos")]
+pub(crate) fn tty_foreground_command(pid: u32) -> Option<String> {
+    let pid = i32::try_from(pid).ok().filter(|id| *id > 0)?;
+    // SAFETY: proc_bsdinfo contains only integer fields and arrays, valid when zeroed.
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let len = std::mem::size_of_val(&info) as libc::c_int;
+    // SAFETY: the pointer is aligned and writable for exactly one PROC_PIDTBSDINFO record.
+    let written =
+        unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, (&raw mut info).cast(), len) };
+    if written != len
+        || info.pbi_pid != pid as u32
+        || info.e_tdev == u32::MAX
+        || info.e_tpgid == info.pbi_pgid
+    {
+        return None;
+    }
+    let foreground = i32::try_from(info.e_tpgid).ok().filter(|id| *id > 0)?;
+    process_command(foreground)
+}
+
 /// Resolves the real on-disk path of a process executable. Unlike the KERN_PROCARGS2
 /// executable string this follows symlink chains, which is what disambiguates generic
 /// launcher names (`agent`, `agent-host`) installed through versioned directories.
@@ -384,6 +405,13 @@ pub(crate) fn process_command(pid: i32) -> Option<String> {
         if !arg.is_empty() {
             words.push(arg.into_owned());
         }
+    }
+    // Pi rewrites Node's argv[0] to `pi`. Preserve that identity before flattening
+    // executable + argv, where it would look like a script argument to Node.
+    if matches!(words[0].rsplit('/').next(), Some("node" | "nodejs"))
+        && words.get(1).is_some_and(|arg| arg.trim_end() == "pi")
+    {
+        return Some(String::from("pi"));
     }
     // Generic launcher names carry no identity of their own: when the executable is a
     // bare `agent`/`agent-host` outside any `.grok` tree, resolve the real binary once.

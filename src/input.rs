@@ -46,6 +46,9 @@ pub(crate) enum NativeAction {
     CommandActions,
     DetachSession,
     ReattachSession,
+    OpenSessions,
+    NewSession,
+    RenameSession,
 }
 
 const NATIVE_COMMANDS: &[(&str, NativeAction)] = &[
@@ -78,6 +81,9 @@ const NATIVE_COMMANDS: &[(&str, NativeAction)] = &[
         "Reattach Last Detached Session",
         NativeAction::ReattachSession,
     ),
+    ("Switch Session", NativeAction::OpenSessions),
+    ("New Session", NativeAction::NewSession),
+    ("Rename Session", NativeAction::RenameSession),
 ];
 
 /// The palette rows surviving the query: native commands first, then plugin commands.
@@ -233,6 +239,12 @@ pub(crate) fn run_palette_entry(s: &mut State, index: usize, tx: &mut Tx) {
             }
         }
         Todo::Native(NativeAction::CommandActions) => s.open_last_command_menu(tx),
+        Todo::Native(NativeAction::OpenSessions) => s.open_sessions(),
+        Todo::Native(NativeAction::NewSession) => match s.new_session_auto() {
+            Ok(name) => s.notify_action(format!("Session “{name}”"), tx),
+            Err(err) => s.notify_error(err, tx),
+        },
+        Todo::Native(NativeAction::RenameSession) => s.open_rename_session(None),
         Todo::Plugin(id) => {
             s.refresh_plugin_snapshot();
             s.plugins.run_command(&id, None);
@@ -357,6 +369,80 @@ fn agent_center_key(s: &mut State, ev: &KeyEvent, _tx: &mut Tx) -> bool {
         Key::Tab => {
             s.agent_center = None;
             s.focus_next_attention();
+        }
+        _ => return false,
+    }
+    true
+}
+
+/// Keyboard routing while the session switcher is open. Returns true when consumed.
+fn session_picker_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let rename = s.sessions.as_ref().is_some_and(|p| p.rename);
+    let choices = s.session_choices();
+    let selected = s.sessions.as_ref().map(|p| p.selected).unwrap_or(0);
+    match &ev.key {
+        Key::Escape => s.sessions = None,
+        Key::Enter => {
+            if rename {
+                let picker = s.sessions.take();
+                let name = picker
+                    .as_ref()
+                    .map(|p| p.query.trim().to_string())
+                    .unwrap_or_default();
+                let target = picker.and_then(|p| p.rename_target);
+                let result = match target {
+                    Some(old) => s.rename_named_session(&old, &name),
+                    None => s.rename_session(&name),
+                };
+                match result {
+                    Ok(()) => s.notify_action(format!("Session “{name}”"), tx),
+                    Err(err) => s.notify_error(err, tx),
+                }
+            } else {
+                let choice = choices.get(selected).map(|choice| match choice {
+                    crate::state::SessionChoice::Session(name) => (0, name.clone()),
+                    crate::state::SessionChoice::New => (1, String::new()),
+                    crate::state::SessionChoice::Create(name) => (2, name.clone()),
+                });
+                s.sessions = None;
+                if let Some((kind, name)) = choice {
+                    let result = match kind {
+                        0 => s.switch_session(&name).map(|()| name.clone()),
+                        1 => s.new_session_auto(),
+                        _ => s.new_session(&name).map(|()| name.clone()),
+                    };
+                    match result {
+                        Ok(name) => s.notify_action(format!("Session “{name}”"), tx),
+                        Err(err) => s.notify_error(err, tx),
+                    }
+                }
+            }
+        }
+        Key::Up => {
+            if let Some(picker) = &mut s.sessions {
+                picker.selected = picker.selected.saturating_sub(1);
+                picker.mouse_active = false;
+            }
+        }
+        Key::Down => {
+            if let Some(picker) = &mut s.sessions {
+                picker.selected = (picker.selected + 1).min(choices.len().saturating_sub(1));
+                picker.mouse_active = false;
+            }
+        }
+        Key::Backspace => {
+            if let Some(picker) = &mut s.sessions {
+                picker.query.pop();
+                picker.selected = 0;
+                picker.mouse_active = false;
+            }
+        }
+        Key::Text(text) if !ev.mods.cmd => {
+            if let Some(picker) = &mut s.sessions {
+                picker.query.push_str(text);
+                picker.selected = 0;
+                picker.mouse_active = false;
+            }
         }
         _ => return false,
     }
@@ -566,6 +652,25 @@ pub(crate) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if command_shift(ev, 'j') {
         s.focus_next_attention();
+        return true;
+    }
+    if command_shift(ev, 's') {
+        if s.sessions.is_some() {
+            s.sessions = None;
+        } else {
+            s.open_sessions();
+        }
+        return true;
+    }
+    if ev.mods.cmd && !ev.mods.shift && !ev.mods.alt && !ev.mods.ctrl && command_text(ev, 'n') {
+        match s.new_session_auto() {
+            Ok(name) => s.notify_action(format!("Session “{name}”"), tx),
+            Err(err) => s.notify_error(err, tx),
+        }
+        return true;
+    }
+    if s.sessions.is_some() {
+        session_picker_key(s, ev, tx);
         return true;
     }
     if s.palette.is_some() {
@@ -842,6 +947,20 @@ pub(crate) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         if ev.is_command('0') && !ev.mods.alt {
             s.set_zoom(1.0);
             return true;
+        }
+        if ev.mods.alt && !ev.mods.shift && !ev.mods.ctrl {
+            for (i, digit) in ('1'..='9').enumerate() {
+                if command_text(ev, digit) {
+                    let names = s.session_names();
+                    if let Some(name) = names.get(i).cloned() {
+                        match s.switch_session(&name) {
+                            Ok(()) => s.notify_action(format!("Session “{name}”"), tx),
+                            Err(err) => s.notify_error(err, tx),
+                        }
+                    }
+                    return true;
+                }
+            }
         }
         if let Key::Text(digits) = &ev.key
             && let Some(digit) = digits.chars().next().and_then(|c| c.to_digit(10))

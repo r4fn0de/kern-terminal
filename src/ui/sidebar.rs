@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use rune::{
     Beat, Color, Cursor, Easing, El, LineCap, Path, Phase, ScrollSpec, Sequence, Shape, TextStyle,
-    canvas, col, el, row, text,
+    canvas, col, el, icon, row, text,
 };
 use rune_kit::{Kit, TextInput};
 
@@ -13,13 +13,15 @@ use crate::theme::{ChromePalette, color as rgb, elevate_selected};
 use crate::ui::app_icon::{
     AppKind, app_icon, custom_app_icon, detect_app, pane_app_kind, stacked_icon,
 };
-use crate::ui::icons::{plus_icon, settings_icon, sidebar_icon};
+use crate::ui::icons::{plus_icon, sidebar_icon};
 
 const PIN_BACKING: &[Beat] = &[
     Beat::new(0.0),
     Beat::new(0.12),
     Beat::new(0.22).opacity(0.0).easing(Easing::EASE_OUT),
 ];
+
+const SESSION_GAP: f32 = 6.0;
 
 pub(crate) fn format_age(elapsed: Duration) -> String {
     let secs = elapsed.as_secs();
@@ -202,12 +204,9 @@ pub(crate) fn group_program_status(s: &State, group: usize) -> Option<ProgramSum
         .min_by_key(|status| status_priority(status.state))
 }
 
-fn group_app_kind(s: &State, group: usize) -> AppKind {
+pub(crate) fn group_app_kind(s: &State, group: usize) -> AppKind {
     for pane in s.panes.iter().filter(|pane| pane.group == group) {
-        let app = pane
-            .session
-            .program_status()
-            .and_then(|summary| summary.app);
+        let app = pane.session.current_app();
         let kind = detect_app(app.as_deref(), None, "");
         if kind != AppKind::Shell {
             return kind;
@@ -220,7 +219,7 @@ fn group_app_kind(s: &State, group: usize) -> AppKind {
         }
     }
     for pane in s.panes.iter().filter(|pane| pane.group == group) {
-        let kind = detect_app(None, None, &pane.title);
+        let kind = detect_app(None, None, pane.session.icon_title(&pane.title));
         if kind != AppKind::Shell {
             return kind;
         }
@@ -364,7 +363,7 @@ pub(super) fn pane_front_icon(s: &State, pane: &Pane, slot: &str, size: f32, dar
         .session
         .foreground_command()
         .map(str::to_string)
-        .or_else(|| pane.session.program_status().and_then(|status| status.app));
+        .or_else(|| pane.session.current_app());
     if let Some(reg) = s.plugins.matching_app_icon(command.as_deref(), &pane.title) {
         return custom_app_icon(&reg, slot, size, dark);
     }
@@ -373,6 +372,11 @@ pub(super) fn pane_front_icon(s: &State, pane: &Pane, slot: &str, size: f32, dar
 
 /// The session's front icon: a plugin-registered custom icon wins over built-in detection.
 pub(crate) fn group_front_icon(s: &State, group: usize, slot: &str, size: f32, dark: bool) -> El {
+    // A reattaching tab keeps the last icon its live host observably reported instead of
+    // flashing a shell while the snapshot is still in flight.
+    if let Some(kind) = s.reconnecting_tab_icon(group) {
+        return app_icon(kind, slot, size, dark);
+    }
     if group == s.active_group() && s.panes.iter().filter(|pane| pane.group == group).count() > 1 {
         return pane_front_icon(s, &s.panes[s.active], slot, size, dark);
     }
@@ -380,7 +384,7 @@ pub(crate) fn group_front_icon(s: &State, group: usize, slot: &str, size: f32, d
     let first = s.first_in_group(group).map(|i| &s.panes[i]);
     let command = first
         .and_then(|pane| pane.session.foreground_command().map(str::to_string))
-        .or_else(|| first.and_then(|pane| pane.session.program_status().and_then(|p| p.app)));
+        .or_else(|| first.and_then(|pane| pane.session.current_app()));
     let title = s.tab_display_title(group);
     if let Some(reg) = s.plugins.matching_app_icon(command.as_deref(), &title) {
         return custom_app_icon(&reg, slot, size, dark);
@@ -393,34 +397,6 @@ pub(crate) fn group_icon(s: &State, group: usize, slot: &str, size: f32, dark: b
     let count = s.panes.iter().filter(|pane| pane.group == group).count();
     let front = group_front_icon(s, group, slot, size, dark);
     stacked_icon(front, slot, size, count, dark)
-}
-
-fn section_header(title: &'static str, count: usize, needs: usize, pal: &ChromePalette) -> El {
-    let mut header = row()
-        .w_full()
-        .h(22.0)
-        .px(10.0)
-        .center_y()
-        .gap(5.0)
-        .child(
-            text(title)
-                .font(TextStyle::new(11.5, 650.0))
-                .color(pal.text_muted),
-        )
-        .child(
-            text(count.to_string())
-                .font(TextStyle::new(11.5, 500.0))
-                .color(pal.text_faint),
-        )
-        .child(col().grow(1.0).min_w(0.0));
-    if needs > 0 {
-        header = header.child(
-            text(format!("{needs} needs you"))
-                .font(TextStyle::new(11.0, 560.0))
-                .color(pal.attention),
-        );
-    }
-    header
 }
 
 pub(super) fn rename_input(s: &State, k: &Kit) -> El {
@@ -458,6 +434,40 @@ fn usage_badge(s: &State, group: usize, pal: &ChromePalette) -> Option<El> {
     })
 }
 
+/// The row shell live and saved session tabs share: one 32pt lane with the selection,
+/// hover and keyboard treatment of a sidebar tab.
+fn tab_surface(k: &Kit, pal: &ChromePalette, active: bool, label: String) -> El {
+    row()
+        .w_full()
+        .h(32.0)
+        .px(10.0)
+        .radius(8.0)
+        .gap(8.0)
+        .center_y()
+        .fill(if active {
+            pal.row_selected
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover(if active {
+            pal.row_selected_hover
+        } else {
+            pal.row_hover
+        })
+        .press(if active {
+            pal.row_selected
+        } else {
+            pal.row_press
+        })
+        .label(label.clone())
+        .help(label)
+        .role("tab")
+        .a11y_selected(active)
+        .focusable(true)
+        .keyboard_focus_only()
+        .focus_ring(2.0, -2.0, k.c.border_focus)
+}
+
 fn session_row(s: &State, group: usize, k: &Kit, pal: &ChromePalette) -> El {
     let active = group == s.active_group();
     let panes = s.panes.iter().filter(|pane| pane.group == group).count();
@@ -466,9 +476,7 @@ fn session_row(s: &State, group: usize, k: &Kit, pal: &ChromePalette) -> El {
     let meta = s.tabs.get(&group);
     let unread = meta.is_some_and(|meta| meta.unread);
     let working = group_working(s, group);
-    let age = meta
-        .map(|meta| format_age(meta.last_activity.elapsed()))
-        .unwrap_or_else(|| String::from("now"));
+    let pinned = meta.is_some_and(|meta| meta.pinned);
     let title = s.tab_display_title(group);
     let a11y_title = if panes > 1 {
         format!("{title}, {panes} panes")
@@ -521,12 +529,13 @@ fn session_row(s: &State, group: usize, k: &Kit, pal: &ChromePalette) -> El {
                     })
                     .collect::<Vec<El>>(),
             )
-            .children(usage_badge(s, group, pal))
-            .child(
-                text(age)
-                    .font(TextStyle::new(11.0, 430.0))
-                    .color(pal.text_faint),
+            .children(usage_badge(s, group, pal));
+        if pinned {
+            content_row = content_row.child(
+                crate::ui::icons::pin_icon(12.0, pal.text_muted)
+                    .key(format!("sidebar-pin-{group}")),
             );
+        }
         let trailing = if s.hovered_tab == Some(group) && s.panes.len() > 1 {
             Some(
                 row()
@@ -553,40 +562,12 @@ fn session_row(s: &State, group: usize, k: &Kit, pal: &ChromePalette) -> El {
         content_row
     };
 
-    let row_el = row()
+    let row_el = tab_surface(k, pal, active, a11y_title)
         .key(format!("sidebar-tab-{group}"))
-        .matched(format!("sidebar-session-{group}"))
+        .matched(format!("sidebar-session-{}-{group}", s.session_name))
         .matched_crop()
         .motion(rune::tok::motion::SNAPPY)
         .transition(rune::Transition::none())
-        .w_full()
-        .h(32.0)
-        .px(10.0)
-        .radius(8.0)
-        .gap(8.0)
-        .center_y()
-        .fill(if active {
-            pal.row_selected
-        } else {
-            Color::TRANSPARENT
-        })
-        .hover(if active {
-            pal.row_selected_hover
-        } else {
-            pal.row_hover
-        })
-        .press(if active {
-            pal.row_selected
-        } else {
-            pal.row_press
-        })
-        .label(a11y_title.clone())
-        .help(a11y_title)
-        .role("tab")
-        .a11y_selected(active)
-        .focusable(true)
-        .keyboard_focus_only()
-        .focus_ring(2.0, -2.0, k.c.border_focus)
         .on_press(move |s: &mut State, _tx: &mut rune::Tx| s.select_group(group))
         .on_hover_change(move |s: &mut State, inside, _tx: &mut rune::Tx| {
             if inside {
@@ -647,30 +628,6 @@ fn session_row(s: &State, group: usize, k: &Kit, pal: &ChromePalette) -> El {
     }
 }
 
-fn section(
-    key: &'static str,
-    title: &'static str,
-    groups: &[usize],
-    needs: usize,
-    s: &State,
-    k: &Kit,
-    pal: &ChromePalette,
-) -> El {
-    col()
-        .key(key)
-        .motion(rune::tok::motion::SNAPPY)
-        .transition(rune::Transition::none())
-        .w_full()
-        .gap(3.0)
-        .child(
-            section_header(title, groups.len(), needs, pal)
-                .key(format!("{key}-heading"))
-                .motion(rune::tok::motion::SNAPPY)
-                .transition(rune::Transition::opacity()),
-        )
-        .children(groups.iter().map(|group| session_row(s, *group, k, pal)))
-}
-
 pub(crate) fn sidebar_resize_handle(pal: ChromePalette) -> El {
     el().key("sidebar-resize-handle")
         .w(6.0)
@@ -704,23 +661,214 @@ pub(crate) fn sidebar_resize_handle(pal: ChromePalette) -> El {
         })
 }
 
-pub(crate) fn sidebar(s: &State, k: &Kit, pal: ChromePalette, inset: f32) -> El {
-    let groups = s.groups();
-    let pinned: Vec<usize> = groups
-        .iter()
-        .copied()
-        .filter(|group| s.tabs.get(group).is_some_and(|meta| meta.pinned))
-        .collect();
-    let unpinned: Vec<usize> = groups
-        .iter()
-        .copied()
-        .filter(|group| !s.tabs.get(group).is_some_and(|meta| meta.pinned))
-        .collect();
-    let needs = unpinned
-        .iter()
-        .filter(|group| group_needs_you(s, **group))
-        .count();
+/// One saved-session row shared by real saved tabs and the plain-shell fallback of a
+/// session without restorable tabs (`tab` is `None` there).
+fn saved_tab_row(
+    session: &str,
+    tab: Option<&crate::workspace::SavedTab>,
+    k: &Kit,
+    pal: &ChromePalette,
+) -> El {
+    let label = tab.map_or("shell", |tab| tab.display_label()).to_owned();
+    // The cached kind was captured while the app was observably running; resume
+    // records are history, not proof, so a stale record must never resurrect an icon.
+    let kind = tab
+        .and_then(|tab| tab.icon)
+        .unwrap_or(crate::ui::app_icon::AppKind::Shell);
+    let group = tab.map(|tab| tab.id);
+    let key = group.map_or_else(|| String::from("shell"), |id| id.to_string());
+    let panes = tab.map_or(1, |tab| tab.panes.len());
+    let a11y = if panes > 1 {
+        format!("{label}, {panes} panes")
+    } else {
+        label.clone()
+    };
+    let slot = format!("sidebar-saved-tab-icon-{session}-{key}");
+    let session_name = session.to_string();
+    let mut content_row = row()
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .center_y()
+        .gap(8.0)
+        .child(stacked_icon(
+            app_icon(kind, &slot, 18.0, k.dark),
+            &slot,
+            18.0,
+            panes,
+            k.dark,
+        ))
+        .child(
+            text(label.clone())
+                .font(TextStyle::new(13.0, 440.0))
+                .color(pal.text_muted)
+                .truncate()
+                .grow(1.0)
+                .min_w(0.0),
+        );
+    if tab.is_some_and(|tab| tab.pinned) {
+        content_row = content_row.child(
+            crate::ui::icons::pin_icon(12.0, pal.text_muted)
+                .key(format!("sidebar-saved-pin-{session}-{key}")),
+        );
+    }
+    tab_surface(k, pal, false, a11y)
+        .key(format!("sidebar-saved-tab-{session}-{key}"))
+        .help(format!("{session} — {label}"))
+        .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+            if let Err(err) = s.switch_session_tab(&session_name, group) {
+                s.notify_error(err, tx);
+            }
+        })
+        .child(content_row)
+}
 
+fn sessions_section(s: &State, k: &Kit, pal: &ChromePalette, names: &[String]) -> El {
+    let groups = s.groups();
+    let (pinned, unpinned) = groups.split_at(groups.partition_point(|&id| s.group_pinned(id)));
+    let mut sections = col().key("sidebar-sessions").w_full();
+    for name in names {
+        let active = *name == s.session_name;
+        let collapsed = s.collapsed_sessions.contains(name);
+        let toggle_name = name.clone();
+        let menu_name = name.clone();
+        let new_tab_name = name.clone();
+        let needs = if active {
+            groups
+                .iter()
+                .filter(|group| group_needs_you(s, **group))
+                .count()
+        } else {
+            0
+        };
+        let header = row()
+            .key(format!("sidebar-session-header-{name}"))
+            .w_full()
+            .h(24.0)
+            .px(10.0)
+            .radius(6.0)
+            .gap(5.0)
+            .center_y()
+            .hover_group()
+            .expanded(!collapsed)
+            .hover(pal.row_hover)
+            .label(format!(
+                "{name}, {}session",
+                if collapsed { "collapsed " } else { "expanded " }
+            ))
+            .help(if collapsed {
+                format!("{name} — click to expand")
+            } else {
+                format!("{name} — click to collapse")
+            })
+            .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+                tx.motion(rune::tok::motion::SNAPPY);
+                s.toggle_session_collapsed(&toggle_name);
+            })
+            .on_secondary_press_local(move |s: &mut State, ev, tx| {
+                crate::ui::session_picker::session_row_menu(s, &menu_name, ev.window(), tx);
+            })
+            .child(
+                icon(k.glyph.chevron_down, 10.0)
+                    .key(format!("sidebar-session-chevron-{name}"))
+                    .color(pal.text_faint)
+                    .icon_rotation(if collapsed {
+                        -std::f32::consts::FRAC_PI_2
+                    } else {
+                        0.0
+                    })
+                    .motion(rune::tok::motion::SNAPPY)
+                    .a11y_hidden(),
+            )
+            .child(
+                text(name.clone())
+                    .key(format!("sidebar-session-title-{name}"))
+                    .font(TextStyle::new(11.5, 600.0))
+                    .color(pal.text_muted)
+                    .truncate()
+                    .grow(1.0)
+                    .min_w(0.0),
+            );
+        let header = if needs > 0 {
+            header.child(
+                text(format!("{needs} needs you"))
+                    .font(TextStyle::new(10.5, 560.0))
+                    .color(pal.attention),
+            )
+        } else {
+            header
+        }
+        .child(
+            row()
+                .key(format!("sidebar-session-new-{name}"))
+                .w(20.0)
+                .h(20.0)
+                .center()
+                .radius(5.0)
+                .group_opacity(0.0, 1.0)
+                .hover(pal.row_press)
+                .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+                    s.collapsed_sessions.remove(&new_tab_name);
+                    match s.new_tab_in_session(&new_tab_name) {
+                        Ok(()) => s.notify_action(format!("New tab in “{new_tab_name}”"), tx),
+                        Err(err) => s.notify_error(err, tx),
+                    }
+                })
+                .help(format!("New tab in {name}"))
+                .label(format!("New tab in {name}"))
+                .child(plus_icon(11.0, pal.text_muted)),
+        );
+        // Clip at the moving section edge; keep the gap inside for the selected row's shadow.
+        let mut section = col()
+            .key(format!("sidebar-session-section-{name}"))
+            .w_full()
+            .pb(SESSION_GAP)
+            .clip_y()
+            .child(header.mb(2.0));
+        if !collapsed {
+            let mut rows = col()
+                .key(format!("sidebar-session-rows-{name}"))
+                .w_full()
+                .transition(rune::Transition::opacity().springs(rune::tok::motion::pair::SNAP));
+            if active {
+                if !pinned.is_empty() {
+                    rows = rows.child(
+                        col()
+                            .key("sidebar-section-pinned")
+                            .motion(rune::tok::motion::SNAPPY)
+                            .transition(rune::Transition::none())
+                            .w_full()
+                            .children(pinned.iter().map(|group| session_row(s, *group, k, pal))),
+                    );
+                }
+                rows = rows.child(
+                    col()
+                        .key("sidebar-section-sessions")
+                        .motion(rune::tok::motion::SNAPPY)
+                        .transition(rune::Transition::none())
+                        .w_full()
+                        .children(unpinned.iter().map(|group| session_row(s, *group, k, pal))),
+                );
+            } else {
+                let tabs = s.saved_sessions.get(name);
+                let valid: &[crate::workspace::SavedTab] = tabs.map_or(&[], Vec::as_slice);
+                if valid.is_empty() {
+                    // A session with no restorable tabs still opens as one plain shell.
+                    rows = rows.child(saved_tab_row(name, None, k, pal));
+                } else {
+                    for tab in valid {
+                        rows = rows.child(saved_tab_row(name, Some(tab), k, pal));
+                    }
+                }
+            }
+            section = section.child(rows);
+        }
+        sections = sections.child(section);
+    }
+    sections
+}
+
+pub(crate) fn sidebar(s: &State, k: &Kit, pal: ChromePalette, inset: f32) -> El {
     let mut list = col()
         .key("sidebar-list")
         .w_full()
@@ -730,34 +878,12 @@ pub(crate) fn sidebar(s: &State, k: &Kit, pal: ChromePalette, inset: f32) -> El 
         .scroll(ScrollSpec::default())
         .px(8.0)
         .pt(4.0)
-        .pb(8.0)
+        .pb(8.0 - SESSION_GAP)
         .gap(12.0);
-    if !pinned.is_empty() {
-        let pinned_needs = pinned
-            .iter()
-            .filter(|group| group_needs_you(s, **group))
-            .count();
-        list = list.child(section(
-            "sidebar-section-pinned",
-            "Pinned",
-            &pinned,
-            pinned_needs,
-            s,
-            k,
-            &pal,
-        ));
-    }
-    list = list.child(section(
-        "sidebar-section-sessions",
-        "Sessions",
-        &unpinned,
-        needs,
-        s,
-        k,
-        &pal,
-    ));
+    let names = s.session_names();
+    list = list.child(sessions_section(s, k, &pal, &names));
 
-    let session_count = groups.len();
+    let session_count = names.len();
     col()
         .key("sidebar")
         .w(s.config.sidebar_width.clamp(SIDEBAR_MIN_W, SIDEBAR_MAX_W))
@@ -824,20 +950,6 @@ pub(crate) fn sidebar(s: &State, k: &Kit, pal: ChromePalette, inset: f32) -> El 
                     })
                     .font(TextStyle::new(11.0, 430.0))
                     .color(pal.text_faint),
-                )
-                .child(col().grow(1.0).min_w(0.0))
-                .child(
-                    row()
-                        .key("tab-settings")
-                        .w(28.0)
-                        .h(28.0)
-                        .center()
-                        .radius(7.0)
-                        .hover(pal.row_hover)
-                        .press(pal.row_press)
-                        .on_press(|s: &mut State, tx: &mut rune::Tx| s.open_settings(tx))
-                        .help("Settings (⌘,)")
-                        .child(settings_icon(14.0, pal.text_muted)),
                 ),
         )
 }
@@ -897,13 +1009,6 @@ pub(crate) fn split_traffic_chrome(pal: &ChromePalette, traffic_inset: f32) -> E
                 .min_w(0.0)
                 .window_drag(),
         )
-        .child(chrome_button(
-            "tab-settings",
-            "Settings (⌘,)",
-            settings_icon(14.0, pal.text_muted),
-            pal,
-            |s: &mut State, tx: &mut rune::Tx| s.open_settings(tx),
-        ))
 }
 
 pub(crate) fn session_header(
@@ -956,6 +1061,14 @@ pub(crate) fn session_header(
         None
     };
 
+    let badge = group_front_icon(s, group, "header-app-icon", 18.0, dark);
+    // Rune's instant_changes still interpolates fills: the badge must match its glyph
+    // on the very first frame of a switch, not spring through a gray midpoint.
+    let badge = if s.pane_motion_instant.get() {
+        badge.motion(rune::Spring::NONE)
+    } else {
+        badge
+    };
     let mut left = row()
         .key("session-header-left")
         .grow(1.0)
@@ -963,7 +1076,7 @@ pub(crate) fn session_header(
         .min_w(0.0)
         .center_y()
         .gap(8.0)
-        .child(group_front_icon(s, group, "header-app-icon", 18.0, dark))
+        .child(badge)
         .child(header_title(s.tab_display_title(group), pal));
     if let Some(subtitle) = s.tab_subtitle(group) {
         left = left.child(header_subtitle(subtitle, pal));
@@ -984,10 +1097,7 @@ pub(crate) fn session_header(
         );
     }
 
-    let mut header = header_row(pal)
-        .key("session-header")
-        .animated_changes()
-        .window_drag();
+    let mut header = header_row(pal).key("session-header").window_drag();
     if traffic_inset.is_some() {
         header = header.pl(0.0).pr(14.0);
     } else {
@@ -1081,21 +1191,6 @@ pub(crate) fn session_header(
         false,
     ) {
         header = header.child(button);
-    }
-    if traffic_inset.is_some() {
-        header = header.child(
-            row()
-                .key("tab-settings")
-                .w(28.0)
-                .h(28.0)
-                .center()
-                .radius(7.0)
-                .hover(pal.row_hover)
-                .press(pal.row_press)
-                .on_press(|s: &mut State, tx: &mut rune::Tx| s.open_settings(tx))
-                .help("Settings (⌘,)")
-                .child(settings_icon(14.0, pal.text_muted)),
-        );
     }
     header
 }

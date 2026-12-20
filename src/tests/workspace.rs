@@ -52,10 +52,13 @@ fn restore_defers_background_shells_and_immediate_input_starts_them() {
             resume: None,
             session_id: None,
         }],
+        ..Default::default()
     };
     state.restore_workspace(crate::workspace::Workspace {
+        name: None,
         tabs: vec![tab(0, "/tmp"), tab(1, "/var"), tab(2, "/"), tab(0, "/")],
         active_pane: 2,
+        session_order: Vec::new(),
     });
 
     assert_eq!(state.panes.len(), 3);
@@ -121,6 +124,7 @@ fn workspace_roundtrip_preserves_session_ids_in_visual_order() {
     let id_a = "aaaaaaaaaaaaaaaaaaaaaaaa";
     let id_b = "bbbbbbbbbbbbbbbbbbbbbbbb";
     state.restore_workspace(crate::workspace::Workspace {
+        name: None,
         tabs: vec![
             crate::workspace::SavedTab {
                 id: 0,
@@ -130,15 +134,18 @@ fn workspace_roundtrip_preserves_session_ids_in_visual_order() {
                     saved_persistent("/tmp", id_a),
                     saved_persistent("/var", id_b),
                 ],
+                ..Default::default()
             },
             crate::workspace::SavedTab {
                 id: 1,
                 pinned: false,
                 layout: None,
                 panes: vec![saved_persistent("/", id_a)],
+                ..Default::default()
             },
         ],
         active_pane: 0,
+        session_order: Vec::new(),
     });
     // Deferred restores expose their ids before ever starting.
     assert_eq!(state.panes[0].session.persistent_id(), Some(id_a));
@@ -165,6 +172,7 @@ fn session_id_targets_the_same_pane_across_reorders_and_splits() {
     let (mut state, _dir) = persistent_state();
     let id = "cccccccccccccccccccccccc";
     state.restore_workspace(crate::workspace::Workspace {
+        name: None,
         tabs: vec![
             crate::workspace::SavedTab {
                 id: 0,
@@ -174,6 +182,7 @@ fn session_id_targets_the_same_pane_across_reorders_and_splits() {
                     saved_persistent("/tmp", id),
                     saved_persistent("/var", "dddddddddddddddddddddddd"),
                 ],
+                ..Default::default()
             },
             crate::workspace::SavedTab {
                 id: 1,
@@ -185,9 +194,11 @@ fn session_id_targets_the_same_pane_across_reorders_and_splits() {
                     resume: None,
                     session_id: None,
                 }],
+                ..Default::default()
             },
         ],
         active_pane: 0,
+        session_order: Vec::new(),
     });
     let resolve = |state: &State| {
         state
@@ -219,6 +230,7 @@ fn replace_workspace_replaces_tabs_panes_and_focus() {
     assert_eq!(state.panes.len(), 3);
 
     let saved = crate::workspace::Workspace {
+        name: None,
         tabs: vec![
             crate::workspace::SavedTab {
                 id: 0,
@@ -230,6 +242,7 @@ fn replace_workspace_replaces_tabs_panes_and_focus() {
                     resume: None,
                     session_id: None,
                 }],
+                ..Default::default()
             },
             crate::workspace::SavedTab {
                 id: 1,
@@ -249,9 +262,11 @@ fn replace_workspace_replaces_tabs_panes_and_focus() {
                         session_id: None,
                     },
                 ],
+                ..Default::default()
             },
         ],
         active_pane: 2,
+        session_order: Vec::new(),
     };
     state.replace_workspace(saved);
     assert_eq!(state.panes.len(), 3);
@@ -261,4 +276,480 @@ fn replace_workspace_replaces_tabs_panes_and_focus() {
     assert_eq!(state.panes[2].session.cwd(), Some("/"));
     assert!(state.search.is_none());
     assert!(state.zoomed.is_none());
+}
+
+#[test]
+fn session_choices_filter_and_offer_create_and_new() {
+    let mut state = State::new();
+    state.session_name = String::from("default");
+    state.sessions = Some(crate::state::SessionPicker::default());
+    let choices = state.session_choices();
+    assert!(
+        choices
+            .iter()
+            .any(|c| matches!(c, crate::state::SessionChoice::Session(n) if n == "default"))
+    );
+    assert!(
+        choices
+            .iter()
+            .any(|c| matches!(c, crate::state::SessionChoice::New))
+    );
+
+    state.sessions = Some(crate::state::SessionPicker {
+        query: String::from("work"),
+        selected: 0,
+        rename: false,
+        rename_target: None,
+        mouse_active: false,
+    });
+    let choices = state.session_choices();
+    assert!(
+        choices
+            .iter()
+            .any(|c| matches!(c, crate::state::SessionChoice::Create(n) if n == "work"))
+    );
+    assert!(
+        !choices
+            .iter()
+            .any(|c| matches!(c, crate::state::SessionChoice::New))
+    );
+
+    state.sessions = Some(crate::state::SessionPicker {
+        query: String::from("bad name"),
+        selected: 0,
+        rename: false,
+        rename_target: None,
+        mouse_active: false,
+    });
+    let choices = state.session_choices();
+    assert!(
+        !choices
+            .iter()
+            .any(|c| matches!(c, crate::state::SessionChoice::Create(_)))
+    );
+
+    state.sessions = Some(crate::state::SessionPicker {
+        query: String::from("default"),
+        selected: 0,
+        rename: true,
+        rename_target: None,
+        mouse_active: false,
+    });
+    assert!(state.session_choices().is_empty());
+}
+
+#[test]
+fn command_shift_s_opens_session_picker_overlay() {
+    let mut rt = configured_runtime();
+    rt.frame(0.0);
+    assert!(rt.find("session-picker").is_none());
+    for key in [Key::Text(String::from("s")), Key::Command('s')] {
+        rt.key(KeyEvent {
+            key,
+            mods: Mods {
+                cmd: true,
+                shift: true,
+                logo: true,
+                ..Mods::default()
+            },
+        });
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.sessions.is_some(), "shortcut opens picker state");
+        assert!(
+            rt.find("session-picker").is_some(),
+            "picker overlay renders"
+        );
+        rt.key(bare_key(Key::Escape));
+        rt.frame(1.0 / 60.0);
+    }
+}
+
+#[test]
+fn clicking_top_session_selector_opens_session_picker() {
+    let mut rt = configured_runtime();
+    rt.update(|s, _| s.config.tab_layout = crate::config::TabLayout::Horizontal);
+    rt.frame(0.0);
+    let (x, y) = rt.find("session-selector").expect("top session selector");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.sessions.is_some());
+    assert!(rt.find("session-picker").is_some());
+}
+
+#[test]
+fn clicking_outside_session_picker_closes_it() {
+    let mut rt = configured_runtime();
+    rt.update(|s, _| s.config.tab_layout = crate::config::TabLayout::Horizontal);
+    rt.frame(0.0);
+    let (x, y) = rt.find("session-selector").expect("top session selector");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.sessions.is_some());
+    rt.pointer_down(880.0, 540.0);
+    rt.pointer_up(880.0, 540.0);
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.state.sessions.is_none(),
+        "outside click dismisses picker"
+    );
+}
+
+#[test]
+fn right_clicking_session_row_opens_context_menu() {
+    let mut rt = configured_runtime();
+    rt.update(|s, _| s.config.tab_layout = crate::config::TabLayout::Horizontal);
+    rt.frame(0.0);
+    let (x, y) = rt.find("session-selector").expect("top session selector");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1.0 / 60.0);
+    let (rx, ry) = rt.find("session-row-0").expect("first session row");
+    rt.secondary_down(rx, ry);
+    rt.secondary_up(rx, ry);
+    rt.frame(1.0 / 60.0);
+    let menu = rt.popup_menu().expect("session row menu");
+    for id in ["new-tab", "rename", "move-up", "move-down", "close"] {
+        menu_item(menu, id);
+    }
+}
+
+#[test]
+fn sidebar_lists_named_sessions() {
+    let mut rt = configured_runtime();
+    rt.frame(0.0);
+    assert!(rt.find("sidebar-sessions").is_some());
+    assert!(rt.find("sidebar-session-header-default").is_some());
+    assert!(rt.find("sidebar-session-new-default").is_some());
+    assert!(rt.find("sidebar-session-section-default").is_some());
+}
+
+/// Tapping rows across sessions in the sidebar: grouped rendering, pinned order,
+/// collapse, split-aware focus, stale rows, and the stale-resume icon regression. Runs
+/// in an isolated child so named workspaces never touch the user's real sessions.
+#[test]
+fn sidebar_groups_all_tabs_and_selects_by_session_and_id() {
+    if std::env::var_os("KERN_TEST_SIDEBAR_SESSIONS").is_none() {
+        let isolated = tempfile::tempdir().unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "tests::workspace::sidebar_groups_all_tabs_and_selects_by_session_and_id",
+                "--nocapture",
+            ])
+            .env("KERN_TEST_SIDEBAR_SESSIONS", "1")
+            .env("XDG_CONFIG_HOME", isolated.path())
+            .env_remove("KERN_SOCKET")
+            .env_remove("KERN_SESSION_ID")
+            .env_remove("KERN_PANE")
+            .status()
+            .unwrap();
+        assert!(status.success(), "isolated child failed");
+        return;
+    }
+
+    use crate::config::TabLayout;
+    use crate::workspace::{SavedPane, SavedTab, Workspace};
+
+    let shell_pane = |cwd: &str| SavedPane {
+        cwd: Some(cwd.to_string()),
+        ..SavedPane::default()
+    };
+    // A stale Pi resume under a Developer cwd: history, not a running program.
+    let pi_resume_pane = SavedPane {
+        cwd: Some(String::from("/Users/test/Developer")),
+        resume: Some(crate::resume::ResumeRecord {
+            argv: vec![String::from("pi")],
+            cwd: Some(String::from("/Users/test/Developer")),
+            pid: 42,
+            time: 1000,
+        }),
+        ..SavedPane::default()
+    };
+
+    let beta = Workspace {
+        tabs: vec![
+            SavedTab {
+                id: 0,
+                panes: vec![
+                    shell_pane("/tmp/beta-zero-a"),
+                    shell_pane("/tmp/beta-zero-b"),
+                ],
+                title: Some(String::from("beta zero")),
+                ..Default::default()
+            },
+            SavedTab {
+                id: 1,
+                pinned: true,
+                custom_name: Some(String::from("custom one")),
+                panes: vec![shell_pane("/tmp/beta-one")],
+                title: Some(String::from("beta one")),
+                ..Default::default()
+            },
+        ],
+        active_pane: 0,
+        ..Default::default()
+    };
+    beta.save_named("beta").unwrap();
+    let alpha = Workspace {
+        tabs: vec![
+            SavedTab {
+                id: 0,
+                panes: vec![pi_resume_pane],
+                ..Default::default()
+            },
+            SavedTab {
+                id: 1,
+                panes: vec![shell_pane("/tmp/alpha-one")],
+                title: Some(String::from("alpha one")),
+                ..Default::default()
+            },
+        ],
+        active_pane: 0,
+        ..Default::default()
+    };
+    alpha.save_named("alpha").unwrap();
+
+    let mut rt = configured_runtime();
+    rt.update(|s, _| {
+        s.config.tab_layout = TabLayout::Sidebar;
+        s.new_tab();
+        s.session_order = vec![
+            String::from("beta"),
+            String::from("default"),
+            String::from("alpha"),
+        ];
+        s.load_session_catalog();
+    });
+    settle_motion(&mut rt);
+
+    // Every session renders all of its rows at once, ids repeating across sessions.
+    for key in [
+        "sidebar-saved-tab-beta-0",
+        "sidebar-saved-tab-beta-1",
+        "sidebar-saved-tab-alpha-0",
+        "sidebar-saved-tab-alpha-1",
+    ] {
+        assert!(rt.find(key).is_some(), "missing row {key}");
+    }
+    // The stale Pi resume must not resurrect a Pi icon: the row shows a plain shell.
+    assert!(
+        rt.find("sidebar-saved-tab-icon-alpha-0-glyph-shell")
+            .is_some(),
+        "stale Pi resume renders a shell icon"
+    );
+    assert!(rt.find("sidebar-saved-tab-icon-alpha-0-glyph-pi").is_none());
+    // Pinned rows sort before unpinned ones inside their own session.
+    let pinned_y = element_rect(&rt, "sidebar-saved-tab-beta-1")[1];
+    let unpinned_y = element_rect(&rt, "sidebar-saved-tab-beta-0")[1];
+    assert!(pinned_y < unpinned_y, "pinned beta row first");
+
+    // Collapsing alpha hides only alpha's rows; expanding brings them back.
+    let (x, y) = rt
+        .find("sidebar-session-header-alpha")
+        .expect("alpha header");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    settle_motion(&mut rt);
+    assert!(rt.find("sidebar-saved-tab-alpha-0").is_none());
+    assert!(rt.find("sidebar-saved-tab-beta-0").is_some());
+    let (x, y) = rt
+        .find("sidebar-session-header-alpha")
+        .expect("alpha header");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    settle_motion(&mut rt);
+    assert!(rt.find("sidebar-saved-tab-alpha-0").is_some());
+
+    // Tapping beta's pinned custom-named tab switches straight into it: beta's first
+    // tab is a two-pane split, so tab 1's first pane is flattened index 2.
+    let (x, y) = rt
+        .find("sidebar-saved-tab-beta-1")
+        .expect("beta pinned row");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    // The very first frame after the switch already shows both the incoming live rows
+    // and the outgoing session's freshly saved rows at full opacity and scale.
+    rt.frame(1.0 / 60.0);
+    for key in [
+        "sidebar-app-icon-1-glyph-shell",
+        "sidebar-saved-tab-icon-default-1-glyph-shell",
+    ] {
+        let glyph = rt
+            .elements()
+            .into_iter()
+            .find(|el| el.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("missing element {key}"));
+        assert!(
+            !glyph.exiting && glyph.opacity > 0.999 && (glyph.scale - 1.0).abs() < 0.001,
+            "{key} should land instantly, got {glyph:?}"
+        );
+    }
+    settle_motion(&mut rt);
+    assert_eq!(rt.state.session_name, "beta");
+    assert_eq!(rt.state.active_group(), 1);
+    assert_eq!(rt.state.active, 2);
+    assert_eq!(
+        rt.state
+            .tabs
+            .get(&1)
+            .and_then(|meta| meta.custom_name.clone()),
+        Some(String::from("custom one"))
+    );
+    assert!(rt.state.group_pinned(1));
+    assert_eq!(
+        rt.state.session_order,
+        vec![
+            String::from("beta"),
+            String::from("default"),
+            String::from("alpha")
+        ]
+    );
+    // The session we left is itself listed with all of its rows.
+    assert!(rt.find("sidebar-saved-tab-default-0").is_some());
+    assert!(rt.find("sidebar-saved-tab-default-1").is_some());
+
+    // Clicking back lands in default's second tab, still with no Pi icon anywhere.
+    let (x, y) = rt.find("sidebar-saved-tab-default-1").expect("default row");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    settle_motion(&mut rt);
+    assert_eq!(rt.state.session_name, "default");
+    assert_eq!(rt.state.active_group(), 1);
+    assert!(
+        rt.find("sidebar-saved-tab-icon-alpha-0-glyph-shell")
+            .is_some(),
+        "stale Pi resume still renders a shell icon after switching"
+    );
+
+    // A stale cached row whose tab no longer exists in the file cannot replace the
+    // current session: the error surfaces and nothing switches.
+    rt.update(|s, _| {
+        s.saved_sessions
+            .get_mut("alpha")
+            .unwrap()
+            .iter_mut()
+            .find(|tab| tab.id == 0)
+            .unwrap()
+            .id = 9;
+    });
+    settle_motion(&mut rt);
+    let (x, y) = rt
+        .find("sidebar-saved-tab-alpha-9")
+        .expect("stale alpha row");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    settle_motion(&mut rt);
+    assert_eq!(rt.state.session_name, "default", "stale row never switches");
+
+    // Reloading the catalog drops the stale mutation; clicking the Pi-resume shell tab
+    // opens a plain shell whose icon and title never mention Pi.
+    rt.update(|s, _| s.load_session_catalog());
+    settle_motion(&mut rt);
+    let (x, y) = rt
+        .find("sidebar-saved-tab-alpha-0")
+        .expect("alpha row restored");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    settle_motion(&mut rt);
+    assert_eq!(rt.state.session_name, "alpha");
+    assert!(rt.find("sidebar-app-icon-0-glyph-shell").is_some());
+    assert!(rt.find("sidebar-app-icon-0-glyph-pi").is_none());
+    assert_eq!(rt.state.tab_display_title(0), "Developer");
+}
+
+/// Live host samples, not resume history, decide what icon an inactive saved tab shows.
+#[test]
+fn saved_session_icons_follow_live_hosts_not_resume_history() {
+    use crate::workspace::{SavedPane, SavedTab};
+
+    let mut state = State::new();
+    state.cache_session(
+        "work",
+        vec![SavedTab {
+            id: 0,
+            panes: vec![SavedPane {
+                cwd: Some(String::from("/Users/test/Developer")),
+                session_id: Some(String::from("abc123")),
+                resume: Some(crate::resume::ResumeRecord {
+                    argv: vec![String::from("pi")],
+                    cwd: Some(String::from("/Users/test/Developer")),
+                    pid: 42,
+                    time: 1000,
+                }),
+                ..SavedPane::default()
+            }],
+            ..Default::default()
+        }],
+    );
+    let info = |icon: Option<&str>| crate::persistence::Info {
+        id: String::from("abc123"),
+        pid: 1,
+        attached: false,
+        cwd: None,
+        title: String::new(),
+        icon: icon.map(str::to_string),
+    };
+    // A host reporting Pi in the foreground lights the row up.
+    assert!(state.update_saved_session_icons(&[info(Some("pi"))]));
+    assert_eq!(
+        state.saved_sessions["work"][0].icon,
+        Some(crate::ui::app_icon::AppKind::Pi)
+    );
+    // When Pi exits the very next sample clears it, even though the resume record
+    // still says pi forever.
+    assert!(state.update_saved_session_icons(&[info(Some("shell"))]));
+    assert_eq!(state.saved_sessions["work"][0].icon, None);
+    // Legacy hosts without an icon field and unreachable hosts are idle shells too,
+    // and a steady state reports no further change.
+    assert!(!state.update_saved_session_icons(&[info(Some("shell"))]));
+    assert!(!state.update_saved_session_icons(&[info(None)]));
+    assert_eq!(state.saved_sessions["work"][0].icon, None);
+
+    // Finished OSC statuses are history: only a still-running program contributes an
+    // app identity, so a completed Pi must never light up any row or tab.
+    state
+        .pane_mut()
+        .session
+        .feed(b"\x1b]7501;state=working:app=pi\x07");
+    assert_eq!(state.pane().session.current_app().as_deref(), Some("pi"));
+    state.pane_mut().session.feed(b"\x1b]7501;state=done\x07");
+    assert_eq!(state.pane().session.current_app(), None);
+    // The Done status itself is still there for badges and notifications.
+    assert!(state.pane().session.program_status().is_some());
+}
+
+/// While a persistent tab is still reattaching, its last live-host icon stays on the
+/// row instead of flashing a shell — but only for matching ids of the same session.
+#[test]
+fn reattaching_tab_keeps_its_last_live_icon_only_for_matching_ids() {
+    use crate::ui::app_icon::AppKind;
+    use crate::workspace::{SavedPane, SavedTab};
+
+    let id = "0123456789abcdef01234567";
+    let other = "fedcba9876543210fedcba98";
+    let mut state = State::new();
+    state.pane_mut().session.enable_persistence(Some(id));
+    state.cache_session(
+        "default",
+        vec![SavedTab {
+            id: 0,
+            icon: Some(AppKind::Pi),
+            panes: vec![SavedPane {
+                session_id: Some(id.to_string()),
+                ..SavedPane::default()
+            }],
+            ..Default::default()
+        }],
+    );
+    assert_eq!(state.reconnecting_tab_icon(0), Some(AppKind::Pi));
+    // Rapid A-B-A switching before snapshots arrive must not wipe the cache either.
+    assert_eq!(
+        crate::workspace::Workspace::from_state(&state).tabs[0].icon,
+        Some(AppKind::Pi)
+    );
+    // A replaced session whose id no longer matches the saved record gets no icon.
+    state.pane_mut().session.enable_persistence(Some(other));
+    assert_eq!(state.reconnecting_tab_icon(0), None);
 }

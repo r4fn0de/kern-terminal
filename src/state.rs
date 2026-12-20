@@ -138,8 +138,9 @@ pub struct State {
     pub(crate) panes: Vec<Pane>,
     pub(crate) active: usize,
     pub(crate) tabs: HashMap<usize, TabMeta>,
-    /// Visual tab order: group ids in the order the user sees them. Dragging tabs reorders
-    /// only this vector; the physical pane vector never moves.
+    /// Drag order of the tab group ids. Dragging tabs reorders only this vector; the
+    /// physical pane vector never moves, and `groups()` derives the visible pinned-first
+    /// order from it.
     pub(crate) tab_order: Vec<usize>,
     /// The live drag-and-drop insertion hint, owned by the target under the pointer.
     pub(crate) drop_hint: Option<crate::ui::reorder::DropHint>,
@@ -235,6 +236,17 @@ pub struct State {
     pub(crate) ipc: Option<crate::ipc::Server>,
     /// The last successfully detached session id, for the palette's reattach action.
     pub(crate) last_detached_session: Option<String>,
+    /// The current named session (a named workspace whose panes stay alive detached).
+    pub(crate) session_name: String,
+    /// User-chosen order of sessions (empty = alphabetical).
+    pub(crate) session_order: Vec<String>,
+    /// Titles, icons and layout of every saved session's tabs, read once and refreshed on
+    /// writes — the sidebar renders from this cache instead of scanning files per frame.
+    pub(crate) saved_sessions: HashMap<String, Vec<crate::workspace::SavedTab>>,
+    /// Sidebar session sections the user collapsed.
+    pub(crate) collapsed_sessions: std::collections::HashSet<String>,
+    /// The open session switcher (⌘⇧S), if any.
+    pub(crate) sessions: Option<SessionPicker>,
     /// The open Command Palette (⌘⇧P), if any.
     pub(crate) palette: Option<CommandPaletteState>,
     /// The open command history search (⌘⇧H), if any.
@@ -256,6 +268,11 @@ pub struct State {
     /// Per-pane CPU/memory sampling: last request time, sender, and in-flight result.
     pub(crate) last_usage_sample: std::time::Instant,
     pub(crate) usage_rx: Option<std::sync::mpsc::Receiver<Vec<(u32, f32, u64)>>>,
+    pub(crate) sidebar_info_rx: Option<std::sync::mpsc::Receiver<Vec<crate::persistence::Info>>>,
+    /// The custom theme files discovered in the themes folder.
+    pub(crate) theme_files: crate::theme_files::Catalog,
+    /// The live folder watch running while Settings is open; dropping it stops the worker.
+    pub(crate) theme_files_watch: Option<crate::theme_files::Watch>,
 }
 
 pub(crate) struct HistorySearch {
@@ -282,6 +299,25 @@ impl Default for HistorySearch {
 #[derive(Default)]
 pub(crate) struct AgentCenter {
     pub(crate) selected: usize,
+}
+
+#[derive(Default)]
+pub(crate) struct SessionPicker {
+    pub(crate) query: String,
+    pub(crate) selected: usize,
+    /// Rename a session instead of switching/creating one.
+    pub(crate) rename: bool,
+    /// The session being renamed; `None` means the current one.
+    pub(crate) rename_target: Option<String>,
+    /// Mouse hover overrides the keyboard highlight until the next arrow key.
+    pub(crate) mouse_active: bool,
+}
+
+/// One row in the session switcher.
+pub(crate) enum SessionChoice {
+    Session(String),
+    New,
+    Create(String),
 }
 
 /// One agent row: a pane whose program reported OSC 7501 state.
@@ -433,6 +469,11 @@ impl State {
             plugins: PluginManager::new(),
             ipc: None,
             last_detached_session: None,
+            session_name: String::from("default"),
+            session_order: Vec::new(),
+            saved_sessions: HashMap::new(),
+            collapsed_sessions: std::collections::HashSet::new(),
+            sessions: None,
             palette: None,
             history_search: None,
             agent_center: None,
@@ -444,6 +485,9 @@ impl State {
             plugin_install_status: None,
             last_usage_sample: std::time::Instant::now(),
             usage_rx: None,
+            sidebar_info_rx: None,
+            theme_files: crate::theme_files::Catalog::default(),
+            theme_files_watch: None,
         }
     }
 
@@ -837,6 +881,12 @@ impl State {
         }
         let handle = tx.open_shared_window(settings::window_spec(self.config.solid_window));
         self.settings_window = Some(handle);
+        // The themes folder is watched only while Settings is open, off the UI thread.
+        if self.theme_files_watch.is_none()
+            && let (Some(waker), Some(dir)) = (self.waker.clone(), crate::theme_files::directory())
+        {
+            self.theme_files_watch = Some(crate::theme_files::watch(dir, waker));
+        }
     }
 
     pub(crate) fn effective_dark(&self, system_dark: bool) -> bool {
@@ -868,12 +918,34 @@ impl State {
     }
 
     /// The terminal theme overlay in effect for one brightness: an active plugin theme
-    /// matching it keeps priority; otherwise the configured built-in palette.
+    /// matching it keeps priority, then the picked custom theme file, then the built-in.
     pub(crate) fn terminal_theme(&self, dark: bool) -> Option<crate::theme::CustomTheme> {
+        self.terminal_theme_for(&self.config, dark)
+    }
+
+    /// The effective overlay for a configuration snapshot, so preference changes can be
+    /// compared by what the user would actually see rather than by raw keys.
+    pub(crate) fn terminal_theme_for(
+        &self,
+        config: &Config,
+        dark: bool,
+    ) -> Option<crate::theme::CustomTheme> {
         self.plugins
             .active_custom_theme()
             .filter(|theme| theme.dark == dark)
-            .or_else(|| crate::theme::builtin_theme(self.config.theme_for(dark)))
+            .or_else(|| self.theme_files.selected(config, dark).cloned())
+            .or_else(|| crate::theme::builtin_theme(config.theme_for(dark)))
+    }
+
+    /// Swaps in a freshly scanned themes-folder catalog, resyncing terminals only when the
+    /// palette actually in effect changed: edits to the other brightness stay silent.
+    pub(crate) fn replace_theme_files(&mut self, files: crate::theme_files::Catalog) {
+        let dark = self.config.theme.resolved_dark(self.system_dark.get());
+        let before = dark.and_then(|d| self.terminal_theme(d));
+        self.theme_files = files;
+        if before != dark.and_then(|d| self.terminal_theme(d)) {
+            self.sync_configured_theme();
+        }
     }
 
     /// Writes the active appearance into every terminal and rereads their screens in it.
@@ -920,7 +992,9 @@ impl State {
             || config
                 .theme
                 .resolved_dark(self.system_dark.get())
-                .is_some_and(|dark| config.theme_for(dark) != before.theme_for(dark));
+                .is_some_and(|dark| {
+                    self.terminal_theme_for(&config, dark) != self.terminal_theme_for(before, dark)
+                });
         let snapshots_needed = terminal_snapshot_config_changed(before, &config);
         if config.smooth_scrolling != before.smooth_scrolling {
             self.scroll_accum = 0.0;
@@ -1545,7 +1619,58 @@ impl State {
         {
             return custom.to_string();
         }
-        compact_tab_title(self.tab_raw_title(group)).to_string()
+        let compact = compact_tab_title(self.tab_raw_title(group));
+        if !compact.is_empty() && compact != "kern" {
+            return compact.to_string();
+        }
+        // A freshly restored pane has no live title yet: borrow the saved tab's display
+        // hint (never as icon evidence — display only) until the shell reports one.
+        if let Some(tab) = self
+            .saved_sessions
+            .get(&self.session_name)
+            .and_then(|tabs| tabs.iter().find(|tab| tab.id == group))
+        {
+            let label = tab.display_label();
+            if label != "shell" {
+                return label.to_string();
+            }
+        }
+        compact.to_string()
+    }
+
+    /// The last icon live hosts observably reported for this tab, bridged over the
+    /// reattach gap — display only, and only when every pane of the group is still
+    /// awaiting its snapshot under the exact same set of host ids the cache recorded.
+    pub(crate) fn reconnecting_tab_icon(
+        &self,
+        group: usize,
+    ) -> Option<crate::ui::app_icon::AppKind> {
+        // Only bridge the gap before a snapshot for the exact same set of hosts.
+        let mut panes = self.panes.iter().filter(|pane| pane.group == group);
+        let first = panes.next()?;
+        if !first.session.awaiting_snapshot() {
+            return None;
+        }
+        let tab = self
+            .saved_sessions
+            .get(&self.session_name)?
+            .iter()
+            .find(|tab| tab.id == group)?;
+        let icon = tab.icon?;
+        let mut count = 0;
+        for pane in std::iter::once(first).chain(panes) {
+            let id = pane.session.persistent_id()?;
+            if !pane.session.awaiting_snapshot()
+                || !tab
+                    .panes
+                    .iter()
+                    .any(|p| p.session_id.as_deref() == Some(id))
+            {
+                return None;
+            }
+            count += 1;
+        }
+        (count == tab.panes.len()).then_some(icon)
     }
 
     pub(crate) fn tab_subtitle(&self, group: usize) -> Option<String> {
@@ -1739,20 +1864,345 @@ impl State {
     }
 
     /// Saves the current tabs and panes under a named workspace.
-    pub(crate) fn save_named_workspace(&self, name: &str) -> Result<(), String> {
-        crate::workspace::Workspace::from_state(self).save_named(name)
+    pub(crate) fn save_named_workspace(&mut self, name: &str) -> Result<(), String> {
+        let mut workspace = crate::workspace::Workspace::from_state(self);
+        workspace.name = Some(name.to_string());
+        workspace.save_named(name)?;
+        self.cache_session(name, workspace.tabs);
+        Ok(())
     }
 
-    /// Replaces the current tabs and panes with a named workspace. Existing sessions are
-    /// terminated; the workspace's own panes spawn fresh shells (or reattach by id).
+    /// Normalizes a session's saved tabs into the render cache: no empty or duplicated
+    /// tabs, pinned first like the live view.
+    pub(crate) fn cache_session(&mut self, name: &str, mut tabs: Vec<crate::workspace::SavedTab>) {
+        let mut seen = std::collections::HashSet::new();
+        tabs.retain(|tab| !tab.panes.is_empty() && seen.insert(tab.id));
+        tabs.sort_by_key(|tab| !tab.pinned);
+        self.saved_sessions.insert(name.to_owned(), tabs);
+    }
+
+    /// Reads every named workspace once, for the sidebar and session switching. Rendering
+    /// never touches the disk; this runs on startup and writes refresh single entries.
+    pub(crate) fn load_session_catalog(&mut self) {
+        self.saved_sessions.clear();
+        for name in crate::workspace::Workspace::list_named() {
+            match crate::workspace::Workspace::load_named(&name) {
+                Ok(workspace) => self.cache_session(&name, workspace.tabs),
+                Err(err) => eprintln!("kern: {err}"),
+            }
+        }
+    }
+
+    /// Replaces the current tabs and panes with a named workspace. The current panes
+    /// detach (their hosts keep running); the workspace's own panes spawn fresh shells or
+    /// reattach by session id.
     pub(crate) fn open_named_workspace(&mut self, name: &str) -> Result<(), String> {
-        let workspace = crate::workspace::Workspace::load_named(name)?;
-        self.replace_workspace(workspace);
+        self.switch_session(name)
+    }
+
+    /// Every session name: the current one plus every saved named workspace.
+    pub(crate) fn session_names(&self) -> Vec<String> {
+        let mut names: Vec<_> = self.saved_sessions.keys().cloned().collect();
+        if !names.contains(&self.session_name) {
+            names.push(self.session_name.clone());
+        }
+        let order = &self.session_order;
+        names.sort_by(|a, b| {
+            let pos = |n: &String| order.iter().position(|x| x == n).unwrap_or(usize::MAX);
+            pos(a).cmp(&pos(b)).then_with(|| a.cmp(b))
+        });
+        names
+    }
+
+    /// Rows shown in the session switcher for the current query.
+    pub(crate) fn session_choices(&self) -> Vec<SessionChoice> {
+        let Some(picker) = &self.sessions else {
+            return Vec::new();
+        };
+        if picker.rename {
+            return Vec::new();
+        }
+        let needle = picker.query.trim().to_lowercase();
+        let mut out = Vec::new();
+        let names = self.session_names();
+        for name in &names {
+            if needle.is_empty() || name.to_lowercase().contains(&needle) {
+                out.push(SessionChoice::Session(name.clone()));
+            }
+        }
+        let query = picker.query.trim();
+        if !query.is_empty()
+            && !names.iter().any(|name| name == query)
+            && crate::workspace::Workspace::validate_name(query).is_ok()
+        {
+            out.push(SessionChoice::Create(query.to_string()));
+        }
+        if needle.is_empty() || "new session".contains(&needle) {
+            out.push(SessionChoice::New);
+        }
+        out
+    }
+
+    /// Switches to a named session, saving the current one and detaching its panes so
+    /// their hosts keep running for when the user comes back.
+    pub(crate) fn switch_session(&mut self, name: &str) -> Result<(), String> {
+        self.switch_session_tab(name, None)
+    }
+
+    /// Switches to a named session, optionally focusing one of its tabs by saved id. The
+    /// target workspace is read fresh from disk before anything changes, the current
+    /// session order carries over, and focus lands on the tab itself without passing
+    /// through whatever the file remembered as active.
+    pub(crate) fn switch_session_tab(
+        &mut self,
+        name: &str,
+        group: Option<usize>,
+    ) -> Result<(), String> {
+        crate::workspace::Workspace::validate_name(name)?;
+        if name == self.session_name {
+            self.collapsed_sessions.remove(name);
+            if let Some(group) = group
+                && self.tabs.contains_key(&group)
+            {
+                self.select_group(group);
+            }
+            return Ok(());
+        }
+        let mut target = crate::workspace::Workspace::load_named(name)?;
+        if let Some(id) = group {
+            // The flattened pane index of the target tab's first slot, skipping the same
+            // empty and duplicated entries restore would — in the file's raw order.
+            let mut seen = std::collections::HashSet::new();
+            let mut offset = 0;
+            let mut found = false;
+            for tab in &target.tabs {
+                if tab.panes.is_empty() || !seen.insert(tab.id) {
+                    continue;
+                }
+                if tab.id == id {
+                    if !(offset..offset + tab.panes.len()).contains(&target.active_pane) {
+                        target.active_pane = offset;
+                    }
+                    found = true;
+                    break;
+                }
+                offset += tab.panes.len();
+            }
+            if !found {
+                return Err(String::from("Tab no longer exists"));
+            }
+        }
+        let current = self.session_name.clone();
+        self.save_named_workspace(&current)?;
+        target.session_order.clone_from(&self.session_order);
+        target.name = Some(name.to_string());
+        self.collapsed_sessions.remove(name);
+        self.replace_workspace(target);
+        self.save_workspace();
         Ok(())
+    }
+
+    /// Creates a fresh session with a generated name and switches to it.
+    pub(crate) fn new_session_auto(&mut self) -> Result<String, String> {
+        let mut n = 1;
+        let name = loop {
+            let candidate = format!("session-{n}");
+            if !self.session_names().contains(&candidate) {
+                break candidate;
+            }
+            n += 1;
+        };
+        self.new_session(&name)?;
+        Ok(name)
+    }
+
+    /// Creates a fresh session under `name` and switches to it. An existing session is
+    /// simply switched to.
+    pub(crate) fn new_session(&mut self, name: &str) -> Result<(), String> {
+        crate::workspace::Workspace::validate_name(name)?;
+        if self.session_names().contains(&name.to_string()) {
+            return self.switch_session(name);
+        }
+        if crate::workspace::Workspace::named_path(name)?.exists() {
+            return Err(format!("session “{name}” already exists but is unreadable"));
+        }
+        let current = self.session_name.clone();
+        self.save_named_workspace(&current)?;
+        let workspace = crate::workspace::Workspace {
+            name: Some(name.to_string()),
+            tabs: Vec::new(),
+            active_pane: 0,
+            session_order: self.session_order.clone(),
+        };
+        workspace.save_named(name)?;
+        self.replace_workspace(workspace);
+        self.save_workspace();
+        Ok(())
+    }
+
+    /// Renames the current session, moving its saved workspace file.
+    pub(crate) fn rename_session(&mut self, new_name: &str) -> Result<(), String> {
+        let old = self.session_name.clone();
+        self.rename_named_session(&old, new_name)
+    }
+
+    /// Renames any session, moving its saved workspace file and preserving its panes.
+    pub(crate) fn rename_named_session(&mut self, old: &str, new_name: &str) -> Result<(), String> {
+        crate::workspace::Workspace::validate_name(new_name)?;
+        if old == new_name {
+            return Ok(());
+        }
+        if self.session_names().iter().any(|n| n == new_name) {
+            return Err(format!("session “{new_name}” already exists"));
+        }
+        if crate::workspace::Workspace::named_path(new_name)?.exists() {
+            return Err(format!(
+                "session “{new_name}” already exists but is unreadable"
+            ));
+        }
+        if old == self.session_name {
+            self.save_named_workspace(new_name)?;
+            if crate::workspace::Workspace::validate_name(old).is_ok() {
+                crate::workspace::Workspace::delete_named(old)?;
+            }
+            self.session_name = new_name.to_string();
+        } else {
+            let mut workspace = crate::workspace::Workspace::load_named(old)?;
+            workspace.name = Some(new_name.to_string());
+            workspace.save_named(new_name)?;
+            crate::workspace::Workspace::delete_named(old)?;
+            self.cache_session(new_name, workspace.tabs);
+        }
+        self.saved_sessions.remove(old);
+        if self.collapsed_sessions.remove(old) {
+            self.collapsed_sessions.insert(new_name.to_string());
+        }
+        for entry in &mut self.session_order {
+            if entry == old {
+                *entry = new_name.to_string();
+            }
+        }
+        self.save_workspace();
+        Ok(())
+    }
+
+    /// Moves a session one slot up (`delta = -1`) or down (`delta = 1`).
+    pub(crate) fn move_session(&mut self, name: &str, delta: isize) {
+        let mut names = self.session_names();
+        let Some(index) = names.iter().position(|n| n == name) else {
+            return;
+        };
+        let target = index as isize + delta;
+        if target < 0 || target >= names.len() as isize {
+            return;
+        }
+        names.swap(index, target as usize);
+        self.session_order = names;
+        self.save_workspace();
+    }
+
+    /// Opens a new tab in the given session, switching to it when needed.
+    pub(crate) fn new_tab_in_session(&mut self, name: &str) -> Result<(), String> {
+        if name != self.session_name {
+            self.switch_session(name)?;
+        }
+        self.new_tab();
+        self.save_named_workspace(name)
+    }
+
+    /// Closes a session, terminating its shells and deleting its saved workspace. Closing
+    /// the current session switches to a remaining one or creates a fresh `default`.
+    pub(crate) fn close_session(&mut self, name: &str) -> Result<(), String> {
+        if name == self.session_name {
+            for pane in &mut self.panes {
+                pane.session.terminate_persistent();
+            }
+            crate::workspace::Workspace::delete_named(name)?;
+            self.saved_sessions.remove(name);
+            self.collapsed_sessions.remove(name);
+            self.session_order.retain(|n| n != name);
+            let next = self.session_names().into_iter().find(|n| n != name);
+            if let Some(next) = next {
+                let mut workspace = crate::workspace::Workspace::load_named(&next)?;
+                workspace.name = Some(next.clone());
+                workspace.session_order = self.session_order.clone();
+                self.replace_workspace(workspace);
+                self.session_name = next;
+                self.save_workspace();
+            } else {
+                let mut n = 1;
+                let fresh = loop {
+                    let candidate = format!("session-{n}");
+                    if candidate != name && !self.session_names().contains(&candidate) {
+                        break candidate;
+                    }
+                    n += 1;
+                };
+                let workspace = crate::workspace::Workspace {
+                    name: Some(fresh.clone()),
+                    tabs: Vec::new(),
+                    active_pane: 0,
+                    session_order: Vec::new(),
+                };
+                workspace.save_named(&fresh)?;
+                self.replace_workspace(workspace);
+                self.session_name = fresh;
+                self.save_workspace();
+            }
+        } else {
+            if let Ok(workspace) = crate::workspace::Workspace::load_named(name) {
+                for tab in workspace.tabs {
+                    for pane in tab.panes {
+                        if let Some(id) = pane.session_id {
+                            crate::persistence::remove_spec(&id);
+                            if let Some(waker) = self.waker.clone() {
+                                let connection =
+                                    crate::persistence::client::connect_async(id, None, waker);
+                                connection.signal_close();
+                            }
+                        }
+                    }
+                }
+            }
+            crate::workspace::Workspace::delete_named(name)?;
+            self.saved_sessions.remove(name);
+            self.collapsed_sessions.remove(name);
+            self.session_order.retain(|n| n != name);
+            self.save_workspace();
+        }
+        Ok(())
+    }
+
+    pub(crate) fn open_rename_session(&mut self, target: Option<String>) {
+        let name = target.clone().unwrap_or_else(|| self.session_name.clone());
+        self.palette = None;
+        self.history_search = None;
+        self.agent_center = None;
+        self.sessions = Some(SessionPicker {
+            query: name,
+            selected: 0,
+            rename: true,
+            rename_target: target,
+            mouse_active: false,
+        });
+    }
+
+    pub(crate) fn toggle_session_collapsed(&mut self, name: &str) {
+        if !self.collapsed_sessions.remove(name) {
+            self.collapsed_sessions.insert(name.to_string());
+        }
+    }
+
+    pub(crate) fn open_sessions(&mut self) {
+        self.palette = None;
+        self.history_search = None;
+        self.agent_center = None;
+        self.sessions = Some(SessionPicker::default());
     }
 
     /// Tears the window down to a fresh pane and rebuilds it from `workspace`.
     pub(crate) fn replace_workspace(&mut self, workspace: crate::workspace::Workspace) {
+        self.pane_motion_instant.set(true);
         self.reset_for_workspace();
         self.restore_workspace(workspace);
         self.refresh();
@@ -1761,8 +2211,11 @@ impl State {
     /// Collapses the window to one fresh, shell-less pane so `restore_workspace` can
     /// rebuild tabs and panes from scratch.
     fn reset_for_workspace(&mut self) {
+        // A sidebar info sample in flight describes the workspace we are leaving.
+        self.sidebar_info_rx = None;
         for pane in &mut self.panes {
-            pane.session.terminate_persistent();
+            // Switching sessions detaches: the host keeps the shell alive for reattach.
+            pane.session.detach_persistent();
         }
         let mut session =
             Session::new(self.cols().max(20), self.rows().max(5)).expect("a terminal");
@@ -1812,11 +2265,22 @@ impl State {
         self.palette = None;
         self.history_search = None;
         self.agent_center = None;
+        self.sessions = None;
+        self.hovered_tab = None;
+        self.drop_hint = None;
     }
 
     /// Rebuilds the saved tabs, panes, split trees and focus. The first pane reuses the one
     /// `State::new` made, so the layout always has somewhere to land.
     pub(crate) fn restore_workspace(&mut self, workspace: crate::workspace::Workspace) {
+        self.session_order = workspace.session_order.clone();
+        if let Some(name) = workspace
+            .name
+            .clone()
+            .filter(|name| crate::workspace::Workspace::validate_name(name).is_ok())
+        {
+            self.session_name = name;
+        }
         let mut seen = std::collections::HashSet::new();
         let tabs: Vec<crate::workspace::SavedTab> = workspace
             .tabs
@@ -1849,7 +2313,9 @@ impl State {
                     .session
                     .set_resume(pane.resume.clone());
             }
-            self.tab_meta_mut(tab.id).pinned = tab.pinned;
+            let meta = self.tab_meta_mut(tab.id);
+            meta.pinned = tab.pinned;
+            meta.custom_name.clone_from(&tab.custom_name);
             let weights: Vec<f32> = tab.panes.iter().map(|pane| pane.weight).collect();
             let count = tab.panes.len();
             if count > 1 {
@@ -1932,7 +2398,8 @@ impl State {
         if !self.config.restore_session || self.ipc.is_none() {
             return;
         }
-        let workspace = crate::workspace::Workspace::from_state(self);
+        let mut workspace = crate::workspace::Workspace::from_state(self);
+        workspace.name = Some(self.session_name.clone());
         if let Err(err) = workspace.save() {
             eprintln!("kern: could not save the workspace: {err}");
         }
@@ -2014,6 +2481,7 @@ impl State {
     }
 
     pub(crate) fn new_tab(&mut self) {
+        self.collapsed_sessions.remove(&self.session_name);
         let group = self.next_group;
         self.next_group += 1;
         let cwd = self
@@ -2171,6 +2639,57 @@ impl State {
         Ok(id)
     }
 
+    /// Refreshes inactive saved tabs from live host info samples: the icon is whatever
+    /// is observably in the foreground right now (idle, legacy and unreachable hosts all
+    /// read as a plain shell), and the title follows meaningful live host titles. Tabs
+    /// without persistent ids are left alone. Returns true when anything changed.
+    pub(crate) fn update_saved_session_icons(
+        &mut self,
+        infos: &[crate::persistence::Info],
+    ) -> bool {
+        let by_id: std::collections::HashMap<&str, &crate::persistence::Info> =
+            infos.iter().map(|info| (info.id.as_str(), info)).collect();
+        let mut changed = false;
+        for (name, tabs) in &mut self.saved_sessions {
+            if *name == self.session_name {
+                continue;
+            }
+            for tab in tabs {
+                let ids = tab
+                    .panes
+                    .iter()
+                    .filter_map(|pane| pane.session_id.as_deref());
+                if ids.clone().next().is_none() {
+                    continue;
+                }
+                let mut hosts = ids.filter_map(|id| by_id.get(id).copied());
+                let icon = hosts
+                    .clone()
+                    .filter_map(|info| {
+                        info.icon
+                            .as_deref()
+                            .and_then(crate::ui::app_icon::AppKind::from_key)
+                    })
+                    .find(|kind| *kind != crate::ui::app_icon::AppKind::Shell);
+                if tab.icon != icon {
+                    tab.icon = icon;
+                    changed = true;
+                }
+                if let Some(info) = hosts.next() {
+                    let title = crate::ui::tab_bar::compact_tab_title(&info.title);
+                    if !title.is_empty() && title != "kern" && title != "shell" {
+                        let title: String = title.chars().take(256).collect();
+                        if tab.title.as_deref() != Some(title.as_str()) {
+                            tab.title = Some(title);
+                            changed = true;
+                        }
+                    }
+                }
+            }
+        }
+        changed
+    }
+
     /// Attaches every live, detached persistent session not already mirrored by a pane.
     /// Returns how many panes were opened.
     pub(crate) fn auto_attach_sessions(&mut self) -> usize {
@@ -2180,11 +2699,24 @@ impl State {
         let Ok(list) = crate::persistence::sessions() else {
             return 0;
         };
-        let existing: std::collections::HashSet<String> = self
+        let mut existing: std::collections::HashSet<String> = self
             .panes
             .iter()
             .filter_map(|pane| pane.session.persistent_id().map(str::to_string))
             .collect();
+        // Panes belonging to other named sessions stay detached; only orphans auto-attach.
+        for (name, tabs) in &self.saved_sessions {
+            if *name == self.session_name {
+                continue;
+            }
+            existing.extend(
+                tabs.iter()
+                    .flat_map(|tab| &tab.panes)
+                    .filter_map(|pane| pane.session_id.clone()),
+            );
+        }
+        // Icons and titles of inactive rows mirror whatever the live hosts report.
+        self.update_saved_session_icons(&list);
         let mut opened = 0;
         for info in list {
             if info.attached || existing.contains(&info.id) {
@@ -2261,6 +2793,9 @@ impl State {
     pub(crate) fn focus(&mut self, index: usize) {
         if index != self.active && index < self.panes.len() {
             let previous = self.active;
+            if self.panes[previous].group != self.panes[index].group {
+                self.pane_motion_instant.set(true);
+            }
             if self.window_focused {
                 self.panes[previous].session.send_focus(false);
             }
@@ -2315,14 +2850,12 @@ impl State {
     }
 
     /// Whether one tab may drop before or after another: both live, distinct, and inside
-    /// the same pin section when the sidebar separates them.
+    /// the same pin section, which both layouts separate.
     pub(crate) fn can_reorder_tab(&self, from: usize, target: usize) -> bool {
-        let pinned = |id| self.tabs.get(&id).is_some_and(|meta| meta.pinned);
         from != target
             && self.tabs.contains_key(&from)
             && self.tabs.contains_key(&target)
-            && (self.tab_layout() != crate::config::TabLayout::Sidebar
-                || pinned(from) == pinned(target))
+            && self.group_pinned(from) == self.group_pinned(target)
     }
 
     /// Move a tab group before or after another without renumbering live panes.
@@ -2409,15 +2942,15 @@ impl State {
         }
     }
 
-    /// The tab group ids in visible order. The sidebar surfaces pinned tabs first; the
-    /// horizontal strip and Ctrl/⌘ digit navigation follow the drag order as-is.
+    /// Whether a tab group is pinned.
+    pub(crate) fn group_pinned(&self, group: usize) -> bool {
+        self.tabs.get(&group).is_some_and(|meta| meta.pinned)
+    }
+
+    /// Both layouts show pinned tabs first, preserving the drag order within each section.
     pub(crate) fn groups(&self) -> Vec<usize> {
         let mut order = self.tab_order.clone();
-        if self.tab_layout() == crate::config::TabLayout::Sidebar {
-            order.sort_by_key(|group| {
-                usize::from(!self.tabs.get(group).is_some_and(|meta| meta.pinned))
-            });
-        }
+        order.sort_by_key(|&id| !self.group_pinned(id));
         order
     }
 

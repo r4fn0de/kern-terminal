@@ -9,6 +9,7 @@ use crate::ui::agent_center::agent_center;
 use crate::ui::history_search::history_search;
 use crate::ui::palette::command_palette;
 use crate::ui::plugin_modal::plugin_modal;
+use crate::ui::session_picker::session_picker;
 use crate::ui::sidebar::{session_header, sidebar, sidebar_resize_handle, split_traffic_chrome};
 use crate::ui::tab_bar::horizontal_tab_bar;
 use crate::ui::terminal::pane_grid;
@@ -104,10 +105,25 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     // The tinted window backdrop (a blurred material unless solid) is applied last by
     // `window_surface`; navigation and the terminal card sit above it.
     let footer = crate::ui::status_bar::status_bar(s, dark);
+    // Tab navigation remounts the strip: landing icons and rows instantly beats
+    // crossfading them on every switch, while genuine app changes still animate.
+    let navigation = |strip: rune::El| {
+        if pane_motion_instant {
+            strip.instant_changes()
+        } else {
+            strip
+        }
+    };
     let root = if horizontal {
         let mut root = col()
             .key("root")
-            .child(horizontal_tab_bar(s, &k, pal, inset))
+            .child(navigation(horizontal_tab_bar(
+                s,
+                &k,
+                pal,
+                inset,
+                cx.window_size().0,
+            )))
             .child(
                 col()
                     .key("body")
@@ -132,7 +148,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
             .shrink()
             .min_w(0.0)
             .min_h(0.0)
-            .child(sidebar(s, &k, pal, inset))
+            .child(navigation(sidebar(s, &k, pal, inset)))
             .child(
                 col()
                     .key("body")
@@ -281,6 +297,20 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         let (width, height) = cx.window_size();
         let center = agent_center(s, &k, width, height);
         root = root.child(k.elevate(center, &k.elevation.floating));
+    }
+    if s.sessions.is_some() {
+        let (width, height) = cx.window_size();
+        let scrim = rune::el()
+            .key("session-picker-scrim")
+            .absolute(0.0, 0.0)
+            .w(width)
+            .h(height)
+            .fill(rune::Color::BLACK.alpha(0.001))
+            .on_press(|s: &mut State, _tx: &mut rune::Tx| s.sessions = None)
+            .a11y_hidden();
+        root = root.child(scrim);
+        let picker = session_picker(s, &k, width, height);
+        root = root.child(k.elevate(picker, &k.elevation.floating));
     }
     if s.plugin_modal.is_some() {
         let (width, height) = cx.window_size();

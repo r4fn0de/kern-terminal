@@ -225,6 +225,10 @@ pub(crate) struct Info {
     pub attached: bool,
     pub cwd: Option<String>,
     pub title: String,
+    /// Icon key of the app currently in the foreground, `shell` when idle. Older hosts
+    /// omit it; on macOS the client then checks the PTY's foreground process group.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
 }
 
 /// Terminal colors in the host, so snapshots and detached output match the GUI theme.
@@ -678,6 +682,86 @@ mod tests {
             std::fs::metadata(&dir).expect("meta").permissions().mode() & 0o777,
             0o755,
             "unexpected permissions are never silently fixed"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn legacy_host_icons_follow_the_live_foreground_process() {
+        let xdg = temp_xdg();
+        let (id, mut stream, child) =
+            spawn_test_host(xdg.path(), &[String::from("/bin/sh")], true).expect("spawn host");
+        let _cleanup = HostCleanup::new(child);
+        let dir = test_dir(xdg.path()).expect("dir");
+        let _: Reply = read_json(&mut stream).expect("ready reply");
+        let _ = read_server_event(&mut stream).expect("snapshot event");
+
+        // Emulate a pre-upgrade host: same live shell, but no icon metadata at all.
+        let mut legacy = client::query_info_in(&dir, &id).expect("info");
+        legacy.icon = None;
+        legacy.title = String::from("π - kern-terminal");
+        assert!(
+            client::with_legacy_icon(legacy.clone()).icon.is_none(),
+            "an idle legacy shell stays iconless"
+        );
+
+        // A real foreground program in the test PTY is detected from the tty process
+        // group — no titles, no resume history involved. Vim inside the isolated test
+        // shell only: no user config, no swap, no writes.
+        send_input(&mut stream, b"/usr/bin/vim -Nu NONE -i NONE -n\n").expect("input");
+        assert!(
+            wait_for(
+                || client::with_legacy_icon(legacy.clone()).icon.as_deref() == Some("neovim"),
+                4000
+            ),
+            "legacy host picks up the live foreground process"
+        );
+        // An explicit host report — even a plain shell — is never overridden.
+        let mut explicit = legacy.clone();
+        explicit.icon = Some(String::from("shell"));
+        assert_eq!(
+            client::with_legacy_icon(explicit).icon.as_deref(),
+            Some("shell")
+        );
+        // Quitting vim returns the legacy shell to iconless idle.
+        send_input(&mut stream, b"\x1b:q!\r").expect("quit");
+        assert!(
+            wait_for(
+                || client::with_legacy_icon(legacy.clone()).icon.is_none(),
+                4000
+            ),
+            "legacy host goes back to idle when vim exits"
+        );
+    }
+
+    #[test]
+    fn detached_host_reports_current_app_then_idle_shell() {
+        let xdg = temp_xdg();
+        let (id, mut stream, child) =
+            spawn_test_host(xdg.path(), &[String::from("/bin/sh")], true).expect("spawn host");
+        let _cleanup = HostCleanup::new(child);
+        let dir = test_dir(xdg.path()).expect("dir");
+        let _: Reply = read_json(&mut stream).expect("ready reply");
+        let _ = read_server_event(&mut stream).expect("snapshot event");
+        // Simulated program signals only — no real Pi invocation anywhere.
+        send_input(
+            &mut stream,
+            b"printf '\\033]7501;state=working:app=pi\\007'; sleep 1; printf '\\033]7501;state=done:app=pi\\007'\n",
+        )
+        .expect("input");
+        let reports = |key: &str, detached: bool| {
+            client::query_info_in(&dir, &id).is_ok_and(|info| {
+                (!detached || !info.attached) && info.icon.as_deref() == Some(key)
+            })
+        };
+        assert!(
+            wait_for(|| reports("pi", false), 3000),
+            "working app reported"
+        );
+        drop(stream);
+        assert!(
+            wait_for(|| reports("shell", true), 5000),
+            "a finished program is history: the detached host is an idle shell"
         );
     }
 

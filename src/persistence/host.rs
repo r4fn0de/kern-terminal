@@ -437,6 +437,11 @@ fn host_info(id: &str, session: &mut Session, attached: bool) -> Info {
         attached,
         cwd: session.cwd().map(str::to_string),
         title: session.title.clone(),
+        icon: Some(
+            crate::ui::app_icon::running_app_kind(session)
+                .key()
+                .to_owned(),
+        ),
     }
 }
 

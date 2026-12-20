@@ -150,7 +150,7 @@ impl AppKind {
         }
     }
 
-    fn key(self) -> &'static str {
+    pub(crate) fn key(self) -> &'static str {
         match self {
             Self::ClaudeCode => "claude",
             Self::Codex => "codex",
@@ -226,6 +226,10 @@ impl AppKind {
             Self::Maven => "maven",
             Self::Shell => "shell",
         }
+    }
+
+    pub(crate) fn from_key(key: &str) -> Option<Self> {
+        ALL_APP_KINDS.iter().copied().find(|kind| kind.key() == key)
     }
 }
 
@@ -314,7 +318,6 @@ static GRADLE_ICON: Icon = app_svg!("gradle", "gradle.svg");
 static MAVEN_ICON: Icon = app_svg!("maven", "maven.svg");
 static SHELL_ICON: Icon = app_svg!("shell", "terminal.svg");
 
-#[cfg(test)]
 const ALL_APP_KINDS: &[AppKind] = &[
     AppKind::ClaudeCode,
     AppKind::Codex,
@@ -637,12 +640,23 @@ pub(crate) fn badge_surface(
         })
 }
 
+/// The app a live session is observably running right now: the OSC 7501 identity of a
+/// still-running program first, then the actual foreground command. Never titles,
+/// resume records, or completed statuses — those are history, not evidence.
+pub(crate) fn running_app_kind(session: &crate::session::Session) -> AppKind {
+    detect_app(
+        session.current_app().as_deref(),
+        session.foreground_command(),
+        "",
+    )
+}
+
 pub(crate) fn pane_app_kind(pane: &crate::state::Pane) -> AppKind {
-    let osc_app = pane.session.program_status().and_then(|status| status.app);
+    let osc_app = pane.session.current_app();
     detect_app(
         osc_app.as_deref(),
         pane.session.foreground_command(),
-        &pane.title,
+        pane.session.icon_title(&pane.title),
     )
 }
 
@@ -688,7 +702,6 @@ pub(crate) fn custom_app_icon(reg: &AppIconReg, slot: &str, size: f32, dark: boo
         .w(size)
         .h(size)
         .center()
-        .animated_changes()
         .motion(icon_motion())
         .transition(icon_replace_transition())
         .transition_motion(icon_motion(), Spring::new(0.22, 0.0))
@@ -746,7 +759,6 @@ pub(crate) fn app_icon(kind: AppKind, slot: &str, size: f32, dark: bool) -> El {
         .w(size)
         .h(size)
         .center()
-        .animated_changes()
         .motion(icon_motion())
         .transition(icon_replace_transition())
         .transition_motion(icon_motion(), Spring::new(0.22, 0.0))
@@ -856,6 +868,15 @@ mod tests {
             ("npx @openai/codex", AppKind::Codex),
             ("npx @google/gemini-cli", AppKind::Gemini),
             ("npx @mariozechner/pi-coding-agent", AppKind::Pi),
+            (
+                "/Users/test/.nvm/versions/node/v26.13.0/bin/node pi",
+                AppKind::Pi,
+            ),
+            ("npx @earendil-works/pi-coding-agent", AppKind::Pi),
+            ("/opt/bin/node node pi", AppKind::Node),
+            ("node server.js pi", AppKind::Node),
+            ("node pi", AppKind::Node),
+            ("npx @other/pi-coding-agent", AppKind::Npm),
             ("npx @xai-official/grok", AppKind::Grok),
             ("npx -y @kilocode/cli", AppKind::Kilo),
             ("npx --yes @augmentcode/auggie", AppKind::Auggie),

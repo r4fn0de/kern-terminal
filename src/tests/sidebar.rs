@@ -13,24 +13,19 @@ fn hidden_sidebar_keeps_session_header_controls_visible() {
     assert!(rt.find("sidebar").is_none());
     assert!(rt.find("tabs").is_none());
     assert!(rt.find("tab-0").is_none());
-    for key in [
-        "session-header",
-        "sidebar-toggle",
-        "tab-new",
-        "tab-settings",
-    ] {
+    for key in ["session-header", "sidebar-toggle", "tab-new"] {
         assert!(rt.find(key).is_some(), "missing hidden-sidebar key {key}");
     }
+    assert!(rt.find("tab-settings").is_none());
     let toggle = element_rect(&rt, "sidebar-toggle");
     let new_tab = element_rect(&rt, "tab-new");
-    let settings = element_rect(&rt, "tab-settings");
     assert!(
         (toggle[0] - 80.0).abs() < 0.01,
         "sidebar toggle starts at x={}, not immediately right of the traffic lights",
         toggle[0]
     );
     assert!(new_tab[0] > toggle[0]);
-    assert!(settings[0] + settings[2] <= 900.0);
+    assert!(new_tab[0] + new_tab[2] <= 900.0);
     assert_eq!(element_rect(&rt, "card")[0], 6.0);
 }
 
@@ -119,23 +114,18 @@ fn many_sessions_do_not_hide_hidden_header_controls() {
     assert!(rt.find("sidebar").is_none());
     assert!(rt.find("tabs").is_none());
     assert!(rt.find("tab-7").is_none());
-    for key in [
-        "session-header",
-        "sidebar-toggle",
-        "tab-new",
-        "tab-settings",
-    ] {
+    for key in ["session-header", "sidebar-toggle", "tab-new"] {
         assert!(
             rt.find(key).is_some(),
             "missing hidden-header control {key} with many sessions"
         );
     }
+    assert!(rt.find("tab-settings").is_none());
     let toggle = element_rect(&rt, "sidebar-toggle");
     let new_tab = element_rect(&rt, "tab-new");
-    let settings = element_rect(&rt, "tab-settings");
     assert!(toggle[0] >= 80.0);
     assert!(new_tab[0] > toggle[0]);
-    assert!(settings[0] + settings[2] <= 900.0);
+    assert!(new_tab[0] + new_tab[2] <= 900.0);
 }
 
 #[test]
@@ -163,10 +153,10 @@ fn sidebar_renders_by_default_with_session_chrome() {
         "session-header",
         "sidebar-toggle",
         "tab-new",
-        "tab-settings",
     ] {
         assert!(rt.find(key).is_some(), "missing sidebar chrome key {key}");
     }
+    assert!(rt.find("tab-settings").is_none());
     assert!(
         rt.find("tabs").is_none(),
         "horizontal tab bar rendered while sidebar is on"
@@ -187,7 +177,7 @@ fn command_b_toggles_sidebar_without_a_top_tab_bar() {
     assert!(rt.find("session-header").is_some());
     assert!(rt.find("sidebar-toggle").is_some());
     assert!(rt.find("tab-new").is_some());
-    assert!(rt.find("tab-settings").is_some());
+    assert!(rt.find("tab-settings").is_none());
     assert!(rt.find("tabs").is_none());
     assert!(rt.find("tab-0").is_none());
     assert!(!rt.state.config.sidebar);
@@ -236,7 +226,7 @@ fn command_shift_b_switches_between_sidebar_and_horizontal_layouts() {
     assert!(rt.find("tab-1").is_some());
     assert!(rt.find("tab-new").is_some());
     assert!(rt.find("tab-layout-toggle").is_none());
-    assert!(rt.find("tab-settings").is_some());
+    assert!(rt.find("tab-settings").is_none());
 
     rt.key(chord());
     rt.frame(2.0 / 60.0);
@@ -266,12 +256,13 @@ fn horizontal_layout_places_tabs_in_a_full_width_top_bar() {
     assert!(element_rect(&rt, "card")[1] >= 52.0);
     let tab_rect = element_rect(&rt, "tab-0");
     assert_eq!(tab_rect[1], 52.0 - (tab_rect[1] + tab_rect[3]));
-    for key in ["tab-0", "tab-1", "tab-new", "tab-settings"] {
+    for key in ["tab-0", "tab-1", "tab-new"] {
         assert!(
             rt.find(key).is_some(),
             "missing horizontal chrome key {key}"
         );
     }
+    assert!(rt.find("tab-settings").is_none());
     assert!(rt.find("tab-layout-toggle").is_none());
 }
 
@@ -578,14 +569,7 @@ fn tab_menu_cancel_does_not_mutate_inactive_tab_in_either_layout() {
         rt.frame(1.0 / 60.0);
 
         let menu = rt.popup_menu().expect("inactive tab menu");
-        assert_eq!(
-            menu_item(menu, "pin").title(),
-            if horizontal {
-                "Pin in Sidebar"
-            } else {
-                "Pin Tab"
-            }
-        );
+        assert_eq!(menu_item(menu, "pin").title(), "Pin Tab");
         assert_eq!(rt.state.active_group(), 0);
         assert!(!rt.state.tabs.get(&1).is_some_and(|meta| meta.pinned));
         assert_eq!(rt.state.panes.len(), 2);
@@ -948,4 +932,131 @@ fn dragging_sidebar_resize_handle_resizes_clamps_and_double_click_resets() {
         rt.frame(0.1);
     }
     assert_eq!(element_rect(&rt, "sidebar")[2], 224.0);
+}
+
+#[test]
+fn session_disclosure_keeps_one_title_and_reverses_in_place() {
+    let mut rt = configured_runtime();
+    rt.update(|s, _| {
+        s.cache_session("next", vec![]);
+    });
+    settle_motion(&mut rt);
+    let title = "sidebar-session-title-default";
+    let next = "sidebar-session-header-next";
+    let origin = element_rect(&rt, title);
+    let start = element_rect(&rt, next)[1];
+    let (x, y) = rt.find("sidebar-session-header-default").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    for _ in 0..4 {
+        motion_frame(&mut rt);
+    }
+    let (mid, target, ..) = element_motion(&rt, next);
+    assert!(
+        target[1] < mid[1] && mid[1] < start,
+        "next header travels up toward the collapsed target: start {start}, mid {mid:?}, target {target:?}"
+    );
+    let titles: Vec<_> = rt
+        .elements()
+        .into_iter()
+        .filter(|element| element.key.as_deref() == Some(title))
+        .collect();
+    assert_eq!(titles.len(), 1, "exactly one keyed session title");
+    assert!(!titles[0].exiting, "the title is not exiting");
+    assert_eq!(
+        titles[0].opacity, 1.0,
+        "the title never joins the rows fade"
+    );
+    assert_eq!(
+        titles[0].rect, origin,
+        "the title stays put while the section crops"
+    );
+    assert_eq!(
+        rt.elements()
+            .iter()
+            .filter(|element| element.text.as_deref() == Some("default"))
+            .count(),
+        1,
+        "no unkeyed ghost of the session title remains"
+    );
+
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    motion_frame(&mut rt);
+    let (back, destination, ..) = element_motion(&rt, next);
+    assert!(
+        target[1] < back[1] && back[1] < start,
+        "reversal continues in place: target {target:?}, back {back:?}, start {start}"
+    );
+    assert_eq!(
+        destination[1], start,
+        "re-expanding targets the original position"
+    );
+    assert_eq!(
+        rt.elements()
+            .iter()
+            .filter(|element| element.key.as_deref() == Some(title))
+            .count(),
+        1,
+        "still one title during reversal"
+    );
+    assert_eq!(
+        rt.elements()
+            .iter()
+            .filter(|element| element.key.as_deref() == Some("sidebar-tab-0") && !element.exiting)
+            .count(),
+        1,
+        "one live row during reversal"
+    );
+    assert_eq!(
+        rt.elements()
+            .iter()
+            .filter(|element| element.key.as_deref() == Some("sidebar-session-rows-default"))
+            .count(),
+        1,
+        "the rows presence reverses instead of duplicating"
+    );
+
+    settle_motion(&mut rt);
+    assert_eq!(element_rect(&rt, next)[1], start);
+    assert!(
+        has_key(&rt, "sidebar-tab-0"),
+        "the active tab is present after settling"
+    );
+}
+
+#[test]
+fn session_disclosure_honors_reduced_motion() {
+    let mut rt = configured_runtime();
+    rt.update(|s, _| {
+        s.cache_session("next", vec![]);
+    });
+    settle_motion(&mut rt);
+    rt.set_system_reduced_motion(true);
+    let title = "sidebar-session-title-default";
+    let next = "sidebar-session-header-next";
+    let origin = element_rect(&rt, title);
+    let start = element_rect(&rt, next)[1];
+    let (x, y) = rt.find("sidebar-session-header-default").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    motion_frame(&mut rt);
+    let (rect, target, ..) = element_motion(&rt, next);
+    assert!(target[1] < start, "the collapsed target moves up");
+    assert_eq!(
+        rect, target,
+        "reduced motion lands the neighbor at its target immediately"
+    );
+    let titles: Vec<_> = rt
+        .elements()
+        .into_iter()
+        .filter(|element| element.key.as_deref() == Some(title))
+        .collect();
+    assert_eq!(titles.len(), 1);
+    assert_eq!(titles[0].rect, origin, "the title never moves");
+    settle_motion(&mut rt);
+    assert!(
+        !has_key(&rt, "sidebar-tab-0"),
+        "collapsed rows are gone under reduced motion"
+    );
 }

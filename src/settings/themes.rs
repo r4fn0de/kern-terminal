@@ -5,20 +5,15 @@ use rune_kit::Kit;
 use crate::State;
 use crate::config::ThemeMode;
 use crate::theme::{
-    builtin_theme, color, terminal_colors_with_custom, terminal_theme_bytes_with_custom,
+    CustomTheme, builtin_theme, color, terminal_colors_with_custom,
+    terminal_theme_bytes_with_custom,
 };
 
-fn theme_paint(mode: ThemeMode) -> ([u8; 3], [u8; 3], [u8; 3], [[u8; 3]; 16], Color) {
-    let dark = mode.resolved_dark(None) == Some(true);
-    let custom = builtin_theme(mode);
-    let (fg, bg, cursor, ansi) = terminal_theme_bytes_with_custom(dark, custom.as_ref());
-    let kit = Kit::neutral(dark);
-    let colors = terminal_colors_with_custom(&kit, dark, custom.as_ref());
-    (fg, bg, cursor, ansi, colors.sel)
-}
-
-fn preview(mode: ThemeMode) -> El {
-    let (fg, bg, cursor, ansi, selection) = theme_paint(mode);
+/// The preview swatch both built-in and custom file tiles share: text on the terminal
+/// background, a selection sample, the cursor accent and eight ANSI dots.
+fn preview(dark: bool, custom: Option<&CustomTheme>) -> El {
+    let (fg, bg, cursor, ansi) = terminal_theme_bytes_with_custom(dark, custom);
+    let selection = terminal_colors_with_custom(&Kit::neutral(dark), dark, custom).sel;
     let cursor = if cursor == fg { ansi[4] } else { cursor };
     let mut tile = el()
         .key("preview")
@@ -58,13 +53,13 @@ fn preview(mode: ThemeMode) -> El {
                 .fill(color(cursor))
                 .a11y_hidden(),
         );
-    for index in 0..8 {
+    for (index, entry) in ansi.iter().enumerate().take(8) {
         tile = tile.child(
             el().key(format!("ansi-{index}"))
                 .absolute(8.0 + index as f32 * 11.0, 47.0)
                 .size(15.5, 15.5)
                 .radius(7.75)
-                .fill(color(ansi[index]))
+                .fill(color(*entry))
                 .border(1.3, color(bg))
                 .a11y_hidden(),
         );
@@ -72,8 +67,16 @@ fn preview(mode: ThemeMode) -> El {
     tile
 }
 
-fn tile(mode: ThemeMode, selected: bool, k: &Kit) -> El {
-    let key = format!("settings-theme-{}", mode.as_str());
+/// One selectable palette card: a radio with the preview, a focus ring and a caption.
+fn tile(
+    key: String,
+    caption: &str,
+    a11y_label: String,
+    selected: bool,
+    preview: El,
+    k: &Kit,
+    select: impl Fn(&mut crate::config::Config) + 'static,
+) -> El {
     let press_key = key.clone();
     let caption_color = if selected {
         k.c.text_base
@@ -87,7 +90,7 @@ fn tile(mode: ThemeMode, selected: bool, k: &Kit) -> El {
         .child(
             el().key(key)
                 .role("radio")
-                .label(format!("{} theme", mode.label()))
+                .label(a11y_label)
                 .checked(selected)
                 .focusable(true)
                 .size(120.0, 76.0)
@@ -104,16 +107,18 @@ fn tile(mode: ThemeMode, selected: bool, k: &Kit) -> El {
                 .focus_ring(2.0, 2.0, k.c.border_focus)
                 .focus_ring_radius(16.0)
                 .on_press(move |s: &mut State, tx: &mut Tx| {
-                    s.update_config(|config| config.set_palette(mode));
+                    s.update_config(|config| select(config));
                     tx.scroll_into_view(press_key.clone());
                 })
-                .child(preview(mode)),
+                .child(preview),
         )
         .child(
             row().w_full().center().child(
-                text(mode.label())
+                text(caption)
                     .font(TextStyle::new(11.0, if selected { 600.0 } else { 450.0 }))
-                    .color(caption_color),
+                    .color(caption_color)
+                    .truncate()
+                    .help_when_truncated(caption.to_string()),
             ),
         )
 }
@@ -124,35 +129,98 @@ fn group_heading(label: &'static str, k: &Kit) -> El {
         .color(k.c.text_muted)
 }
 
-fn strip(row_key: &'static str, modes: &[ThemeMode], remembered: ThemeMode, k: &Kit) -> El {
-    let default = tile(modes[0], modes[0] == remembered, k);
+fn divider(row_key: &str, k: &Kit) -> El {
+    el().key(format!("{row_key}-divider"))
+        .w(1.0)
+        .h(96.0)
+        .fill(k.c.border_muted)
+        .a11y_hidden()
+}
+
+/// One horizontally scrolling row of palette cards for a single brightness: the native
+/// default, any matching custom theme files, then the named built-ins.
+fn strip(
+    row_key: &'static str,
+    dark: bool,
+    modes: &[ThemeMode],
+    remembered: ThemeMode,
+    files: Vec<(&String, &CustomTheme)>,
+    selected_file: Option<&str>,
+    k: &Kit,
+) -> El {
+    let selected_builtin = if selected_file.is_some() {
+        None
+    } else {
+        Some(remembered)
+    };
+    let default_mode = modes[0];
+    let default = tile(
+        format!("settings-theme-{}", default_mode.as_str()),
+        default_mode.label(),
+        format!("{} theme", default_mode.label()),
+        selected_builtin == Some(default_mode),
+        preview(dark, builtin_theme(default_mode).as_ref()),
+        k,
+        move |config| config.set_palette(default_mode),
+    );
+    let mut sections = vec![
+        col()
+            .w(120.0)
+            .gap(3.0)
+            .child(group_heading("Default", k))
+            .child(default),
+    ];
+    if !files.is_empty() {
+        let custom = files
+            .iter()
+            .map(|(filename, theme)| {
+                tile(
+                    format!("settings-theme-file-{filename}"),
+                    &theme.name,
+                    format!("{} theme from {filename}", theme.name),
+                    selected_file == Some(filename.as_str()),
+                    preview(dark, Some(theme)),
+                    k,
+                    {
+                        let filename = (*filename).clone();
+                        move |config| config.set_theme_file(dark, filename.clone())
+                    },
+                )
+            })
+            .collect::<Vec<_>>();
+        sections.push(divider(&format!("{row_key}-custom"), k));
+        sections.push(
+            col()
+                .gap(3.0)
+                .child(group_heading("Custom", k))
+                .child(row().gap(10.0).children(custom)),
+        );
+    }
     let builtins = modes[1..]
         .iter()
-        .map(|mode| tile(*mode, *mode == remembered, k))
+        .map(|mode| {
+            tile(
+                format!("settings-theme-{}", mode.as_str()),
+                mode.label(),
+                format!("{} theme", mode.label()),
+                selected_builtin == Some(*mode),
+                preview(dark, builtin_theme(*mode).as_ref()),
+                k,
+                {
+                    let mode = *mode;
+                    move |config| config.set_palette(mode)
+                },
+            )
+        })
         .collect::<Vec<_>>();
-    let content = row()
-        .gap(10.0)
-        .center_y()
-        .child(
-            col()
-                .w(120.0)
-                .gap(3.0)
-                .child(group_heading("Default", k))
-                .child(default),
-        )
-        .child(
-            el().key(format!("{row_key}-divider"))
-                .w(1.0)
-                .h(96.0)
-                .fill(k.c.border_muted)
-                .a11y_hidden(),
-        )
-        .child(
-            col()
-                .gap(3.0)
-                .child(group_heading("Built-in", k))
-                .child(row().gap(10.0).children(builtins)),
-        );
+    sections.push(divider(row_key, k));
+    sections.push(
+        col()
+            .gap(3.0)
+            .child(group_heading("Built-in", k))
+            .child(row().gap(10.0).children(builtins)),
+    );
+    let content = row().gap(10.0).center_y().children(sections);
     col()
         .key(row_key)
         .w_full()
@@ -194,7 +262,100 @@ fn section(active: bool, title: &'static str, strip_el: El, k: &Kit) -> El {
         .child(strip_el)
 }
 
+/// Theme installation hint and any file problems reported by the catalog.
+fn custom_footer(s: &State, k: &Kit) -> El {
+    let mut problems: Vec<String> = s.theme_files.errors.clone();
+    for (dark, brightness) in [(false, "light"), (true, "dark")] {
+        let Some(file) = s.config.theme_file(dark) else {
+            continue;
+        };
+        if s.theme_files.selected(&s.config, dark).is_some() {
+            continue;
+        }
+        if let Some(theme) = s.theme_files.themes.get(file) {
+            problems.push(format!(
+                "{file} is a {} theme and cannot be used for {brightness} mode.",
+                if theme.dark { "dark" } else { "light" }
+            ));
+        } else if !problems.iter().any(|err| err.starts_with(file)) {
+            problems.push(format!("{file} is missing or invalid."));
+        }
+    }
+    let mut footer = col()
+        .key("settings-theme-custom-footer")
+        .w_full()
+        .gap(6.0)
+        .pt(4.0)
+        .child(
+            row()
+                .w_full()
+                .gap(14.0)
+                .center_y()
+                .child(
+                    col()
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
+                        .gap(2.0)
+                        .child(
+                            text("Custom themes")
+                                .font(k.ty.ui_medium)
+                                .color(k.c.text_base),
+                        )
+                        .child(
+                            text("Add .toml or .json files to the themes folder.")
+                                .font(TextStyle::new(11.5, 400.0).lh(15.0))
+                                .color(k.c.text_muted)
+                                .wrap()
+                                .w_full(),
+                        ),
+                )
+                .child(
+                    super::open_folder_button()
+                        .on_press(|s: &mut State| {
+                            if let Some(dir) = crate::theme_files::directory() {
+                                if !dir.exists()
+                                    && let Err(err) = crate::fsutil::ensure_private_dir(&dir)
+                                {
+                                    s.theme_files.errors =
+                                        vec![format!("Cannot create the themes folder: {err}")];
+                                    return;
+                                }
+                                if dir.is_dir() {
+                                    crate::platform::open_path(&dir.to_string_lossy());
+                                }
+                            }
+                        })
+                        .build(k)
+                        .key("settings-themes-open-folder")
+                        .label("Open Folder for custom themes"),
+                ),
+        );
+    for problem in problems {
+        footer = footer.child(
+            text(problem)
+                .font(TextStyle::new(11.5, 450.0).lh(15.0))
+                .color(k.c.danger.fg)
+                .wrap()
+                .w_full(),
+        );
+    }
+    footer
+}
+
 pub(crate) fn galleries(s: &State, k: &Kit) -> El {
+    let files_for = |dark: bool| {
+        s.theme_files
+            .themes
+            .iter()
+            .filter(|(_, theme)| theme.dark == dark)
+            .collect::<Vec<_>>()
+    };
+    let valid_file = |dark: bool| {
+        s.config
+            .theme_file(dark)
+            .filter(|_| s.theme_files.selected(&s.config, dark).is_some())
+    };
     col()
         .key("settings-theme-galleries")
         .w_full()
@@ -204,8 +365,11 @@ pub(crate) fn galleries(s: &State, k: &Kit) -> El {
             "Light Mode",
             strip(
                 "settings-themes-light",
+                false,
                 &ThemeMode::LIGHT,
                 s.config.theme_for(false),
+                files_for(false),
+                valid_file(false),
                 k,
             ),
             k,
@@ -215,10 +379,14 @@ pub(crate) fn galleries(s: &State, k: &Kit) -> El {
             "Dark Mode",
             strip(
                 "settings-themes-dark",
+                true,
                 &ThemeMode::DARK,
                 s.config.theme_for(true),
+                files_for(true),
+                valid_file(true),
                 k,
             ),
             k,
         ))
+        .child(custom_footer(s, k))
 }

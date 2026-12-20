@@ -29,6 +29,8 @@ command_indicators = errors_only
 | `theme` | `system` | `system`, `light`, `dark`, `midnight`, `glacier`, `parchment`, `sage`, `blossom`, `lagoon`, `ember`, `nord`, `dracula` |
 | `light_theme` | `light` | one of the light palettes: `light`, `glacier`, `parchment`, `sage`, `blossom` |
 | `dark_theme` | `dark` | one of the dark palettes: `dark`, `midnight`, `lagoon`, `ember`, `nord`, `dracula` |
+| `light_theme_file` | none | file name of a custom light theme in the [themes folder](appearance.md#custom-theme-files), or `none` |
+| `dark_theme_file` | none | file name of a custom dark theme in the [themes folder](appearance.md#custom-theme-files), or `none` |
 | `custom_theme` | none | name recorded for a plugin-applied theme, or `none` |
 | `opacity` | `0.95` | `0.60 … 1.00` terminal pane background opacity |
 | `solid_window` | `false` | remove blur and make both windows opaque without changing `opacity` |
@@ -44,8 +46,11 @@ Use [Settings → Appearance](appearance.md) to preview palettes and adjust blur
 Picking a card in the inactive row only saves it for later. Only **System**,
 **Light** and **Dark** change the mode in Settings.
 
-An active [plugin theme](../plugins/events-and-ui.md#custom-themes) takes
-precedence only when its brightness matches. See [what follows the theme](appearance.md#what-follows-the-theme)
+A matching [theme file](appearance.md#custom-theme-files) overrides the
+built-in palette, even a fixed one. If the file is missing, invalid or for the
+other brightness, Kern uses that built-in until the file is restored. An active
+[plugin theme](../plugins/events-and-ui.md#custom-themes) takes precedence only
+when its brightness matches. See [what follows the theme](appearance.md#what-follows-the-theme)
 for native menus, ANSI colors and backgrounds set by terminal programs.
 
 ### Fonts and glyphs

@@ -47,6 +47,60 @@ pub(crate) fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             Err(std::sync::mpsc::TryRecvError::Disconnected) => s.usage_rx = None,
         }
     }
+    // Inactive saved sessions mirror their live hosts: one in-flight query at a time on
+    // the same ~2s cadence as process usage, only while the sidebar can show the rows.
+    if let Some(rx) = &s.sidebar_info_rx {
+        match rx.try_recv() {
+            Ok(infos) => {
+                changed |= s.update_saved_session_icons(&infos);
+                s.sidebar_info_rx = None;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => s.sidebar_info_rx = None,
+        }
+    }
+    let sidebar_refresh = s.use_persistence()
+        && s.config.sidebar
+        && s.tab_layout() == crate::config::TabLayout::Sidebar
+        && s.saved_sessions.keys().any(|name| *name != s.session_name);
+    if sidebar_refresh {
+        tx.wake_after(std::time::Duration::from_secs(2));
+        if s.sidebar_info_rx.is_none()
+            && s.usage_rx.is_none()
+            && s.last_usage_sample.elapsed() >= std::time::Duration::from_secs(2)
+        {
+            let ids: std::collections::HashSet<String> = s
+                .saved_sessions
+                .iter()
+                .filter(|(name, _)| **name != s.session_name)
+                .flat_map(|(_, tabs)| tabs.iter())
+                .flat_map(|tab| tab.panes.iter())
+                .filter_map(|pane| pane.session_id.clone())
+                .filter(|id| crate::persistence::valid_id(id))
+                .collect();
+            if !ids.is_empty() {
+                let (sender, rx) = std::sync::mpsc::channel();
+                s.sidebar_info_rx = Some(rx);
+                let wake = s.waker.clone();
+                std::thread::spawn(move || {
+                    if let Ok(dir) = crate::persistence::session_dir() {
+                        let infos = ids
+                            .iter()
+                            .filter_map(|id| {
+                                crate::persistence::client::query_info_in(&dir, id)
+                                    .ok()
+                                    .filter(|info| info.id == *id)
+                            })
+                            .collect();
+                        let _ = sender.send(infos);
+                    }
+                    if let Some(wake) = wake {
+                        wake();
+                    }
+                });
+            }
+        }
+    }
     if s.usage_rx.is_none() && s.last_usage_sample.elapsed() >= std::time::Duration::from_secs(2) {
         s.last_usage_sample = std::time::Instant::now();
         let pids: Vec<u32> = s
@@ -74,6 +128,19 @@ pub(crate) fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     if s.settings_query != s.settings_edit.text {
         s.settings_query = s.settings_edit.text.clone();
         changed = true;
+    }
+    // Themes-folder reloads arrive only while Settings is open; apply the latest scan.
+    if let Some(watch) = &s.theme_files_watch {
+        let mut latest = None;
+        while let Ok(catalog) = watch.rx.try_recv() {
+            latest = Some(catalog);
+        }
+        if let Some(catalog) = latest
+            && catalog != s.theme_files
+        {
+            s.replace_theme_files(catalog);
+            changed = true;
+        }
     }
     if s.restore_ready && s.restoring {
         s.restoring = s.restore_next();

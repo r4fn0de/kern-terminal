@@ -34,6 +34,9 @@ fn native_shortcut(action: NativeAction) -> Option<&'static str> {
         NativeAction::CopyLastOutput | NativeAction::CopyLastCommand => None,
         NativeAction::CommandActions => None,
         NativeAction::DetachSession | NativeAction::ReattachSession => None,
+        NativeAction::OpenSessions => Some("⌘⇧S"),
+        NativeAction::NewSession => Some("⌘N"),
+        NativeAction::RenameSession => None,
     }
 }
 

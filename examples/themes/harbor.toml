@@ -1,0 +1,26 @@
+# Harbor: a deep sea dark palette. Copy into ~/.config/kern/themes and pick it in
+# Settings → Appearance.
+name = "Harbor"
+dark = true
+fg = "#dbeaf2"
+bg = "#112331"
+cursor = "#83dce5"
+selection = "#25465c"
+ansi = [
+    "#1c3446",
+    "#f2798c",
+    "#63cfa0",
+    "#e5c07b",
+    "#6db3f2",
+    "#c39af5",
+    "#56c8d8",
+    "#a9c4d4",
+    "#527188",
+    "#ff93a4",
+    "#82e2b8",
+    "#f2d49b",
+    "#8fc7f7",
+    "#d7b4f8",
+    "#7adce8",
+    "#f2fbff",
+]

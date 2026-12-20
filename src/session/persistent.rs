@@ -103,6 +103,13 @@ impl Session {
         self.persist_saved_id.as_deref()
     }
 
+    /// The persistent backing is not fully live yet: either the deferred start/attach
+    /// dance has not begun or the link is established but its snapshot is still pending.
+    /// Failed and replaced connections are done, not pending.
+    pub(crate) fn awaiting_snapshot(&self) -> bool {
+        self.persist_enabled || self.persistent_connecting()
+    }
+
     /// The host connection is established but its snapshot has not been applied yet.
     pub(crate) fn persistent_connecting(&self) -> bool {
         self.remote
@@ -233,6 +240,13 @@ impl Session {
         if let Some(link) = self.remote.take() {
             link.connection.signal_close();
         }
+        self.persist_saved_id = None;
+    }
+
+    /// Drops the host link without a Close frame: the writer flushes and shuts the stream
+    /// down, so the host and its shell keep running detached for a later reattach.
+    pub(crate) fn detach_persistent(&mut self) {
+        self.remote.take();
         self.persist_saved_id = None;
     }
 

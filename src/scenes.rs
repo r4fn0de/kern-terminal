@@ -340,6 +340,59 @@ pub(crate) fn spec() -> AppSpec<State> {
             ("git-split", |s: &mut State| {
                 git_scene_panes(s, true);
             }),
+            ("session-sidebar", |s: &mut State| {
+                s.config.sidebar_width = 240.0;
+                s.session_name = String::from("Kern-Terminal");
+                s.session_order = vec![
+                    String::from("Linen"),
+                    String::from("Kern-Terminal"),
+                    String::from("Stack-Sharing"),
+                ];
+                // Three live tabs in the current session.
+                s.pane_mut().title = String::from("user@host:~/code/kern-terminal");
+                s.pane_mut().session.title = String::from("user@host:~/code/kern-terminal");
+                s.refresh();
+                s.new_tab();
+                s.pane_mut().title = String::from("pi - kern-terminal");
+                s.pane_mut().session.title = String::from("pi - kern-terminal");
+                s.new_tab();
+                s.pane_mut().title = String::from("zsh");
+                s.pane_mut().session.title = String::from("zsh");
+                s.select_group(0);
+                // Saved sessions render straight from the cache: ids repeat across
+                // sessions exactly like real workspaces do.
+                let saved =
+                    |id: usize, pinned: bool, title: &str, icon: Option<&str>, panes: usize| {
+                        crate::workspace::SavedTab {
+                            id,
+                            pinned,
+                            title: Some(String::from(title)),
+                            icon: icon.and_then(crate::ui::app_icon::AppKind::from_key),
+                            panes: (0..panes)
+                                .map(|_| crate::workspace::SavedPane {
+                                    cwd: Some(String::from("/tmp/demo")),
+                                    ..crate::workspace::SavedPane::default()
+                                })
+                                .collect(),
+                            ..Default::default()
+                        }
+                    };
+                s.cache_session(
+                    "Linen",
+                    vec![
+                        saved(0, false, "Linen Landing Page", None, 1),
+                        saved(1, false, "pi - Linen-GPUI", Some("pi"), 2),
+                        saved(2, false, "Linen GPU/Extension", None, 1),
+                    ],
+                );
+                s.cache_session(
+                    "Stack-Sharing",
+                    vec![
+                        saved(0, true, "zsh - Downloads", None, 1),
+                        saved(1, false, "pi - stack-sharing-site", Some("pi"), 1),
+                    ],
+                );
+            }),
             ("settings", |s: &mut State| {
                 rune::scene_window(settings::window_spec(s.config.solid_window));
                 s.pane_mut().session.feed(

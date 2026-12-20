@@ -859,6 +859,216 @@ fn settings_theme_cards_retint_app_chrome() {
     .expect("settings shared window");
 }
 
+fn file_test_catalog() -> crate::theme_files::Catalog {
+    crate::theme_files::Catalog::load(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/themes"),
+    )
+}
+
+#[test]
+fn settings_theme_file_cards_follow_the_system_rows_and_clear_on_builtin() {
+    let click_key = |settings: &mut rune::Runtime<State>, key: &str, frame: f64| {
+        let (x, y) = settings
+            .find(key)
+            .unwrap_or_else(|| panic!("{key} theme card"));
+        settings.pointer_down(x, y);
+        settings.pointer_up(x, y);
+        settings.frame(frame);
+    };
+
+    let mut rt = configured_runtime();
+    rt.set_system_dark(true);
+    rt.state.theme_files = file_test_catalog();
+    rt.key(command_key(Key::Command(',')));
+    rt.frame(0.5 / 60.0);
+
+    rt.with_window("settings", |settings| {
+        settings.set_system_dark(true);
+        settings.frame(1.0 / 60.0);
+        let (x, y) = settings
+            .find("settings-nav-appearance")
+            .expect("appearance nav row");
+        settings.pointer_down(x, y);
+        settings.pointer_up(x, y);
+        settings.frame(1.5 / 60.0);
+
+        for key in [
+            "settings-theme-file-linen.json",
+            "settings-theme-file-harbor.toml",
+        ] {
+            assert!(settings.find(key).is_some(), "custom file card {key}");
+        }
+        assert!(settings.find("settings-theme-custom-footer").is_some());
+        let [x, _, w, h] = element_rect(settings, "settings-themes-open-folder");
+        assert!(
+            h >= 28.0 && x + w <= 760.0,
+            "the enlarged Open Folder button stays inside the window: {x}x{w}+{h}"
+        );
+
+        // The inactive light file is remembered without touching the dark terminal.
+        let dark_bg = settings.state.panes[0].screen.default_bg;
+        settings.state.pending_theme_event = false;
+        click_key(settings, "settings-theme-file-linen.json", 2.0 / 60.0);
+        assert_eq!(
+            settings.state.config.light_theme_file.as_deref(),
+            Some("linen.json")
+        );
+        assert_eq!(settings.state.config.theme, ThemeMode::System);
+        assert_eq!(
+            settings.state.panes[0].screen.default_bg, dark_bg,
+            "the inactive custom file never resyncs the terminal"
+        );
+        assert!(
+            !settings.state.pending_theme_event,
+            "inactive file edits stay silent"
+        );
+
+        // The active dark file applies immediately, overriding even the built-in memory.
+        click_key(settings, "settings-theme-file-harbor.toml", 2.5 / 60.0);
+        assert_eq!(
+            settings.state.panes[0].screen.default_bg,
+            [17, 35, 49],
+            "the active custom file repaints the pane"
+        );
+        assert_eq!(
+            settings.state.config.dark_theme_file.as_deref(),
+            Some("harbor.toml")
+        );
+    })
+    .expect("settings shared window");
+
+    // The OS flip to light applies the remembered custom light file.
+    rt.set_system_dark(false);
+    rt.frame(3.5 / 60.0);
+    rt.frame(4.0 / 60.0);
+    assert_eq!(rt.state.applied_dark, Some(false));
+    assert_eq!(
+        rt.state.panes[0].screen.default_bg,
+        [250, 245, 235],
+        "the OS flip applies the custom light file"
+    );
+
+    // Picking a built-in in the light row clears only that row's file.
+    rt.with_window("settings", |settings| {
+        settings.set_system_dark(false);
+        settings.frame(4.5 / 60.0);
+        settings.update(|_, tx| tx.scroll_into_view("settings-theme-parchment"));
+        settings.frame(4.8 / 60.0);
+        click_key(settings, "settings-theme-parchment", 5.0 / 60.0);
+        assert_eq!(settings.state.config.light_theme_file, None);
+        assert_eq!(
+            settings.state.config.dark_theme_file.as_deref(),
+            Some("harbor.toml"),
+            "the dark row's file survives the light row's built-in pick"
+        );
+        assert_eq!(
+            settings.state.panes[0].screen.default_bg,
+            [255, 241, 214],
+            "the built-in takes its row back"
+        );
+    })
+    .expect("settings shared window");
+}
+
+#[test]
+fn theme_file_reloads_update_panes_and_plugin_themes_keep_priority() {
+    let mut rt = configured_runtime();
+    rt.set_system_dark(true);
+    rt.frame(0.0);
+    rt.state
+        .config
+        .set_theme_file(true, String::from("harbor.toml"));
+    rt.state
+        .config
+        .set_theme_file(false, String::from("linen.json"));
+
+    rt.state.replace_theme_files(file_test_catalog());
+    rt.frame(0.1);
+    assert_eq!(
+        rt.state.panes[0].screen.default_bg,
+        [17, 35, 49],
+        "the selected dark file applies"
+    );
+
+    // A same-filename edit reloads into the pane.
+    let mut edited = file_test_catalog();
+    edited.themes.get_mut("harbor.toml").unwrap().bg = [16, 32, 48];
+    rt.state.replace_theme_files(edited);
+    rt.frame(0.2);
+    assert_eq!(rt.state.panes[0].screen.default_bg, [16, 32, 48]);
+
+    // Deleting the file falls back to the built-in for that brightness.
+    let mut deleted = file_test_catalog();
+    deleted.themes.remove("harbor.toml");
+    rt.state.replace_theme_files(deleted);
+    rt.frame(0.3);
+    assert_eq!(
+        rt.state.panes[0].screen.default_bg,
+        crate::theme::terminal_theme_bytes(true).1,
+        "a deleted file falls back to the built-in dark palette"
+    );
+
+    // Re-adding the same file name picks it up again.
+    rt.state.replace_theme_files(file_test_catalog());
+    rt.frame(0.4);
+    assert_eq!(rt.state.panes[0].screen.default_bg, [17, 35, 49]);
+
+    // Editing the inactive light file is silent: no resync, no theme event.
+    rt.state.pending_theme_event = false;
+    let mut light_edit = file_test_catalog();
+    light_edit.themes.get_mut("linen.json").unwrap().bg = [250, 240, 230];
+    rt.state.replace_theme_files(light_edit);
+    rt.frame(0.5);
+    assert_eq!(rt.state.panes[0].screen.default_bg, [17, 35, 49]);
+    assert!(
+        !rt.state.pending_theme_event,
+        "inactive file edits never emit theme changes"
+    );
+
+    // The file override also wins over a fixed built-in mode of the same brightness.
+    rt.state.config.theme = ThemeMode::Midnight;
+    rt.state.replace_theme_files(file_test_catalog());
+    rt.frame(0.6);
+    assert_eq!(
+        rt.state.panes[0].screen.default_bg,
+        [17, 35, 49],
+        "the file overrides even a fixed built-in"
+    );
+    rt.state.config.theme = ThemeMode::System;
+
+    // A matching plugin theme keeps priority over the file.
+    let plugin = crate::theme::CustomTheme {
+        name: String::from("plug"),
+        dark: true,
+        fg: [230, 230, 230],
+        bg: [10, 10, 30],
+        cursor: [230, 230, 230],
+        selection: [40, 40, 80],
+        ansi: [[40, 40, 40]; 16],
+    };
+    {
+        let mut shared = rt.state.plugins.shared.borrow_mut();
+        shared.themes.insert(String::from("plug"), plugin);
+        shared.active_theme = Some(String::from("plug"));
+    }
+    rt.state.sync_configured_theme();
+    rt.frame(0.65);
+    assert_eq!(
+        rt.state.panes[0].screen.default_bg,
+        [10, 10, 30],
+        "the plugin theme applies once active"
+    );
+    let mut recolored = file_test_catalog();
+    recolored.themes.get_mut("harbor.toml").unwrap().bg = [1, 2, 3];
+    rt.state.replace_theme_files(recolored);
+    rt.frame(0.7);
+    assert_eq!(
+        rt.state.panes[0].screen.default_bg,
+        [10, 10, 30],
+        "the plugin theme wins over the custom file"
+    );
+}
+
 #[test]
 fn settings_solid_window_disables_blur_and_restores_saved_opacity() {
     let mut rt = configured_runtime();
@@ -961,4 +1171,42 @@ fn settings_solid_window_disables_blur_and_restores_saved_opacity() {
     );
     assert_eq!(rt.state.config.opacity, 0.60);
     assert!(rt.state.config.terminal_opacity() < 1.0);
+}
+
+#[test]
+fn settings_stepper_supports_pointer_and_keyboard() {
+    let mut rt = configured_runtime();
+    rt.key(command_key(Key::Command(',')));
+    rt.frame(0.5 / 60.0);
+
+    rt.with_window("settings", |settings| {
+        settings.frame(1.0 / 60.0);
+        settings.update(|s, _| {
+            s.settings_section = SettingsSection::Typography;
+        });
+        settings.frame(1.2 / 60.0);
+
+        let original = settings.state.config.font_size;
+        let (x, y) = settings
+            .find("settings-font-size-increase")
+            .expect("font size increase button");
+        settings.pointer_down(x, y);
+        settings.pointer_up(x, y);
+        settings.frame(1.5 / 60.0);
+        assert_eq!(
+            settings.state.config.font_size,
+            original + 1.0,
+            "pointer steps the font size up"
+        );
+
+        settings.update(|_, tx| tx.focus("settings-font-size-decrease", true));
+        settings.frame(1.7 / 60.0);
+        settings.key(bare_key(Key::Enter));
+        settings.frame(2.0 / 60.0);
+        assert_eq!(
+            settings.state.config.font_size, original,
+            "Enter on the focused stepper steps the font size back down"
+        );
+    })
+    .expect("settings shared window");
 }

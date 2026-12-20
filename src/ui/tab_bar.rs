@@ -1,15 +1,18 @@
-use rune::{Color, El, PopupItem, PopupMenu, TextStyle, col, row, text};
+use rune::{Color, El, PopupItem, PopupMenu, TextStyle, col, icon, row, text};
 use rune_kit::Kit;
 
 use crate::config::TabLayout;
 use crate::program_status::ProgramState;
 use crate::state::State;
 use crate::theme::{ChromePalette, elevate_selected};
-use crate::ui::icons::{close_icon, plus_icon, settings_icon};
+use crate::ui::icons::{close_icon, pin_icon, plus_icon};
 use crate::ui::sidebar::{
     group_icon, group_osc_progress, group_program_status, group_working, osc_progress_icon,
     program_status_icon, status_icon,
 };
+
+const TAB_WIDTH: f32 = 150.0;
+const TAB_GAP: f32 = 4.0;
 
 pub(crate) fn compact_tab_title(raw: &str) -> &str {
     let title = raw.trim();
@@ -58,7 +61,7 @@ pub(super) fn tab_menu(
     anchor: impl Into<rune::PopupAnchor>,
     tx: &mut rune::Tx,
 ) {
-    let pinned = s.tabs.get(&group).is_some_and(|meta| meta.pinned);
+    let pinned = s.group_pinned(group);
     let active_target = (group == s.active_group())
         .then(|| s.panes.get(s.active))
         .flatten()
@@ -67,13 +70,7 @@ pub(super) fn tab_menu(
         .or_else(|| s.first_in_group(group).map(|index| &s.panes[index]))
         .map(|pane| pane.motion_id);
     let multi = s.panes.iter().filter(|pane| pane.group == group).count() > 1;
-    let sidebar_layout = s.tab_layout() == TabLayout::Sidebar;
-    let pin_title = match (pinned, sidebar_layout) {
-        (true, true) => "Unpin Tab",
-        (true, false) => "Unpin from Sidebar",
-        (false, true) => "Pin Tab",
-        (false, false) => "Pin in Sidebar",
-    };
+    let pin_title = if pinned { "Unpin Tab" } else { "Pin Tab" };
     let close_title = if multi { "Close Pane" } else { "Close Tab" };
     let menu = PopupMenu::new()
         .item(PopupItem::new("pin", pin_title))
@@ -92,6 +89,9 @@ pub(super) fn tab_menu(
             "pin" => {
                 if s.set_group_pinned(group, !pinned) {
                     tx.animated();
+                    if s.tab_layout() == TabLayout::Horizontal {
+                        tx.scroll_into_view(format!("tab-{group}"));
+                    }
                 }
             }
             "rename" => {
@@ -122,7 +122,14 @@ pub(super) fn tab_menu(
     });
 }
 
-fn horizontal_tab(s: &State, group: usize, tab_count: usize, k: &Kit, pal: ChromePalette) -> El {
+fn horizontal_tab(
+    s: &State,
+    group: usize,
+    tab_count: usize,
+    k: &Kit,
+    pal: ChromePalette,
+    width: f32,
+) -> El {
     let active = group == s.active_group();
     let panes = s.panes.iter().filter(|pane| pane.group == group).count();
     let bell = s.panes.iter().any(|pane| pane.group == group && pane.bell);
@@ -131,11 +138,15 @@ fn horizontal_tab(s: &State, group: usize, tab_count: usize, k: &Kit, pal: Chrom
     let unread = meta.is_some_and(|meta| meta.unread);
     let working = group_working(s, group);
     let display_title = s.tab_display_title(group);
-    let a11y_title = if panes > 1 {
+    let pinned = s.group_pinned(group);
+    let mut a11y_title = if panes > 1 {
         format!("{display_title}, {panes} panes")
     } else {
         display_title.clone()
     };
+    if pinned {
+        a11y_title.push_str(", pinned");
+    }
     let title = compact_tab_title(&display_title).to_string();
     let emphasized = active
         || unread
@@ -167,13 +178,19 @@ fn horizontal_tab(s: &State, group: usize, tab_count: usize, k: &Kit, pal: Chrom
 
     let mut tab = row()
         .key(format!("tab-{group}"))
-        .w(150.0)
-        .min_w(72.0)
+        .w(width)
+        .min_w(width.min(72.0))
         .shrink()
         .h(30.0)
-        .px(8.0)
+        .px(if width < 72.0 { 4.0 } else { 8.0 })
         .radius(8.0)
-        .gap(7.0)
+        .gap(if width < 72.0 {
+            3.0
+        } else if width < 100.0 {
+            4.0
+        } else {
+            7.0
+        })
         .center_y()
         .fill(if active {
             pal.row_selected
@@ -236,6 +253,9 @@ fn horizontal_tab(s: &State, group: usize, tab_count: usize, k: &Kit, pal: Chrom
                     .grow(1.0)
                     .min_w(0.0),
             );
+        if pinned {
+            tab = tab.child(pin_icon(12.0, pal.text_muted).key(format!("tab-pin-{group}")));
+        }
         if let Some(trailing) = trailing {
             tab = tab.child(trailing);
         }
@@ -263,50 +283,107 @@ fn horizontal_tab(s: &State, group: usize, tab_count: usize, k: &Kit, pal: Chrom
     }
 }
 
-fn bar_button(
-    key: &'static str,
-    help: &'static str,
-    glyph: El,
-    on_press: impl Fn(&mut State, &mut rune::Tx) + 'static,
-    pal: &crate::theme::ChromePalette,
-) -> El {
+const NEW_TAB_SIZE: f32 = 28.0;
+const BAR_END_PADDING: f32 = 8.0;
+
+/// The trailing action of the horizontal tab bar: the new-tab button.
+fn new_tab_button(pal: &crate::theme::ChromePalette) -> El {
     row()
-        .key(key)
-        .w(28.0)
-        .h(28.0)
+        .key("tab-new")
+        .size(NEW_TAB_SIZE, NEW_TAB_SIZE)
+        .mr(BAR_END_PADDING)
         .center()
         .radius(7.0)
         .hover(pal.row_hover)
         .press(pal.row_press)
-        .on_press(on_press)
-        .help(help)
-        .child(glyph)
+        .on_press(|s: &mut State, _tx: &mut rune::Tx| {
+            s.new_tab();
+        })
+        .help("New tab (⌘T)")
+        .child(plus_icon(13.5, pal.text_muted))
 }
 
-/// The trailing actions of the horizontal tab bar: the new-tab and settings buttons.
-fn horizontal_actions() -> El {
-    row()
-        .key("horizontal-tab-actions")
-        .center_y()
-        .gap(4.0)
-        .pr(8.0)
-}
-
-pub(crate) fn horizontal_tab_bar(s: &State, k: &Kit, pal: ChromePalette, traffic_inset: f32) -> El {
+pub(crate) fn horizontal_tab_bar(
+    s: &State,
+    k: &Kit,
+    pal: ChromePalette,
+    traffic_inset: f32,
+    window_width: f32,
+) -> El {
     let groups = s.groups();
     let tab_count = groups.len();
+    let (pinned, regular) = groups.split_at(groups.partition_point(|&id| s.group_pinned(id)));
+    // Leave room for the traffic lights, trailing actions, padding and optional divider.
+    let mixed = !pinned.is_empty() && !regular.is_empty();
+    let session_w = (s.session_name.chars().count() as f32 * 7.2 + 44.0).clamp(84.0, 180.0);
+    let tab_space = (window_width
+        - (traffic_inset + 8.0)
+        - NEW_TAB_SIZE
+        - BAR_END_PADDING
+        - 6.0
+        - if mixed { 13.0 } else { 0.0 })
+    .max(0.0);
+    let compact = tab_space - session_w - 6.0 < if mixed { 150.0 } else { 90.0 };
+    let session_w = if compact { 26.0 } else { session_w };
+    let available = (tab_space - session_w - 6.0).max(0.0);
+    // Keep at least one complete regular tab accessible, even with many pins.
+    let pin_limit = if mixed {
+        (available * 0.5)
+            .max(TAB_WIDTH)
+            .min((available - 72.0).max(available * 0.55))
+    } else {
+        available
+    };
+    let pinned_width = (pinned.len() as f32 * (TAB_WIDTH + TAB_GAP) - TAB_GAP)
+        .max(0.0)
+        .min(pin_limit);
+    let strip = |key: &'static str, ids: &[usize], lane_w: f32| {
+        row()
+            .key(key)
+            .scroll_x()
+            .scroll_x_wheel(true)
+            .shrink()
+            .h_full()
+            .center_y()
+            .gap(TAB_GAP)
+            .children(
+                ids.iter()
+                    .map(|&id| horizontal_tab(s, id, tab_count, k, pal, lane_w.min(TAB_WIDTH)))
+                    .collect::<Vec<_>>(),
+            )
+    };
     let mut tabs = row()
-        .key("horizontal-tabs")
-        .scroll_x()
+        .key("tab-sections")
         .grow(1.0)
         .shrink()
         .min_w(0.0)
         .h_full()
         .center_y()
-        .gap(4.0)
+        .gap(6.0)
         .pr(6.0);
-    for group in groups {
-        tabs = tabs.child(horizontal_tab(s, group, tab_count, k, pal));
+    if !pinned.is_empty() {
+        tabs = tabs.child(
+            strip("horizontal-pinned-tabs", pinned, pinned_width)
+                .w(pinned_width)
+                .min_w(0.0),
+        );
+        if !regular.is_empty() {
+            tabs = tabs.child(
+                rune::el()
+                    .key("tab-pin-divider")
+                    .w(1.0)
+                    .h(16.0)
+                    .fill(pal.divider)
+                    .a11y_hidden(),
+            );
+        }
+    }
+    if !regular.is_empty() {
+        tabs = tabs.child(
+            strip("horizontal-tabs", regular, available - pinned_width)
+                .grow(1.0)
+                .min_w(0.0),
+        );
     }
 
     col()
@@ -323,26 +400,45 @@ pub(crate) fn horizontal_tab_bar(s: &State, k: &Kit, pal: ChromePalette, traffic
                 .h(44.0)
                 .center_y()
                 .child(col().key("traffic-space").w(traffic_inset + 8.0))
-                .child(tabs)
                 .child(
-                    horizontal_actions()
-                        .child(bar_button(
-                            "tab-new",
-                            "New tab (⌘T)",
-                            plus_icon(13.5, pal.text_muted),
-                            |s: &mut State, _tx: &mut rune::Tx| {
-                                s.new_tab();
-                            },
-                            &pal,
-                        ))
-                        .child(bar_button(
-                            "tab-settings",
-                            "Settings (⌘,)",
-                            settings_icon(14.0, pal.text_muted),
-                            |s: &mut State, tx: &mut rune::Tx| s.open_settings(tx),
-                            &pal,
-                        )),
-                ),
+                    row()
+                        .key("session-selector")
+                        .w(session_w)
+                        .h(30.0)
+                        .px(if compact { 7.5 } else { 10.0 })
+                        .mr(6.0)
+                        .gap(6.0)
+                        .center_y()
+                        .radius(8.0)
+                        .fill(rune::Color::TRANSPARENT)
+                        .hover(pal.row_hover)
+                        .press(pal.row_press)
+                        .on_press(|s: &mut State, _tx: &mut rune::Tx| {
+                            if s.sessions.is_some() {
+                                s.sessions = None;
+                            } else {
+                                s.open_sessions();
+                            }
+                        })
+                        .help("Sessions (⌘⇧S)")
+                        .label(format!("Sessions: {}", s.session_name))
+                        .children(
+                            (!compact)
+                                .then(|| {
+                                    text(s.session_name.clone())
+                                        .font(TextStyle::new(12.5, 550.0))
+                                        .color(pal.text)
+                                        .truncate()
+                                        .grow(1.0)
+                                        .min_w(0.0)
+                                })
+                                .into_iter()
+                                .collect::<Vec<_>>(),
+                        )
+                        .child(icon(k.glyph.chevron_down, 11.0).color(pal.text_muted)),
+                )
+                .child(tabs)
+                .child(new_tab_button(&pal)),
         )
 }
 

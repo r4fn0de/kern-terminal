@@ -1501,6 +1501,34 @@ impl Session {
         self.program_status.summary()
     }
 
+    /// A title usable for icon detection: when the remote host explicitly reports an
+    /// idle foreground, a stale program title is history rather than a running command.
+    pub(crate) fn icon_title<'a>(&self, title: &'a str) -> &'a str {
+        if self
+            .remote
+            .as_ref()
+            .is_some_and(|link| link.foreground_busy == Some(false))
+        {
+            ""
+        } else {
+            title
+        }
+    }
+
+    /// The OSC 7501 app identity of a program still running: finished and errored
+    /// statuses are history, not proof of what is in the foreground now.
+    pub(crate) fn current_app(&self) -> Option<String> {
+        self.program_status()
+            .filter(|status| {
+                !matches!(
+                    status.state,
+                    crate::program_status::ProgramState::Done
+                        | crate::program_status::ProgramState::Error
+                )
+            })
+            .and_then(|status| status.app)
+    }
+
     /// Clears finished statuses the user has now seen or interacted with.
     pub fn acknowledge_program_status(&mut self) {
         self.program_status.acknowledge_finished();

@@ -123,21 +123,108 @@ fn reorder_tab_moves_before_and_after_in_both_directions() {
 }
 
 #[test]
-fn reorder_tab_in_sidebar_never_crosses_the_pin_section() {
-    let mut s = State::new();
-    s.new_tab();
-    s.new_tab();
-    assert_eq!(s.tab_layout(), crate::config::TabLayout::Sidebar);
-    s.set_group_pinned(0, true);
-    // Pinned onto unpinned and vice versa are rejected.
-    assert!(!s.reorder_tab(0, 1, true));
-    assert!(!s.reorder_tab(1, 0, false));
-    // Within the unpinned section the reorder still works.
-    assert!(s.reorder_tab(1, 2, true));
-    assert_eq!(s.tab_order, vec![0, 2, 1]);
-    // Horizontal layout has no sections: anything reorders.
-    s.config.tab_layout = crate::config::TabLayout::Horizontal;
-    assert!(s.reorder_tab(0, 2, true));
+fn reorder_tab_never_crosses_the_pin_section_in_either_layout() {
+    for layout in [
+        crate::config::TabLayout::Sidebar,
+        crate::config::TabLayout::Horizontal,
+    ] {
+        let mut s = State::new();
+        s.new_tab();
+        s.new_tab();
+        s.config.tab_layout = layout;
+        s.set_group_pinned(0, true);
+        // Pinned onto unpinned and vice versa are rejected.
+        assert!(!s.reorder_tab(0, 1, true), "{layout:?} pinned onto regular");
+        assert!(
+            !s.reorder_tab(1, 0, false),
+            "{layout:?} regular onto pinned"
+        );
+        // Within the unpinned section the reorder still works.
+        assert!(s.reorder_tab(1, 2, true));
+        assert_eq!(s.tab_order, vec![0, 2, 1]);
+        // Within the pinned section as well.
+        s.set_group_pinned(2, true);
+        assert!(
+            s.reorder_tab(0, 2, true),
+            "{layout:?} inside the pin section"
+        );
+    }
+}
+
+#[test]
+fn horizontal_pin_moves_the_clicked_tab_without_switching_sessions() {
+    let mut rt = configured_runtime();
+    rt.update(|s, _| {
+        s.new_tab();
+        s.new_tab();
+        s.select_group(0);
+        s.config.tab_layout = crate::config::TabLayout::Horizontal;
+    });
+    settle_motion(&mut rt);
+    for (label, pinned) in [("Pin Tab", true), ("Unpin Tab", false)] {
+        let (x, y) = rt.find("tab-2").expect("tab-2");
+        rt.secondary_down(x, y);
+        rt.secondary_up(x, y);
+        motion_frame(&mut rt);
+        assert_eq!(
+            menu_item(rt.popup_menu().expect("tab menu"), "pin").title(),
+            label
+        );
+        rt.resolve_popup(Some("pin")).unwrap();
+        settle_motion(&mut rt);
+        assert_eq!(rt.state.active_group(), 0, "focus never follows the pin");
+        assert_eq!(rt.find("tab-pin-2").is_some(), pinned);
+        assert_eq!(rt.find("tab-pin-divider").is_some(), pinned);
+        assert_eq!(
+            element_rect(&rt, "tab-2")[0] < element_rect(&rt, "tab-0")[0],
+            pinned
+        );
+        assert_eq!(
+            rt.state.groups(),
+            if pinned { vec![2, 0, 1] } else { vec![0, 1, 2] }
+        );
+    }
+}
+
+#[test]
+fn horizontal_narrow_pins_stay_inside_their_lane() {
+    let spec = rune::AppSpec::<State> {
+        setup: None,
+        ..crate::scenes::spec()
+    };
+    let mut rt = rune::App::new(spec).headless_runtime((320.0, 480.0), rune::Env::new(false, 1.0));
+    rt.set_titlebar_inset(74.0);
+    rt.update(|s, _| {
+        s.config.tab_layout = crate::config::TabLayout::Horizontal;
+        s.new_tab();
+        s.set_group_pinned(0, true);
+    });
+    settle_motion(&mut rt);
+    let right = |rt: &rune::Runtime<State>, key: &str| {
+        let rect = element_rect(rt, key);
+        rect[0] + rect[2]
+    };
+    assert!(
+        right(&rt, "tab-pin-0") <= right(&rt, "horizontal-pinned-tabs") + 0.5,
+        "pin {} inside lane {}",
+        right(&rt, "tab-pin-0"),
+        right(&rt, "horizontal-pinned-tabs")
+    );
+    assert!(
+        right(&rt, "tab-1") <= element_rect(&rt, "tab-new")[0] + 0.5,
+        "regular tab clear of the actions"
+    );
+
+    rt.update(|s, _| {
+        s.set_group_pinned(1, true);
+    });
+    settle_motion(&mut rt);
+    assert!(
+        rt.find("tab-pin-divider").is_none(),
+        "all pinned, no divider"
+    );
+    assert!(rt.find("tab-pin-0").is_some());
+    assert!(rt.find("tab-pin-1").is_some());
 }
 
 #[test]
@@ -176,9 +263,10 @@ fn workspace_roundtrip_preserves_visual_order_pins_and_active() {
         Some("/tmp/gamma"),
         "the active pane restores"
     );
-    // Tabs restore pinned-first in the sidebar but in raw order horizontally.
+    // Both layouts surface pinned tabs first; the raw drag order is unchanged either way.
     restored.config.tab_layout = crate::config::TabLayout::Horizontal;
-    assert_eq!(restored.groups(), vec![2, 0, 1]);
+    assert_eq!(restored.groups(), vec![0, 2, 1]);
+    assert_eq!(restored.tab_order, vec![2, 0, 1]);
     restored.config.tab_layout = crate::config::TabLayout::Sidebar;
     assert_eq!(
         restored.groups(),
@@ -1145,11 +1233,14 @@ fn legacy_weights_and_invalid_layouts_restore_through_legacy_conversion() {
                 session_id: None,
             })
             .collect(),
+        ..Default::default()
     };
     let mut state = State::new();
     state.restore_workspace(crate::workspace::Workspace {
+        name: None,
         tabs: vec![tab],
         active_pane: 0,
+        session_order: Vec::new(),
     });
     let layout = state.layouts.get(&0).expect("fallback layout");
     assert!(layout.valid(3));

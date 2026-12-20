@@ -265,6 +265,10 @@ pub struct Config {
     pub light_theme: ThemeMode,
     /// The remembered dark palette System and the Dark segment use.
     pub dark_theme: ThemeMode,
+    /// The custom theme file picked for light mode, by exact file name in the themes folder.
+    pub light_theme_file: Option<String>,
+    /// The custom theme file picked for dark mode, by exact file name in the themes folder.
+    pub dark_theme_file: Option<String>,
     /// Opacity of the terminal card's base fill.
     pub opacity: f32,
     /// An opaque window without background blur; the saved `opacity` is kept for when
@@ -329,6 +333,8 @@ impl Default for Config {
             theme: ThemeMode::System,
             light_theme: ThemeMode::Light,
             dark_theme: ThemeMode::Dark,
+            light_theme_file: None,
+            dark_theme_file: None,
             opacity: 0.95,
             solid_window: false,
             cursor_style: CursorShape::Block,
@@ -518,6 +524,20 @@ impl Config {
                         self.dark_theme = theme;
                     }
                 }
+                "light_theme_file" => {
+                    if value.is_empty() || value.eq_ignore_ascii_case("none") {
+                        self.light_theme_file = None;
+                    } else if crate::theme_files::valid_filename(value) {
+                        self.light_theme_file = Some(value.to_string());
+                    }
+                }
+                "dark_theme_file" => {
+                    if value.is_empty() || value.eq_ignore_ascii_case("none") {
+                        self.dark_theme_file = None;
+                    } else if crate::theme_files::valid_filename(value) {
+                        self.dark_theme_file = Some(value.to_string());
+                    }
+                }
                 "opacity" => {
                     self.opacity = value
                         .parse()
@@ -599,6 +619,14 @@ impl Config {
             self.theme_for(false).as_str()
         ));
         out.push_str(&format!("dark_theme = {}\n", self.theme_for(true).as_str()));
+        match &self.light_theme_file {
+            Some(file) => out.push_str(&format!("light_theme_file = {}\n", quoted(file))),
+            None => out.push_str("light_theme_file = none\n"),
+        }
+        match &self.dark_theme_file {
+            Some(file) => out.push_str(&format!("dark_theme_file = {}\n", quoted(file))),
+            None => out.push_str("dark_theme_file = none\n"),
+        }
         out.push_str(&format!(
             "opacity = {:.2}\n",
             self.opacity.clamp(0.60, 1.00)
@@ -722,15 +750,36 @@ impl Config {
         }
     }
 
+    /// The custom theme file picked for one brightness, if any.
+    pub(crate) fn theme_file(&self, dark: bool) -> Option<&str> {
+        if dark {
+            self.dark_theme_file.as_deref()
+        } else {
+            self.light_theme_file.as_deref()
+        }
+    }
+
+    /// Picks a custom theme file for one brightness without touching the other row.
+    pub(crate) fn set_theme_file(&mut self, dark: bool, file: String) {
+        if dark {
+            self.dark_theme_file = Some(file);
+        } else {
+            self.light_theme_file = Some(file);
+        }
+    }
+
     /// Edits one palette without changing System or switching to the opposite appearance.
     pub(crate) fn set_palette(&mut self, palette: ThemeMode) {
         let Some(dark) = palette.resolved_dark(None) else {
             return;
         };
+        // A built-in card replaces the row's custom file; the other row's file is untouched.
         if dark {
             self.dark_theme = palette;
+            self.dark_theme_file = None;
         } else {
             self.light_theme = palette;
+            self.light_theme_file = None;
         }
         if self.theme.resolved_dark(None) == Some(dark) {
             self.theme = palette;
@@ -926,6 +975,8 @@ mod tests {
             theme: ThemeMode::System,
             light_theme: ThemeMode::Parchment,
             dark_theme: ThemeMode::Lagoon,
+            light_theme_file: None,
+            dark_theme_file: Some(String::from("harbor.toml")),
             opacity: 0.82,
             solid_window: true,
             cursor_style: CursorShape::Bar,
@@ -964,6 +1015,8 @@ mod tests {
         assert_eq!(round_trip.theme, config.theme);
         assert_eq!(round_trip.light_theme, config.light_theme);
         assert_eq!(round_trip.dark_theme, config.dark_theme);
+        assert_eq!(round_trip.light_theme_file, config.light_theme_file);
+        assert_eq!(round_trip.dark_theme_file, config.dark_theme_file);
         assert_eq!(round_trip.persistent_sessions, config.persistent_sessions);
         assert_eq!(round_trip.opacity, config.opacity);
         assert_eq!(round_trip.solid_window, config.solid_window);
@@ -1020,5 +1073,38 @@ mod tests {
         assert!(!config.plugins_enabled);
         assert!(!config.plugin_hot_reload);
         assert_eq!(config.custom_theme.as_deref(), Some("dracula"));
+    }
+    #[test]
+    fn theme_files_round_trip_with_spaces_and_validate_names() {
+        let mut config = Config::default();
+        config.apply("light_theme_file = \"My Linen.json\"\ndark_theme_file = harbor.toml\n");
+        assert_eq!(config.light_theme_file.as_deref(), Some("My Linen.json"));
+        assert_eq!(config.dark_theme_file.as_deref(), Some("harbor.toml"));
+        let mut reparsed = Config::default();
+        reparsed.apply(&config.format());
+        assert_eq!(reparsed.light_theme_file.as_deref(), Some("My Linen.json"));
+        assert_eq!(reparsed.dark_theme_file.as_deref(), Some("harbor.toml"));
+
+        // Invalid or unsafe names are ignored; `none` clears.
+        config.apply("light_theme_file = \"bad/name.toml\"\ndark_theme_file = none\n");
+        assert_eq!(config.light_theme_file.as_deref(), Some("My Linen.json"));
+        assert_eq!(config.dark_theme_file, None);
+    }
+
+    #[test]
+    fn palette_edits_clear_only_their_row_file_and_modes_retain_files() {
+        let mut c = Config::default();
+        c.set_theme_file(false, String::from("linen.json"));
+        c.set_theme_file(true, String::from("harbor.toml"));
+        // System and fixed switches never drop the remembered files.
+        c.select_theme(ThemeMode::System);
+        assert_eq!(c.theme_file(false), Some("linen.json"));
+        c.select_theme(ThemeMode::Midnight);
+        assert_eq!(c.theme_file(true), Some("harbor.toml"));
+        assert_eq!(c.theme_file(false), Some("linen.json"));
+        // Picking a built-in clears only its own row's file.
+        c.set_palette(ThemeMode::Parchment);
+        assert_eq!(c.theme_file(false), None);
+        assert_eq!(c.theme_file(true), Some("harbor.toml"));
     }
 }

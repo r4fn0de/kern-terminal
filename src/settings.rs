@@ -2,9 +2,13 @@
 
 use rune::tok::Family;
 use rune::{
-    Color, El, Key, KeyEvent, PopupItem, PopupMenu, ScrollSpec, TextStyle, Tx, col, el, row, text,
+    Color, El, Key, KeyEvent, PopupItem, PopupMenu, ScrollSpec, TextStyle, Tx, col, el, icon, row,
+    text,
 };
-use rune_kit::{Button, ControlSize, Kit, SegmentedControl, SegmentedMetrics, Switch, TextInput};
+use rune_kit::{
+    Button, ButtonMetrics, ButtonVariant, IconButton, IconButtonMetrics, Kit, SegmentedControl,
+    SegmentedMetrics, Switch, TextInput, glyphs,
+};
 
 use crate::State;
 use crate::config::{CommandIndicators, Config, CursorShape, TabLayout, ThemeMode};
@@ -15,6 +19,14 @@ use crate::ui::icons::{
 };
 
 mod themes;
+
+/// The height every push and icon button in Settings shares, so action rows line up.
+const ACTION_HEIGHT: f32 = 30.0;
+
+/// The themes/plugins folder opener: a labelled button with the folder glyph.
+fn open_folder_button() -> Button {
+    Button::new("Open Folder").icon(&glyphs::FOLDER_OPEN)
+}
 
 /// The top-level pages in Settings.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -297,26 +309,31 @@ const ROWS: &[RowSpec] = &[
     },
 ];
 
-fn row_matches(spec: &RowSpec, query: &str) -> bool {
+fn row_matches(spec: &RowSpec, query: &str, s: &State) -> bool {
     spec.title.to_ascii_lowercase().contains(query)
         || spec.description.to_ascii_lowercase().contains(query)
         || spec.section.title().to_ascii_lowercase().contains(query)
         || spec.card.to_ascii_lowercase().contains(query)
         || (matches!(spec.control, ControlKind::Theme)
-            && std::iter::once(ThemeMode::System)
+            && (std::iter::once(ThemeMode::System)
                 .chain(ThemeMode::LIGHT)
                 .chain(ThemeMode::DARK)
                 .any(|theme| {
                     theme.label().to_ascii_lowercase().contains(query)
                         || theme.as_str().contains(query)
-                }))
+                })
+                || "custom themes".contains(query)
+                || s.theme_files.themes.iter().any(|(file, theme)| {
+                    file.to_ascii_lowercase().contains(query)
+                        || theme.name.to_ascii_lowercase().contains(query)
+                })))
 }
 
-fn section_matches(section: SettingsSection, query: &str) -> bool {
+fn section_matches(section: SettingsSection, query: &str, s: &State) -> bool {
     !query.is_empty()
         && ROWS
             .iter()
-            .any(|spec| spec.section == section && row_matches(spec, query))
+            .any(|spec| spec.section == section && row_matches(spec, query, s))
 }
 
 fn badge(section: SettingsSection, dark: bool) -> El {
@@ -354,7 +371,7 @@ fn badge(section: SettingsSection, dark: bool) -> El {
 
 fn nav_row(section: SettingsSection, s: &State, k: &Kit, query: &str, dark: bool) -> El {
     let active = query.is_empty() && s.settings_section == section;
-    let matches = section_matches(section, query);
+    let matches = section_matches(section, query, s);
     row()
         .key(format!("settings-nav-{}", section.slug()))
         .w_full()
@@ -447,28 +464,43 @@ fn sidebar(s: &State, k: &Kit, dark: bool) -> El {
         )
 }
 
-fn stepper_value(value: String, minus: El, plus: El, k: &Kit) -> El {
+fn stepper_value(
+    spec: &RowSpec,
+    value: String,
+    step: f32,
+    adjust: fn(&mut Config, f32),
+    k: &Kit,
+) -> El {
+    let button = |increase: bool| {
+        let (glyph, verb, delta) = if increase {
+            (&glyphs::PLUS, "Increase", step)
+        } else {
+            (&glyphs::MINUS, "Decrease", -step)
+        };
+        let label = format!("{verb} {}", spec.title.to_ascii_lowercase());
+        IconButton::new(glyph)
+            .label(label.clone())
+            .press_on_return(true)
+            .on_press(move |s: &mut State| s.update_config(|config| adjust(config, delta)))
+            .build(k)
+            .key(format!(
+                "settings-{}-{}",
+                spec.key,
+                verb.to_ascii_lowercase()
+            ))
+            .help(label)
+    };
     row()
         .gap(6.0)
         .center_y()
-        .child(minus)
+        .child(button(false))
         .child(
-            row().w(54.0).center().child(
-                text(value)
-                    .font(TextStyle::new(12.0, 500.0))
-                    .color(k.c.text_base),
-            ),
+            row()
+                .w(54.0)
+                .center()
+                .child(text(value).font(k.ty.ui_medium).color(k.c.text_base)),
         )
-        .child(plus)
-}
-
-fn step_button(label: &'static str, delta: f32, adjust: fn(&mut Config, f32), k: &Kit) -> El {
-    Button::new(label)
-        .control_size(ControlSize::Mini)
-        .on_press(move |s: &mut State| {
-            s.update_config(|config| adjust(config, delta));
-        })
-        .build(k)
+        .child(button(true))
 }
 
 fn switch_control(
@@ -508,7 +540,7 @@ const MIB: usize = 1024 * 1024;
 const MIB_PRESETS: [usize; 5] = [16 * MIB, 32 * MIB, 64 * MIB, 128 * MIB, 256 * MIB];
 const LINE_PRESETS: [usize; 5] = [10_000, 25_000, 50_000, 100_000, 250_000];
 
-/// A mini button opening a native picker for one scrollback limit, with the current value
+/// A picker button opening a native menu for one scrollback limit, with the current value
 /// checked. Custom values from the config file keep their raw display and stay pickable.
 fn scrollback_limit_control(
     key: &'static str,
@@ -522,7 +554,7 @@ fn scrollback_limit_control(
     let label = current.map_or_else(|| String::from("Unlimited"), title_of);
     let accessible = format!("{a11y}: {label}");
     Button::new(label)
-        .control_size(ControlSize::Mini)
+        .trailing(icon(k.glyph.chevron_down, 13.0).color(k.c.text_muted))
         .on_press(move |_: &mut State, tx: &mut Tx| {
             let mut menu = PopupMenu::new();
             if let Some(value) = current
@@ -558,6 +590,7 @@ fn scrollback_limit_control(
         })
         .build(k)
         .key(key)
+        .min_w(112.0)
         .label(accessible)
 }
 /// The width at which a segmented control's labels all read whole: with
@@ -623,23 +656,12 @@ fn control_for(spec: &RowSpec, s: &State, k: &Kit) -> El {
         ControlKind::Opacity => {
             let opacity = (s.config.opacity * 100.0).round() as i32;
             stepper_value(
+                spec,
                 format!("{opacity}%"),
-                step_button(
-                    "−",
-                    -5.0,
-                    |config, delta| {
-                        config.opacity = ((config.opacity * 100.0).round() + delta) / 100.0;
-                    },
-                    k,
-                ),
-                step_button(
-                    "+",
-                    5.0,
-                    |config, delta| {
-                        config.opacity = ((config.opacity * 100.0).round() + delta) / 100.0;
-                    },
-                    k,
-                ),
+                5.0,
+                |config, delta| {
+                    config.opacity = ((config.opacity * 100.0).round() + delta) / 100.0;
+                },
                 k,
             )
         }
@@ -718,19 +740,10 @@ fn control_for(spec: &RowSpec, s: &State, k: &Kit) -> El {
         ControlKind::FontSize => {
             let size = s.config.font_size.round() as i32;
             stepper_value(
+                spec,
                 format!("{size} pt"),
-                step_button(
-                    "−",
-                    -1.0,
-                    |config, delta| config.font_size = config.font_size.round() + delta,
-                    k,
-                ),
-                step_button(
-                    "+",
-                    1.0,
-                    |config, delta| config.font_size = config.font_size.round() + delta,
-                    k,
-                ),
+                1.0,
+                |config, delta| config.font_size = config.font_size.round() + delta,
                 k,
             )
         }
@@ -764,23 +777,12 @@ fn control_for(spec: &RowSpec, s: &State, k: &Kit) -> El {
         ControlKind::LineHeight => {
             let value = format!("{:.2}×", s.config.line_height);
             stepper_value(
+                spec,
                 value,
-                step_button(
-                    "−",
-                    -5.0,
-                    |config, delta| {
-                        config.line_height = ((config.line_height * 100.0).round() + delta) / 100.0;
-                    },
-                    k,
-                ),
-                step_button(
-                    "+",
-                    5.0,
-                    |config, delta| {
-                        config.line_height = ((config.line_height * 100.0).round() + delta) / 100.0;
-                    },
-                    k,
-                ),
+                5.0,
+                |config, delta| {
+                    config.line_height = ((config.line_height * 100.0).round() + delta) / 100.0;
+                },
                 k,
             )
         }
@@ -1030,16 +1032,18 @@ fn general_content(s: &State, k: &Kit) -> Vec<El> {
                         .child(
                             text("GPU-accelerated native terminal · Rune + libghostty-vt")
                                 .font(TextStyle::new(11.5, 400.0).lh(15.0))
-                                .color(k.c.text_muted),
+                                .color(k.c.text_muted)
+                                .wrap()
+                                .w_full(),
                         ),
                 )
                 .child(
                     Button::new("Reset defaults")
-                        .control_size(ControlSize::Mini)
                         .on_press(|s: &mut State, _tx: &mut rune::Tx| {
                             s.reset_config();
                         })
-                        .build(k),
+                        .build(k)
+                        .key("settings-reset-defaults"),
                 ),
         ],
         k,
@@ -1220,8 +1224,10 @@ fn plugin_row_label(title: &str, detail: &str, k: &Kit) -> El {
         )
         .child(
             text(detail.to_string())
-                .font(TextStyle::new(11.0, 400.0))
-                .color(k.c.text_muted),
+                .font(TextStyle::new(11.0, 400.0).lh(15.0))
+                .color(k.c.text_muted)
+                .wrap()
+                .w_full(),
         )
 }
 
@@ -1367,12 +1373,11 @@ fn plugin_card(info: &crate::plugins::PluginInfo, s: &State, k: &Kit) -> El {
             .w_full()
             .min_h(40.0)
             .px(14.0)
-            .py(6.0)
+            .py(9.0)
             .gap(8.0)
             .center_y()
             .child(
                 Button::new("Reload")
-                    .control_size(ControlSize::Mini)
                     .on_press(move |s: &mut State| {
                         s.plugins.reload_plugin(&id_reload);
                     })
@@ -1381,7 +1386,6 @@ fn plugin_card(info: &crate::plugins::PluginInfo, s: &State, k: &Kit) -> El {
         if info.is_git {
             actions = actions.child(
                 Button::new("Update")
-                    .control_size(ControlSize::Mini)
                     .on_press(move |s: &mut State| {
                         s.plugins.update_git_async(&id_update);
                         s.plugin_install_status = Some(String::from("Updating…"));
@@ -1389,14 +1393,16 @@ fn plugin_card(info: &crate::plugins::PluginInfo, s: &State, k: &Kit) -> El {
                     .build(k),
             );
         }
-        actions = actions.child(
-            Button::new("Remove")
-                .control_size(ControlSize::Mini)
-                .on_press(move |s: &mut State| {
-                    s.plugins.remove(&id_remove);
-                })
-                .build(k),
-        );
+        actions = actions
+            .child(el().grow(1.0).min_w(0.0).a11y_hidden())
+            .child(
+                Button::new("Remove")
+                    .variant(ButtonVariant::Danger)
+                    .on_press(move |s: &mut State| {
+                        s.plugins.remove(&id_remove);
+                    })
+                    .build(k),
+            );
         rows.push(actions);
     }
 
@@ -1536,7 +1542,7 @@ fn plugins_content(s: &State, k: &Kit) -> Vec<El> {
             TextInput::new(&s.plugin_git_url_edit)
                 .label("Repository URL")
                 .placeholder("owner/repo or https://…")
-                .height(28.0)
+                .height(ACTION_HEIGHT)
                 .width(None)
                 .on_edit(|s: &mut State| &mut s.plugin_git_url_edit)
                 .build(k)
@@ -1546,7 +1552,7 @@ fn plugins_content(s: &State, k: &Kit) -> Vec<El> {
         )
         .child(
             Button::new("Install")
-                .control_size(ControlSize::Small)
+                .variant(ButtonVariant::Contrast)
                 .on_press(|s: &mut State, tx: &mut rune::Tx| {
                     let input = s.plugin_git_url_edit.text.clone();
                     match s.plugins.install_git_async(input.trim()) {
@@ -1610,21 +1616,21 @@ fn plugins_content(s: &State, k: &Kit) -> Vec<El> {
                 ))
                 .child(
                     Button::new("Reload All")
-                        .control_size(ControlSize::Mini)
                         .on_press(|s: &mut State, _tx: &mut rune::Tx| {
                             s.plugins.reload_all();
                         })
                         .build(k),
                 )
                 .child(
-                    Button::new("Open Folder")
-                        .control_size(ControlSize::Mini)
+                    open_folder_button()
                         .on_press(|_s: &mut State| {
                             if let Some(dir) = crate::plugins::manifest::plugins_dir() {
                                 crate::platform::open_path(&dir.to_string_lossy());
                             }
                         })
-                        .build(k),
+                        .build(k)
+                        .key("settings-plugins-open-folder")
+                        .label("Open Folder for plugins"),
                 ),
             row()
                 .key("plugins-controls-enabled")
@@ -1787,7 +1793,7 @@ fn section_content(s: &State, k: &Kit) -> Vec<El> {
 fn search_content(s: &State, k: &Kit, query: &str) -> Vec<El> {
     let matches: Vec<&RowSpec> = ROWS
         .iter()
-        .filter(|spec| row_matches(spec, query))
+        .filter(|spec| row_matches(spec, query, s))
         .collect();
     if matches.is_empty() {
         return vec![
@@ -1889,6 +1895,7 @@ fn content_pane(s: &State, k: &Kit) -> El {
 
 fn on_settings_close(s: &mut State, _tx: &mut Tx) {
     s.settings_window = None;
+    s.theme_files_watch = None;
 }
 
 /// Keys the Settings window owns after its focused controls had their chance.
@@ -1935,7 +1942,22 @@ pub fn window_view(s: &State, cx: &mut rune::Cx<State>) -> El {
     // The main window alone records the OS appearance; this secondary view only reads it.
     let system_dark = cx.system_dark();
     let dark = s.effective_dark(system_dark);
-    let (k, pal) = crate::theme::app_style(dark, s.terminal_theme(dark).as_ref());
+    let (mut k, pal) = crate::theme::app_style(dark, s.terminal_theme(dark).as_ref());
+    let mut buttons = ButtonMetrics::kit(&k);
+    buttons.regular = ButtonMetrics {
+        height: ACTION_HEIGHT,
+        padding_x: 12.0,
+        radius: 7.0,
+        icon: 16.0,
+    };
+    k.metrics.button = Some(buttons);
+    let mut icons = IconButtonMetrics::kit(&k);
+    icons.regular = IconButtonMetrics {
+        size: ACTION_HEIGHT,
+        radius: 7.0,
+        icon: 18.0,
+    };
+    k.metrics.icon_button = Some(icons);
     let solid = s.config.solid_window || cx.system_reduced_transparency();
     let root = row()
         .key("settings-window")

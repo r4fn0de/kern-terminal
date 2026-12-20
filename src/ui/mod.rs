@@ -9,6 +9,7 @@ pub mod pane_card;
 pub mod panes;
 pub mod plugin_modal;
 pub mod reorder;
+pub mod session_picker;
 pub mod sidebar;
 pub mod status_bar;
 pub mod tab_bar;

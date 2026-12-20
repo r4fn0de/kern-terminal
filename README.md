@@ -19,7 +19,8 @@ A native GPU-accelerated terminal for macOS built with [Rune](https://github.com
 - **Accents & IME**: macOS dead keys (`´`, `~`, `^`, `` ` ``, `¨`) and inline preedit via
   `on_ime` + `.ime_cursor()`.
 - **[Themes](docs/customize/appearance.md)**: five light and six dark palettes for the whole
-  app. Pick one for each mode and follow macOS or keep a fixed appearance.
+  app, plus your own [.toml/.json theme files](docs/customize/appearance.md#custom-theme-files).
+  Pick one for each mode and follow macOS or keep a fixed appearance.
 - **Smooth & crisp scrolling**: configurable smooth trackpad scrolling with momentum or
   discrete line stepping, plus draggable scrollbar thumb.
 - **Low-overhead rendering**: `rune::memo` row caching, `Live<f32>` cursor blink without tree
@@ -75,7 +76,7 @@ cargo run -- --scene settings --window settings --chrome --snap target/kern-sett
 | `⌘⌥=` (or `⌘⌥0`) | Balance panes |
 | `⌘1`…`⌘9` | Focus tab *n* |
 | `⌘⇧[` / `⌘⇧]` | Previous / next tab |
-| `⌘,` | Open or focus Settings window |
+| `⌘,` | Open or focus **Kern → Settings…** |
 | `⌘=` / `⌘-` / `⌘0` | Zoom in / out / reset |
 | `⌘A`, `⌘C`, `⌘V` | Select all, copy, paste (bracketed when requested) |
 | `⌘K` | Clear terminal |
@@ -245,7 +246,7 @@ kern-terminal/
     │   ├── pane_card.rs # One independently framed terminal pane in a split layout
     │   ├── reorder.rs   # In-app drag and drop for tabs and panes
     │   ├── sidebar.rs   # Sidebar tab list, session header, and status badges
-    │   ├── tab_bar.rs   # Titlebar tab strip, compact_tab_title, new-tab & settings actions
+    │   ├── tab_bar.rs   # Titlebar tab strip, compact_tab_title, new-tab action
     │   ├── command_blocks.rs # Shell-command annotations over the terminal grid
     │   ├── git_badge.rs # Git badge in pane chrome (branch, dirty, divergence, menu)
     │   ├── status_bar.rs # Plugin-defined status bar segments

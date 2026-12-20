@@ -364,8 +364,9 @@ pub(crate) fn pane_surface(
     (None, dark)
 }
 
-/// A palette registered by a plugin through `kern.themes.register`, overlaying the
-/// terminal's native colors when active. `ansi` is the sixteen-color palette.
+/// A palette overlaying the terminal's native colors when active: registered by a plugin
+/// through `kern.themes.register` or loaded from a custom theme file in the themes folder.
+/// `ansi` is the sixteen-color palette.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CustomTheme {
     pub name: String,

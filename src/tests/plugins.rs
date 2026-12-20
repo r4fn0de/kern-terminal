@@ -172,7 +172,7 @@ fn stacked_tab_icons_track_counts_and_focus_in_both_tab_modes() {
 }
 
 #[test]
-fn app_icon_transitions_animate_on_tab_switch_and_poll_change() {
+fn tab_switch_lands_icons_immediately_but_process_changes_still_animate() {
     let mut rt = configured_runtime();
     rt.update(|s, tx| {
         s.config.sidebar = true;
@@ -194,32 +194,75 @@ fn app_icon_transitions_animate_on_tab_switch_and_poll_change() {
             .find(|el| el.key.as_deref() == Some(key))
             .unwrap_or_else(|| panic!("missing element {key}"))
     };
+    let glyphs = |rt: &rune::Runtime<State>, prefix: &str| {
+        rt.elements()
+            .into_iter()
+            .filter(|el| el.key.as_deref().is_some_and(|key| key.starts_with(prefix)))
+            .count()
+    };
 
-    // 1) Switching tabs animates the session-header icon smoothly mid-flight.
+    // 1) Tab switches land icons at full opacity and scale immediately: no crossfade,
+    // no exiting glyph, exactly one glyph — in both layouts, by keyboard-less selection
+    // and real clicks alike.
+    for mode in [TabLayout::Sidebar, TabLayout::Horizontal] {
+        rt.update(|s, tx| s.set_tab_layout(mode, tx));
+        settle_panes(&mut rt);
+        let chrome = |group: usize, kind: &str| {
+            if mode == TabLayout::Sidebar {
+                format!("sidebar-app-icon-{group}-glyph-{kind}")
+            } else {
+                format!("tab-app-icon-{group}-glyph-{kind}")
+            }
+        };
+        for (group, kind) in [(1, "claude"), (0, "shell"), (1, "claude")] {
+            rt.update(|s, tx| {
+                s.select_group(group);
+                tx.animated();
+            });
+            for _ in 0..3 {
+                rt.frame(1.0 / 60.0);
+                let glyph = element(&rt, &format!("header-app-icon-glyph-{kind}"));
+                assert!(
+                    !glyph.exiting && glyph.opacity > 0.999 && (glyph.scale - 1.0).abs() < 0.001,
+                    "{kind} {glyph:?}"
+                );
+                assert_eq!(glyphs(&rt, "header-app-icon-glyph-"), 1);
+                let row = element(&rt, &chrome(group, kind));
+                assert!(
+                    !row.exiting && row.opacity > 0.999 && (row.scale - 1.0).abs() < 0.001,
+                    "{kind} row {row:?}"
+                );
+            }
+        }
+        // Real clicks on the strip land instantly too.
+        let (key, group, kind) = if mode == TabLayout::Sidebar {
+            ("sidebar-tab-0", 0, "shell")
+        } else {
+            ("tab-0", 0, "shell")
+        };
+        let (x, y) = rt.find(key).expect("row to click");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+        let glyph = element(&rt, &format!("header-app-icon-glyph-{kind}"));
+        assert!(
+            !glyph.exiting && glyph.opacity > 0.999 && (glyph.scale - 1.0).abs() < 0.001,
+            "clicked {kind} {glyph:?}"
+        );
+        assert_eq!(glyphs(&rt, "header-app-icon-glyph-"), 1);
+        assert_eq!(rt.state.active_group(), group);
+    }
+
+    // 2) A process/title change detected inside poll() still animates BOTH icons.
+    rt.update(|s, tx| {
+        s.set_tab_layout(TabLayout::Sidebar, tx);
+    });
+    settle_panes(&mut rt);
     rt.update(|s, tx| {
         s.select_group(1);
         tx.animated();
     });
-    rt.frame(0.15);
-    let mid_header = element(&rt, "header-app-icon-glyph-claude");
-    assert!(
-        mid_header.opacity > 0.0 && mid_header.opacity < 0.98,
-        "header icon should crossfade mid-flight, got opacity={}",
-        mid_header.opacity
-    );
-    assert!(
-        mid_header.scale < 0.99,
-        "header icon should scale in mid-flight, got scale={}",
-        mid_header.scale
-    );
-    // Advance until settled.
-    for step in 1..=30 {
-        rt.frame(0.15 + step as f64 / 60.0);
-    }
-    let settled_header = element(&rt, "header-app-icon-glyph-claude");
-    assert!(settled_header.opacity > 0.99 && settled_header.scale > 0.99);
-
-    // 2) A process/title change detected inside poll() also animates BOTH sidebar and header icons.
+    settle_panes(&mut rt);
     rt.update(|s, tx| {
         s.pane_mut().session.title = String::from("opencode");
         tx.live_only();

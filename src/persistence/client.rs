@@ -328,6 +328,19 @@ pub(crate) fn attach_in(dir: &std::path::Path, id: &str, waker: Waker) -> io::Re
     })
 }
 
+/// Hosts from before icon reporting never send one: infer the foreground app from the
+/// live tty process group instead. An explicit report — even `shell` — always wins.
+#[cfg(target_os = "macos")]
+pub(super) fn with_legacy_icon(mut info: Info) -> Info {
+    if info.icon.is_none()
+        && let Some(command) = crate::platform::tty_foreground_command(info.pid)
+    {
+        let kind = crate::ui::app_icon::detect_app(None, Some(&command), "");
+        info.icon = Some(kind.key().to_owned());
+    }
+    info
+}
+
 /// A short bounded info query against one socket in one directory. Any failure — dead
 /// socket, timeout, foreign peer — is the caller's cue to skip the entry.
 pub(crate) fn query_info_in(dir: &std::path::Path, id: &str) -> io::Result<Info> {
@@ -337,7 +350,11 @@ pub(crate) fn query_info_in(dir: &std::path::Path, id: &str) -> io::Result<Info>
     stream.set_write_timeout(Some(INFO_TIMEOUT))?;
     write_hello(&mut stream, &Request::Info)?;
     match read_json(&mut stream)? {
-        Reply::Info(info) => Ok(info),
+        Reply::Info(info) if info.id == id => {
+            #[cfg(target_os = "macos")]
+            let info = with_legacy_icon(info);
+            Ok(info)
+        }
         _ => Err(io::Error::other("unexpected info reply")),
     }
 }

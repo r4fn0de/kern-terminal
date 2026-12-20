@@ -57,6 +57,46 @@ row in the file. For example, `theme = dark` pins **Kern Dark**, whereas the
 **Dark** button in Settings selects the remembered dark palette. See the
 [configuration reference](configuration.md#appearance) for all values.
 
+## Custom theme files
+
+Drop a `.toml` or `.json` palette file into the `themes` folder next to your
+configuration file (`~/.config/kern/themes`) and it appears in Settings →
+Appearance in a **Custom** group beside **Default** and **Built-in**, in the row
+matching its brightness. Pick a file per mode, exactly like the built-in cards:
+the active row applies immediately, the other row is remembered, and choosing a
+built-in card again clears that row's file. Only the **System**, **Light** and
+**Dark** segments switch modes.
+
+Use **Open Folder** in **Settings → Appearance** to create or open the themes
+folder. Copy [harbor.toml](../../examples/themes/harbor.toml) (dark) or
+[linen.json](../../examples/themes/linen.json) (light) into it to start. Kern
+scans at launch and checks for changes once a second while Settings is open:
+adding, editing or deleting a file updates the cards and the terminal, with no
+restart and no Lua. Files are plain data — there is no theme editor.
+
+Each file requires a non-empty `name`, a boolean `dark`, four colors (`fg`,
+`bg`, `cursor`, `selection`) and an `ansi` array of exactly 16 colors in
+terminal order (normal, then bright). Use `#rrggbb` strings. The foreground
+must be lighter than the background for dark themes and darker for light
+themes. Use regular files up to 64 KiB, not links or subfolders.
+
+This pairing reproduces the example setup in the configuration file:
+
+```conf
+light_theme_file = "linen.json"
+dark_theme_file = "harbor.toml"
+```
+
+The exact file name, including its extension, is the theme's identity: editing
+`harbor.toml` updates every pane using it, and the same name is remembered in
+`light_theme_file` or `dark_theme_file` in the configuration file. Files that
+fail to parse stay out of the gallery but are reported inline in Settings. A
+matching file overrides the built-in palette, even a fixed one. If the file is
+missing, invalid or for the other brightness, Kern uses that built-in until
+the file is restored. A [plugin theme](../plugins/events-and-ui.md#custom-themes)
+still takes priority when its brightness matches; your file picks remain saved
+underneath.
+
 ## Adjust blur and opacity
 
 - **Solid window** removes the background blur and makes both the main window
