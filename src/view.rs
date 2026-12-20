@@ -1,0 +1,305 @@
+use rune::tok::TextStyle;
+use rune::{Cx, El, SystemMaterial, col, row, text};
+use rune_kit::{Button, ControlSize, Kit, Toast, ToastRegion};
+
+use crate::config::{SIDEBAR_MAX_W, SIDEBAR_MIN_W, TabLayout};
+use crate::state::State;
+use crate::theme::{
+    chrome_palette, color, color_to_srgb_u8, elevate_card, terminal_colors_with_custom,
+};
+use crate::ui::palette::command_palette;
+use crate::ui::plugin_modal::plugin_modal;
+use crate::ui::sidebar::{session_header, sidebar, sidebar_resize_handle, split_traffic_chrome};
+use crate::ui::tab_bar::horizontal_tab_bar;
+use crate::ui::terminal::{pane_grid, tui_surface_bg};
+
+pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
+    let system_dark = cx.system_dark();
+    s.system_dark.set(Some(system_dark));
+    let dark = s.effective_dark(system_dark);
+    s.observed_dark.set(Some(dark));
+    if s.applied_dark != Some(dark)
+        && let Some(waker) = &s.waker
+    {
+        waker();
+    }
+    let k = Kit::neutral(dark);
+    let colors = terminal_colors_with_custom(&k, dark, s.plugins.active_custom_theme().as_ref());
+    let pal = chrome_palette(dark);
+
+    let split = s
+        .panes
+        .iter()
+        .filter(|pane| pane.group == s.active_group())
+        .nth(1)
+        .is_some();
+    let pane_motion_instant = s.pane_motion_instant.get();
+
+    let material = |root: El| {
+        root.w_full()
+            .h_full()
+            .system_material(SystemMaterial::Sidebar)
+            .fill(pal.sidebar_bg)
+            .on_window_focus(|s: &mut State, focused, tx| {
+                s.window_focused = focused;
+                s.pane_mut().session.send_focus(focused);
+                tx.live_only();
+            })
+    };
+
+    let tui_rgb = if s.applied_dark == Some(dark) {
+        tui_surface_bg(s.pane(), color_to_srgb_u8(colors.bg))
+    } else {
+        None
+    };
+    let opacity = s.config.opacity.clamp(0.60, 1.00);
+    let effective_card_bg = tui_rgb.map(color).unwrap_or(pal.card_bg);
+    let header_dark = tui_rgb
+        .map(|[r, g, b]| (0.2126 * r as f32 + 0.7152 * g as f32 + 0.0722 * b as f32) < 128.0)
+        .unwrap_or(dark);
+    let header_pal = chrome_palette(header_dark);
+    let inset = cx.titlebar_inset();
+    let horizontal = s.tab_layout() == TabLayout::Horizontal;
+    let content = if split {
+        if !horizontal && !s.config.sidebar {
+            let mut content = col()
+                .key("split-terminal")
+                .w_full()
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .min_h(0.0)
+                .child(split_traffic_chrome(&pal, inset))
+                .child(crate::ui::panes::pane_strip(s, &k, colors, pal, dark));
+            if pane_motion_instant {
+                content = content.transition(rune::Transition::none());
+            }
+            content
+        } else {
+            crate::ui::panes::pane_strip(s, &k, colors, pal, dark)
+        }
+    } else {
+        let terminal = col()
+            .key("terminal-area")
+            .w_full()
+            .grow(1.0)
+            .shrink()
+            .min_w(0.0)
+            .min_h(0.0)
+            .padding(8.0)
+            .child(pane_grid(s, s.active, &k, colors));
+        let header_inset = (!horizontal && !s.config.sidebar).then_some(inset);
+        let mut card = col()
+            .key("card")
+            .matched(format!("pane-surface-{}", s.pane().motion_id))
+            .matched_crop()
+            .motion(rune::tok::motion::SNAPPY)
+            .w_full()
+            .grow(1.0)
+            .shrink()
+            .min_w(0.0)
+            .min_h(0.0)
+            .radius(10.0)
+            .clip_rounded(10.0)
+            .fill(effective_card_bg.alpha(opacity))
+            .border(1.0, header_pal.card_border);
+        if pane_motion_instant {
+            card = card.transition(rune::Transition::none());
+        }
+        card = card.child(session_header(s, &header_pal, header_dark, header_inset));
+        crate::ui::panes::single_pane_strip(
+            s,
+            elevate_card(card.child(terminal), &k, dark).h_full(),
+        )
+    };
+    let content = if pane_motion_instant {
+        content.instant_changes()
+    } else {
+        content
+    };
+    s.pane_motion_instant.set(false);
+
+    // The window itself is a system material (a blurred backdrop); navigation and the terminal
+    // card sit above it.
+    let footer = crate::ui::status_bar::status_bar(s, dark);
+    let mut root = if horizontal {
+        let mut root = col()
+            .key("root")
+            .child(horizontal_tab_bar(s, &k, dark, inset))
+            .child(
+                col()
+                    .key("body")
+                    .grow(1.0)
+                    .shrink()
+                    .min_w(0.0)
+                    .min_h(0.0)
+                    .pr(6.0)
+                    .pb(6.0)
+                    .pl(6.0)
+                    .child(content),
+            );
+        if let Some(footer) = footer {
+            root = root.child(footer);
+        }
+        material(root)
+    } else if s.config.sidebar {
+        let sidebar_w = s.config.sidebar_width.clamp(SIDEBAR_MIN_W, SIDEBAR_MAX_W);
+        let body = row()
+            .key("main")
+            .grow(1.0)
+            .shrink()
+            .min_w(0.0)
+            .min_h(0.0)
+            .child(sidebar(s, &k, dark, inset))
+            .child(
+                col()
+                    .key("body")
+                    .grow(1.0)
+                    .shrink()
+                    .min_w(0.0)
+                    .h_full()
+                    .py(6.0)
+                    .pr(6.0)
+                    .child(content),
+            )
+            .child(sidebar_resize_handle(pal).absolute(sidebar_w - 3.0, 0.0));
+        let mut root = col().key("root").child(body);
+        if let Some(footer) = footer {
+            root = root.child(footer);
+        }
+        material(root)
+    } else {
+        let body = row()
+            .key("main")
+            .grow(1.0)
+            .shrink()
+            .min_w(0.0)
+            .min_h(0.0)
+            .child(
+                col()
+                    .key("body")
+                    .grow(1.0)
+                    .shrink()
+                    .min_w(0.0)
+                    .h_full()
+                    .padding(6.0)
+                    .child(content),
+            );
+        let mut root = col().key("root").child(body);
+        if let Some(footer) = footer {
+            root = root.child(footer);
+        }
+        material(root)
+    };
+
+    if let Some(search) = &s.search {
+        let (index, count) = s.search_position();
+        let pending = search.remaining > 0;
+        let label = if search.query.is_empty() {
+            String::from("Search…")
+        } else if count == 0 {
+            if pending {
+                format!("{}   Searching…", search.query)
+            } else {
+                format!("{}   no results", search.query)
+            }
+        } else if pending {
+            format!("{}   {}/{}…", search.query, index + 1, count)
+        } else {
+            format!("{}   {}/{}", search.query, index + 1, count)
+        };
+        let search_bar = row()
+            .key("search")
+            .absolute(
+                s.panes[s.active].grid[0] + 12.0,
+                s.panes[s.active].grid[1] + s.panes[s.active].grid[3] - 34.0,
+            )
+            .h(28.0)
+            .px(10.0)
+            .center_y()
+            .radius(8.0)
+            .fill(k.c.bg_base.alpha(0.96))
+            .border(1.0, k.c.border_base)
+            .child(
+                text(label)
+                    .font(TextStyle::new(12.0, 400.0))
+                    .color(k.c.text_base),
+            );
+        root = root.child(k.elevate(search_bar, &k.elevation.floating));
+    }
+    if let Some(index) = s.confirm_close {
+        let title = s
+            .panes
+            .get(index)
+            .map(|pane| pane.title.clone())
+            .unwrap_or_default();
+        let (width, height) = cx.window_size();
+        let dialog = col()
+            .key("confirm-close")
+            .absolute(
+                ((width - 320.0) / 2.0).max(8.0),
+                ((height - 150.0) / 2.0).max(8.0),
+            )
+            .w(320.0)
+            .gap(10.0)
+            .padding(16.0)
+            .radius(10.0)
+            .fill(k.c.bg_base)
+            .border(1.0, k.c.border_base)
+            .child(
+                text(format!("Close “{title}”?"))
+                    .font(TextStyle::new(13.0, 600.0))
+                    .color(k.c.text_base),
+            )
+            .child(
+                text("A command is still running in this tab.")
+                    .font(TextStyle::new(11.5, 400.0))
+                    .color(k.c.text_muted),
+            )
+            .child(
+                row()
+                    .w_full()
+                    .gap(8.0)
+                    .center_y()
+                    .child(col().grow(1.0))
+                    .child(
+                        Button::new("Cancel")
+                            .control_size(ControlSize::Small)
+                            .on_press(|s: &mut State| s.confirm_close = None)
+                            .build(&k),
+                    )
+                    .child(
+                        Button::new("Close")
+                            .control_size(ControlSize::Small)
+                            .on_press(|s: &mut State| s.confirm_close_pane())
+                            .build(&k),
+                    ),
+            );
+        root = root.child(k.elevate(dialog, &k.elevation.floating));
+    }
+    if s.palette.is_some() {
+        let (width, height) = cx.window_size();
+        let palette = command_palette(s, &k, width, height);
+        root = root.child(k.elevate(palette, &k.elevation.floating));
+    }
+    if s.plugin_modal.is_some() {
+        let (width, height) = cx.window_size();
+        let modal = plugin_modal(s, &k, width, height);
+        root = root.child(k.elevate(modal, &k.elevation.floating));
+    }
+    let overlays = if let Some((seq, msg, _)) = &s.notice {
+        vec![
+            ToastRegion::new()
+                .pin(None, None, Some(20.0), Some(20.0))
+                .toast(
+                    Toast::new(format!("notice-{seq}"), msg.clone())
+                        .width(200.0)
+                        .build(&k),
+                )
+                .build(&k),
+        ]
+    } else {
+        Vec::new()
+    };
+    rune_kit::root(root, overlays)
+}

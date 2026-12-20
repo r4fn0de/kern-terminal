@@ -52,7 +52,7 @@ cargo run -- --scene settings --window settings --chrome --snap target/kern-sett
   comment style.
 - Keep `src/main.rs` as wiring. Behavior belongs in the module that owns it.
 - Changes to the PTY session, the plugin sandbox, the control socket, or the
-  resume token need tests in `src/tests.rs`.
+  resume token need tests in the matching `src/tests/` module.
 - A new config key needs a default, a parser entry, a serializer entry, and a
   row in [docs/customize/configuration.md](docs/customize/configuration.md).
 - A new escape sequence or IPC command needs a section in the matching

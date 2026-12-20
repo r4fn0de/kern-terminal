@@ -194,12 +194,17 @@ kern-terminal/
 │   ├── smoke.sh         # Headless smoke checks (scenes, wheel, splits, scrollback search)
 │   └── wheel.json       # Scripted wheel input fixture for --script
 └── src/
-    ├── main.rs          # Entry point: module wiring, root view, setup, poll, scenes, main()
+    ├── main.rs          # Entry point: module wiring, setup, menu handlers, main()
+    ├── view.rs          # Root view: material, sidebar/horizontal layouts, overlays
+    ├── poll.rs          # Per-frame poll: IPC, pty drains, plugin events, search, timers
+    ├── scenes.rs        # AppSpec, headless scenes, and deterministic demo fixtures
     ├── state.rs         # Core app state (State, Pane, Selection, Search), tabs/splits,
     │                    # scrolling, mouse/selection lifecycle, and async config updates
     ├── session.rs       # PTY lifecycle + ghostty-vt wrapper (parsing, snapshots, mouse/focus,
     │                    # theme palette & DEC color scheme)
+    ├── session/persistent.rs # Mirror side of persistent sessions: delegates the pty to a host
     ├── screen.rs        # Owned immutable screen snapshot (Screen, Line, Run, RowStyle, Caret)
+    ├── pane_layout.rs   # Binary split trees for the panes inside one tab
     ├── keymap.rs        # Rune KeyEvent -> terminal bytes (legacy shell bindings & Kitty CSI u)
     ├── input.rs         # Keyboard capture/routing, macOS shortcuts, IME preedit/commit, mods
     ├── theme.rs         # rune-kit semantic tokens -> terminal Colors, sRGB conversion, WCAG tests
@@ -208,9 +213,16 @@ kern-terminal/
     ├── program_status.rs # OSC 7501 program-status records for the sidebar and header
     ├── resume.rs        # OSC 7577 resume records: token check, validation, trust
     ├── workspace.rs     # workspace.json save and restore of tabs, panes, cwds, resume records
-    ├── ipc.rs           # Control socket server (one JSON object per line)
+    ├── history.rs       # Shell history read for inline completion
+    ├── git_status.rs    # Read-only local Git status probe and background worker
+    ├── fsutil.rs        # Owner-only filesystem permissions for config, socket, and state
+    ├── ipc.rs           # Control socket server and `kern` CLI client (one JSON per line)
     ├── settings.rs      # Native secondary Settings window (SharedWindowSpec), sidebar, live
     │                    # search, and grouped preference sections
+    ├── persistence/
+    │   ├── mod.rs       # Persistent-session protocol: framing, handshake, session listing
+    │   ├── host.rs      # Session-host subprocess owning one persistent pty
+    │   └── client.rs    # Client half of the session-host connection (worker-thread handshake)
     ├── plugins/
     │   ├── mod.rs       # The Lua 5.4 plugin subsystem: discovery, UI state, host effects
     │   ├── api.rs       # The `kern.*` Lua API
@@ -219,24 +231,44 @@ kern-terminal/
     │   ├── permissions.rs # Permission model and per-plugin approvals
     │   ├── installer.rs # Install and update plugins from Git
     │   └── watcher.rs   # Hot reload when a plugin file changes
+    ├── shell_integration/
+    │   └── mod.rs       # Startup hooks for zsh, bash, and fish (scripts beside it)
     ├── ui/
     │   ├── mod.rs       # UI submodules
     │   ├── terminal.rs  # Pane grid, memoized rows, square cell backgrounds, Live<f32> cursor,
-    │                    # IME anchor, and scrollbar thumb
+    │   │                # IME anchor, and scrollbar thumb
+    │   ├── panes.rs     # Flat split-pane strip and draggable boundaries
+    │   ├── pane_card.rs # One independently framed terminal pane in a split layout
+    │   ├── reorder.rs   # In-app drag and drop for tabs and panes
     │   ├── sidebar.rs   # Sidebar tab list, session header, and status badges
     │   ├── tab_bar.rs   # Titlebar tab strip, compact_tab_title, new-tab & settings actions
+    │   ├── command_blocks.rs # Shell-command annotations over the terminal grid
+    │   ├── git_badge.rs # Git badge in pane chrome (branch, dirty, divergence, menu)
+    │   ├── status_bar.rs # Plugin-defined status bar segments
     │   ├── palette.rs   # The Command Palette overlay (⌘⇧P)
     │   ├── plugin_modal.rs # Declarative plugin modals (list, input, markdown, confirm)
     │   ├── icons.rs     # Shared SVG icon set
-    │   └── app_icon.rs  # Per-pane program icons
-    └── tests.rs         # Headless integration & regression tests (Runtime / HostRuntime)
+    │   └── app_icon.rs  # Per-pane program icons (`app_icon/detect.rs` maps commands)
+    └── tests/
+        ├── mod.rs       # Shared test helpers and module wiring
+        ├── input.rs     # Keys, IME, scrolling, pane focus/resize shortcuts
+        ├── sidebar.rs   # Sidebar, session header, tab menus, sidebar resize, OSC 7501
+        ├── settings.rs  # Settings window and preference sections
+        ├── panes.rs     # Split layout, pane cards, drag/reorder, workspace layout
+        ├── pane_motion.rs # Pane card and divider animation behavior
+        ├── git.rs       # Git badge rendering and menus
+        ├── commands.rs  # Command blocks, prompt actions, output selection, poll state
+        ├── plugins.rs   # Palette, plugin modals, badges, icons, status bar
+        ├── ipc.rs       # Control socket, resume, scrollback search
+        ├── workspace.rs # Workspace save/restore and session ids
+        └── persistence.rs # Persistent-session attach/detach and workspace integration
 ```
 
 ### Data flow
 
 1. **PTY → Snapshot**: `session.rs` reads bytes from the PTY into `ghostty-vt` and wakes the
-   Rune event loop; `poll()` in `main.rs` drains sessions and updates `Pane::screen` (`screen.rs`).
-2. **State → View**: `view()` (`main.rs`) composes `ui::tab_bar` and `ui::terminal` from
+   Rune event loop; `poll()` in `poll.rs` drains sessions and updates `Pane::screen` (`screen.rs`).
+2. **State → View**: `view()` (`view.rs`) composes `ui::tab_bar` and `ui::terminal` from
    `State` (`state.rs`) and `Colors` (`theme.rs`). Terminal rows are memoized per row and cursor
    blinking updates a `Live<f32>` opacity handle without triggering view commits.
 3. **Input → PTY / App**: `input.rs` intercepts keys via `on_key_capture` (preserving `Tab` for

@@ -94,7 +94,7 @@ fn palette_row(index: usize, entry: &PaletteEntry, selected: bool, k: &Kit) -> E
         .w_full()
         .h(34.0)
         .px(10.0)
-        .radius(7.0)
+        .radius(4.0)
         .gap(8.0)
         .center_y()
         .fill(if selected {
@@ -183,7 +183,7 @@ pub(crate) fn command_palette(s: &State, k: &Kit, width: f32, height: f32) -> El
         .w(panel_w)
         .gap(8.0)
         .padding(10.0)
-        .radius(12.0)
+        .radius(18.0)
         .fill(k.c.bg_base.alpha(0.98))
         .border(1.0, k.c.border_base)
         .child(field)

@@ -14,7 +14,14 @@ pub(crate) enum AppKind {
     Gemini,
     Amp,
     Aider,
-    Cursor,
+    Grok,
+    Auggie,
+    Crush,
+    Junie,
+    Kilo,
+    Muse,
+    Hermes,
+    Qoder,
     Copilot,
     Ollama,
     Cline,
@@ -32,6 +39,16 @@ pub(crate) enum AppKind {
     Monitor,
     Cargo,
     Node,
+    Vite,
+    Next,
+    Expo,
+    Npm,
+    Pnpm,
+    Yarn,
+    Uv,
+    Ruff,
+    GitHub,
+    Uvicorn,
     Python,
     Go,
     Docker,
@@ -75,7 +92,14 @@ impl AppKind {
             Self::Gemini => "gemini",
             Self::Amp => "amp",
             Self::Aider => "aider",
-            Self::Cursor => "cursor",
+            Self::Grok => "grok",
+            Self::Auggie => "auggie",
+            Self::Crush => "crush",
+            Self::Junie => "junie",
+            Self::Kilo => "kilo",
+            Self::Muse => "muse",
+            Self::Hermes => "hermes",
+            Self::Qoder => "qoder",
             Self::Copilot => "copilot",
             Self::Ollama => "ollama",
             Self::Cline => "cline",
@@ -93,6 +117,16 @@ impl AppKind {
             Self::Monitor => "monitor",
             Self::Cargo => "cargo",
             Self::Node => "node",
+            Self::Vite => "vite",
+            Self::Next => "next",
+            Self::Expo => "expo",
+            Self::Npm => "npm",
+            Self::Pnpm => "pnpm",
+            Self::Yarn => "yarn",
+            Self::Uv => "uv",
+            Self::Ruff => "ruff",
+            Self::GitHub => "github",
+            Self::Uvicorn => "uvicorn",
             Self::Python => "python",
             Self::Go => "go",
             Self::Docker => "docker",
@@ -126,155 +160,14 @@ impl AppKind {
     }
 }
 
-fn python_token(token: &str) -> bool {
-    token == "python"
-        || token.strip_prefix("python").is_some_and(|version| {
-            !version.is_empty()
-                && version.chars().all(|c| c.is_ascii_digit() || c == '.')
-                && version.chars().next().is_some_and(|c| c.is_ascii_digit())
-        })
-}
-
-fn token_kind(token: &str) -> Option<AppKind> {
-    match token {
-        "claude" | ".claude" | "claude-code" | "claude-cli" => Some(AppKind::ClaudeCode),
-        "codex" | ".codex" | "codex-cli" => Some(AppKind::Codex),
-        "opencode" | "open-code" => Some(AppKind::OpenCode),
-        "devin" => Some(AppKind::Devin),
-        "pi" | ".pi" | "pi-tui" | "pi-coding-agent" => Some(AppKind::Pi),
-        "omp" | "oh-my-pi" | "oh-my-pi-cli" => Some(AppKind::Omp),
-        "gemini" | "gemini-cli" => Some(AppKind::Gemini),
-        "amp" => Some(AppKind::Amp),
-        "aider" => Some(AppKind::Aider),
-        "cursor-agent" => Some(AppKind::Cursor),
-        "copilot" => Some(AppKind::Copilot),
-        "ollama" => Some(AppKind::Ollama),
-        "cline" => Some(AppKind::Cline),
-        "antigravity" | "google-antigravity" => Some(AppKind::Antigravity),
-        "goose" => Some(AppKind::Goose),
-        "kimi" | "kimi-cli" => Some(AppKind::Kimi),
-        "kiro" | "kiro-cli" => Some(AppKind::Kiro),
-        "droid" | "factory" | "factory-droid" => Some(AppKind::Droid),
-        "mistral" | "vibe" | "mistral-vibe" => Some(AppKind::Mistral),
-        "openhands" => Some(AppKind::OpenHands),
-        "qwen" | "qwen-code" => Some(AppKind::Qwen),
-        "nvim" | "neovim" | "vim" | "vi" | "hx" | "helix" | "nano" | "emacs" => {
-            Some(AppKind::Neovim)
-        }
-        "git" | "lazygit" | "tig" | "gh" | "jj" => Some(AppKind::Git),
-        "tmux" | "zellij" | "screen" => Some(AppKind::Tmux),
-        "htop" | "btop" | "top" | "bottom" | "glances" => Some(AppKind::Monitor),
-        "cargo" | "rustc" | "rustup" => Some(AppKind::Cargo),
-        "node" | "nodejs" | "npm" | "npx" | "pnpm" | "yarn" | "vite" | "next" | "tsx" => {
-            Some(AppKind::Node)
-        }
-        "bun" | "bunx" => Some(AppKind::Bun),
-        "deno" => Some(AppKind::Deno),
-        "uv" | "pytest" | "pip" | "ipython" | "ruff" => Some(AppKind::Python),
-        "go" | "dlv" | "golangci-lint" => Some(AppKind::Go),
-        "docker" | "docker-compose" | "orbctl" | "podman" | "lazydocker" => Some(AppKind::Docker),
-        "kubectl" | "k9s" | "helm" | "kubectx" | "kubens" | "minikube" | "kind" | "k3s" => {
-            Some(AppKind::Kubernetes)
-        }
-        "terraform" => Some(AppKind::Terraform),
-        "tofu" | "opentofu" => Some(AppKind::OpenTofu),
-        "wrangler" | "cloudflared" => Some(AppKind::Cloudflare),
-        "aws" | "eksctl" | "cdk" => Some(AppKind::Aws),
-        "gcloud" | "gsutil" => Some(AppKind::Gcp),
-        "az" | "azd" => Some(AppKind::Azure),
-        "vercel" => Some(AppKind::Vercel),
-        "supabase" => Some(AppKind::Supabase),
-        "flyctl" | "fly" => Some(AppKind::Fly),
-        "railway" => Some(AppKind::Railway),
-        "psql" | "sqlite3" | "mysql" | "mongosh" | "redis-cli" | "pgcli" => Some(AppKind::Database),
-        "ssh" | "mosh" | "scp" | "rsync" | "tailscale" => Some(AppKind::Ssh),
-        "make" | "cmake" | "just" | "bazel" | "nix" | "brew" => Some(AppKind::Build),
-        "swift" | "swiftc" => Some(AppKind::Swift),
-        "xcode" | "xcodebuild" | "xcrun" | "xcodegen" | "tuist" => Some(AppKind::Xcode),
-        "zig" | "zls" => Some(AppKind::Zig),
-        "ruby" | "irb" | "bundle" | "bundler" | "rake" | "gem" | "rspec" | "rubocop" => {
-            Some(AppKind::Ruby)
-        }
-        "rails" => Some(AppKind::Rails),
-        "elixir" | "iex" | "mix" => Some(AppKind::Elixir),
-        "java" | "javac" | "jshell" | "kotlin" | "kotlinc" => Some(AppKind::Java),
-        "gradle" | "gradlew" => Some(AppKind::Gradle),
-        "mvn" | "mvnw" | "maven" => Some(AppKind::Maven),
-        _ if python_token(token) => Some(AppKind::Python),
-        _ => None,
-    }
-}
-
-fn agent_kind(token: &str) -> Option<AppKind> {
-    match token_kind(token) {
-        Some(
-            kind @ (AppKind::ClaudeCode
-            | AppKind::Codex
-            | AppKind::OpenCode
-            | AppKind::Devin
-            | AppKind::Pi
-            | AppKind::Omp
-            | AppKind::Gemini
-            | AppKind::Amp
-            | AppKind::Aider
-            | AppKind::Cursor
-            | AppKind::Copilot
-            | AppKind::Cline
-            | AppKind::Antigravity
-            | AppKind::Goose
-            | AppKind::Kimi
-            | AppKind::Kiro
-            | AppKind::Droid
-            | AppKind::Mistral
-            | AppKind::OpenHands
-            | AppKind::Qwen),
-        ) => Some(kind),
-        _ => None,
-    }
-}
-
-fn tokens(value: &str) -> Vec<String> {
-    value
-        .split(|c: char| c.is_whitespace() || c == '/' || c == '\\')
-        .map(|token| {
-            token.trim_matches(|c| {
-                matches!(
-                    c,
-                    '"' | '\'' | '`' | '(' | ')' | '[' | ']' | '{' | '}' | ',' | ';'
-                )
-            })
-        })
-        .filter(|token| !token.is_empty())
-        .map(str::to_ascii_lowercase)
-        .collect()
-}
-
-fn detect_in_text(value: &str) -> Option<AppKind> {
-    let tokens = tokens(value);
-    if let Some(kind) = tokens.iter().find_map(|token| agent_kind(token)) {
-        return Some(kind);
-    }
-    tokens.iter().find_map(|token| token_kind(token))
-}
-
-pub(crate) fn detect_app(osc_app: Option<&str>, fg_cmd: Option<&str>, title: &str) -> AppKind {
-    if let Some(kind) = osc_app.and_then(|app| {
-        let app = app.to_ascii_lowercase();
-        token_kind(&app)
-    }) {
-        return kind;
-    }
-    if let Some(kind) = fg_cmd.and_then(detect_in_text) {
-        return kind;
-    }
-    detect_in_text(title).unwrap_or(AppKind::Shell)
-}
-
 macro_rules! app_svg {
     ($name:literal, $file:literal) => {
         Icon::svg($name, include_str!(concat!("../../assets/icons/", $file)))
     };
 }
+
+mod detect;
+pub(crate) use detect::detect_app;
 
 static CLAUDE_ICON: Icon = app_svg!("claude", "claude.svg");
 static CODEX_ICON: Icon = app_svg!("codex", "codex.svg");
@@ -285,7 +178,14 @@ static OMP_ICON: Icon = app_svg!("omp", "omp.svg");
 static GEMINI_ICON: Icon = app_svg!("gemini", "gemini.svg");
 static AMP_ICON: Icon = app_svg!("amp", "amp.svg");
 static AIDER_ICON: Icon = app_svg!("aider", "aider.svg");
-static CURSOR_ICON: Icon = app_svg!("cursor", "cursor.svg");
+static GROK_ICON: Icon = app_svg!("grok", "grok.svg");
+static AUGGIE_ICON: Icon = app_svg!("auggie", "auggie.svg");
+static CRUSH_ICON: Icon = app_svg!("crush", "crush.svg");
+static JUNIE_ICON: Icon = app_svg!("junie", "junie-mono.svg");
+static KILO_ICON: Icon = app_svg!("kilo", "kilo-code.svg");
+static MUSE_ICON: Icon = app_svg!("muse", "muse.svg");
+static HERMES_ICON: Icon = app_svg!("hermes", "nousresearch-hermes-mono.svg");
+static QODER_ICON: Icon = app_svg!("qoder", "qoder.svg");
 static COPILOT_ICON: Icon = app_svg!("copilot", "copilot.svg");
 static OLLAMA_ICON: Icon = app_svg!("ollama", "ollama.svg");
 static CLINE_ICON: Icon = app_svg!("cline", "cline.svg");
@@ -303,6 +203,18 @@ static TMUX_ICON: Icon = app_svg!("tmux", "tmux.svg");
 static MONITOR_ICON: Icon = app_svg!("monitor", "monitor.svg");
 static CARGO_ICON: Icon = app_svg!("cargo", "rust.svg");
 static NODE_ICON: Icon = app_svg!("node", "nodejs.svg");
+// Vite, Next, Expo, npm, pnpm, yarn, uv, ruff and github glyphs are extracted path data
+// from simple-icons 16.41.0 (CC0); uvicorn is a custom U+bolt mark.
+static VITE_ICON: Icon = app_svg!("vite", "vite.svg");
+static NEXT_ICON: Icon = app_svg!("next", "next.svg");
+static EXPO_ICON: Icon = app_svg!("expo", "expo.svg");
+static NPM_ICON: Icon = app_svg!("npm", "npm.svg");
+static PNPM_ICON: Icon = app_svg!("pnpm", "pnpm.svg");
+static YARN_ICON: Icon = app_svg!("yarn", "yarn.svg");
+static UV_ICON: Icon = app_svg!("uv", "uv.svg");
+static RUFF_ICON: Icon = app_svg!("ruff", "ruff.svg");
+static GITHUB_ICON: Icon = app_svg!("github", "github.svg");
+static UVICORN_ICON: Icon = app_svg!("uvicorn", "uvicorn.svg");
 static PYTHON_ICON: Icon = app_svg!("python", "python.svg");
 static GO_ICON: Icon = app_svg!("go", "golang.svg");
 static DOCKER_ICON: Icon = app_svg!("docker", "docker.svg");
@@ -344,7 +256,14 @@ const ALL_APP_KINDS: &[AppKind] = &[
     AppKind::Gemini,
     AppKind::Amp,
     AppKind::Aider,
-    AppKind::Cursor,
+    AppKind::Grok,
+    AppKind::Auggie,
+    AppKind::Crush,
+    AppKind::Junie,
+    AppKind::Kilo,
+    AppKind::Muse,
+    AppKind::Hermes,
+    AppKind::Qoder,
     AppKind::Copilot,
     AppKind::Ollama,
     AppKind::Cline,
@@ -362,6 +281,16 @@ const ALL_APP_KINDS: &[AppKind] = &[
     AppKind::Monitor,
     AppKind::Cargo,
     AppKind::Node,
+    AppKind::Vite,
+    AppKind::Next,
+    AppKind::Expo,
+    AppKind::Npm,
+    AppKind::Pnpm,
+    AppKind::Yarn,
+    AppKind::Uv,
+    AppKind::Ruff,
+    AppKind::GitHub,
+    AppKind::Uvicorn,
     AppKind::Python,
     AppKind::Go,
     AppKind::Docker,
@@ -404,7 +333,14 @@ fn icon_for(kind: AppKind) -> &'static Icon {
         AppKind::Gemini => &GEMINI_ICON,
         AppKind::Amp => &AMP_ICON,
         AppKind::Aider => &AIDER_ICON,
-        AppKind::Cursor => &CURSOR_ICON,
+        AppKind::Grok => &GROK_ICON,
+        AppKind::Auggie => &AUGGIE_ICON,
+        AppKind::Crush => &CRUSH_ICON,
+        AppKind::Junie => &JUNIE_ICON,
+        AppKind::Kilo => &KILO_ICON,
+        AppKind::Muse => &MUSE_ICON,
+        AppKind::Hermes => &HERMES_ICON,
+        AppKind::Qoder => &QODER_ICON,
         AppKind::Copilot => &COPILOT_ICON,
         AppKind::Ollama => &OLLAMA_ICON,
         AppKind::Cline => &CLINE_ICON,
@@ -422,6 +358,16 @@ fn icon_for(kind: AppKind) -> &'static Icon {
         AppKind::Monitor => &MONITOR_ICON,
         AppKind::Cargo => &CARGO_ICON,
         AppKind::Node => &NODE_ICON,
+        AppKind::Vite => &VITE_ICON,
+        AppKind::Next => &NEXT_ICON,
+        AppKind::Expo => &EXPO_ICON,
+        AppKind::Npm => &NPM_ICON,
+        AppKind::Pnpm => &PNPM_ICON,
+        AppKind::Yarn => &YARN_ICON,
+        AppKind::Uv => &UV_ICON,
+        AppKind::Ruff => &RUFF_ICON,
+        AppKind::GitHub => &GITHUB_ICON,
+        AppKind::Uvicorn => &UVICORN_ICON,
         AppKind::Python => &PYTHON_ICON,
         AppKind::Go => &GO_ICON,
         AppKind::Docker => &DOCKER_ICON,
@@ -475,7 +421,14 @@ fn badge_colors(kind: AppKind, dark: bool) -> (Color, Color) {
         AppKind::Gemini => (color([88, 101, 242]), white),
         AppKind::Amp => (color([238, 138, 38]), white),
         AppKind::Aider => (color([218, 75, 96]), white),
-        AppKind::Cursor => (color([83, 91, 105]), white),
+        AppKind::Grok => (porcelain, ink),
+        AppKind::Auggie => (color([55, 88, 238]), white),
+        AppKind::Crush => (color([255, 109, 170]), ink),
+        AppKind::Junie => (color([71, 224, 84]), ink),
+        AppKind::Kilo => (color([248, 246, 118]), ink),
+        AppKind::Muse => (color([47, 100, 232]), white),
+        AppKind::Hermes => (porcelain, ink),
+        AppKind::Qoder => (color([42, 219, 92]), ink),
         AppKind::Copilot => (color([36, 41, 47]), white),
         AppKind::Ollama => (porcelain, ink),
         AppKind::Cline => (color([15, 118, 110]), white),
@@ -493,6 +446,16 @@ fn badge_colors(kind: AppKind, dark: bool) -> (Color, Color) {
         AppKind::Monitor => (color([124, 92, 230]), white),
         AppKind::Cargo => (color([217, 98, 54]), white),
         AppKind::Node => (color([78, 154, 67]), white),
+        AppKind::Vite => (color([145, 53, 255]), white),
+        AppKind::Next => (color([17, 17, 17]), white),
+        AppKind::Expo => (color([28, 32, 36]), white),
+        AppKind::Npm => (color([203, 56, 55]), white),
+        AppKind::Pnpm => (color([246, 146, 32]), ink),
+        AppKind::Yarn => (color([44, 142, 187]), white),
+        AppKind::Uv => (color([222, 95, 233]), ink),
+        AppKind::Ruff => (color([215, 255, 100]), ink),
+        AppKind::GitHub => (color([24, 23, 23]), white),
+        AppKind::Uvicorn => (color([30, 116, 122]), white),
         AppKind::Python => (color([52, 112, 162]), white),
         AppKind::Go => (color([0, 153, 189]), white),
         AppKind::Docker => (color([29, 143, 225]), white),
@@ -694,10 +657,19 @@ pub(crate) fn app_icon(kind: AppKind, slot: &str, size: f32, dark: bool) -> El {
         AppKind::Pi
             | AppKind::Devin
             | AppKind::Ollama
+            | AppKind::Grok
+            | AppKind::Hermes
+            | AppKind::Crush
+            | AppKind::Junie
+            | AppKind::Kilo
+            | AppKind::Qoder
             | AppKind::OpenTofu
             | AppKind::Aws
             | AppKind::Bun
             | AppKind::Zig
+            | AppKind::Pnpm
+            | AppKind::Uv
+            | AppKind::Ruff
     );
     let glyph_el = col()
         .key(format!("{slot}-glyph-{}", kind.key()))
@@ -811,8 +783,26 @@ mod tests {
             ("node /Users/me/.codex/bin/cli.js", AppKind::Codex),
             ("node /opt/pi-coding-agent/dist/cli.js", AppKind::Pi),
             ("npx @anthropic-ai/claude-code", AppKind::ClaudeCode),
+            ("npx @anthropic-ai/claude-code@2.0.14", AppKind::ClaudeCode),
             ("npx @openai/codex", AppKind::Codex),
             ("npx @google/gemini-cli", AppKind::Gemini),
+            ("npx @mariozechner/pi-coding-agent", AppKind::Pi),
+            ("npx @xai-official/grok", AppKind::Grok),
+            ("npx -y @kilocode/cli", AppKind::Kilo),
+            ("npx --yes @augmentcode/auggie", AppKind::Auggie),
+            ("npx @qoder-ai/qodercli@1.2.3", AppKind::Qoder),
+            (
+                "node /work/node_modules/@kilocode/cli/dist/index.js",
+                AppKind::Kilo,
+            ),
+            (
+                "node /Users/me/node_modules/@openai/codex/bin/cli.js",
+                AppKind::Codex,
+            ),
+            (
+                "node /Users/me/node_modules/@xai-official/grok/dist/index.js",
+                AppKind::Grok,
+            ),
             ("opencode", AppKind::OpenCode),
             ("open-code", AppKind::OpenCode),
             ("devin", AppKind::Devin),
@@ -821,7 +811,25 @@ mod tests {
             ("oh-my-pi", AppKind::Omp),
             ("amp", AppKind::Amp),
             ("aider", AppKind::Aider),
-            ("cursor-agent", AppKind::Cursor),
+            ("grok", AppKind::Grok),
+            ("grok-build", AppKind::Grok),
+            ("grok-cli", AppKind::Grok),
+            ("grok-2", AppKind::Grok),
+            ("grok-4.1-fast", AppKind::Grok),
+            ("cursor-agent", AppKind::Grok),
+            ("agy", AppKind::Antigravity),
+            ("auggie", AppKind::Auggie),
+            ("crush", AppKind::Crush),
+            ("junie", AppKind::Junie),
+            ("kilo", AppKind::Kilo),
+            ("kilocode", AppKind::Kilo),
+            ("kilo-code", AppKind::Kilo),
+            ("muse", AppKind::Muse),
+            ("muse-code", AppKind::Muse),
+            ("hermes", AppKind::Hermes),
+            ("hermes-agent", AppKind::Hermes),
+            ("qoder", AppKind::Qoder),
+            ("qodercli", AppKind::Qoder),
             ("copilot", AppKind::Copilot),
             ("ollama serve", AppKind::Ollama),
             ("cline", AppKind::Cline),
@@ -847,6 +855,30 @@ mod tests {
     }
 
     #[test]
+    fn grok_install_chain_resolves_only_with_grok_context() {
+        for (command, kind) in [
+            ("/Users/me/.grok/bin/agent-host agent", AppKind::Grok),
+            (
+                "/Users/me/.grok/downloads/agent-host-2.0.25-macos-x86_64 agent",
+                AppKind::Grok,
+            ),
+            (
+                "/Users/me/.grok/downloads/grok-1.0.98-macos-x86_64",
+                AppKind::Grok,
+            ),
+            ("/Users/me/.grok/bin/grok", AppKind::Grok),
+            ("/Users/me/.grok/bin/gork", AppKind::Grok),
+            ("/Users/me/.grok/bin/agent", AppKind::Grok),
+            // Bare generic names without a .grok path mean nothing.
+            ("/Users/me/.local/bin/agent", AppKind::Shell),
+            ("agent", AppKind::Shell),
+            ("agent-host", AppKind::Shell),
+        ] {
+            assert_eq!(detect(command), kind, "{command}");
+        }
+    }
+
+    #[test]
     fn detects_editors_tuis_toolchains_clouds_and_languages() {
         for (command, kind) in [
             ("/opt/homebrew/bin/nvim src/main.rs", AppKind::Neovim),
@@ -855,21 +887,36 @@ mod tests {
             ("/usr/bin/git status", AppKind::Git),
             ("lazygit", AppKind::Git),
             ("tig", AppKind::Git),
-            ("gh pr view", AppKind::Git),
+            ("gh pr view", AppKind::GitHub),
+            ("gh pr checkout", AppKind::GitHub),
+            ("gh copilot", AppKind::Copilot),
+            ("gh copilot suggest", AppKind::Copilot),
             ("tmux attach", AppKind::Tmux),
             ("zellij", AppKind::Tmux),
             ("btop", AppKind::Monitor),
             ("cargo test --locked", AppKind::Cargo),
             ("rustc main.rs", AppKind::Cargo),
             ("node server.js", AppKind::Node),
-            ("npm test", AppKind::Node),
+            ("npm test", AppKind::Npm),
+            ("npm install @openai/codex", AppKind::Npm),
+            ("npm run dev", AppKind::Npm),
+            ("pnpm test", AppKind::Pnpm),
+            ("yarn test", AppKind::Yarn),
             ("bun run dev", AppKind::Bun),
-            ("bunx vite", AppKind::Bun),
             ("deno run server.ts", AppKind::Deno),
-            ("vite", AppKind::Node),
+            ("vite", AppKind::Vite),
+            ("vite.js", AppKind::Vite),
+            ("next dev", AppKind::Next),
+            ("expo start", AppKind::Expo),
+            ("uv --version", AppKind::Uv),
+            ("uvicorn main:app", AppKind::Uvicorn),
             ("python3 -m http.server", AppKind::Python),
+            ("python3 -m uvicorn main:app", AppKind::Uvicorn),
             ("uv run pytest", AppKind::Python),
-            ("ruff check", AppKind::Python),
+            ("uv run python script.py", AppKind::Python),
+            ("uv run ruff check", AppKind::Ruff),
+            ("uv run python -m uvicorn main:app", AppKind::Uvicorn),
+            ("ruff check", AppKind::Ruff),
             ("go test ./...", AppKind::Go),
             ("dlv debug", AppKind::Go),
             ("docker compose up", AppKind::Docker),
@@ -929,8 +976,161 @@ mod tests {
     }
 
     #[test]
+    fn wrappers_resolve_the_wrapped_tool() {
+        for (command, kind) in [
+            ("bunx vite", AppKind::Vite),
+            ("bunx next dev", AppKind::Next),
+            ("bun x vite", AppKind::Vite),
+            ("bun x expo start", AppKind::Expo),
+            ("npx vite", AppKind::Vite),
+            ("npx -y vite", AppKind::Vite),
+            ("npx --yes next", AppKind::Next),
+            ("npx expo start", AppKind::Expo),
+            ("npx vite@latest", AppKind::Vite),
+            ("npx ruff", AppKind::Ruff),
+            ("npm exec -- vite", AppKind::Vite),
+            ("pnpm exec vite", AppKind::Vite),
+            ("pnpm dlx next", AppKind::Next),
+            ("yarn dlx expo", AppKind::Expo),
+            ("uvx ruff check", AppKind::Ruff),
+            ("uvx cowsay", AppKind::Uv),
+            ("npx cowsay", AppKind::Npm),
+            ("bunx cowsay", AppKind::Bun),
+            ("env NODE_ENV=production vite", AppKind::Vite),
+            ("env A=1 B=2 sudo node server.js", AppKind::Node),
+            ("sudo npm test", AppKind::Npm),
+            ("sudo env X=1 claude", AppKind::ClaudeCode),
+            ("node /work/app/node_modules/.bin/vite", AppKind::Vite),
+            (
+                "node /opt/homebrew/lib/node_modules/npm/bin/npm-cli.js",
+                AppKind::Npm,
+            ),
+            ("node /opt/tools/pnpm.cjs", AppKind::Pnpm),
+            ("node /work/app/vite.js", AppKind::Vite),
+            (
+                "node node /usr/local/lib/node_modules/npm/bin/npx-cli.js -y @kilocode/cli",
+                AppKind::Kilo,
+            ),
+            (
+                "/opt/bin/node node /tmp/corepack/dist/pnpm.js exec vite",
+                AppKind::Vite,
+            ),
+            ("node /usr/local/bin/npx expo start", AppKind::Expo),
+            ("node /opt/bin/claude", AppKind::ClaudeCode),
+            ("node /opt/bin/pi", AppKind::Pi),
+            ("/opt/bin/node node /usr/local/bin/auggie", AppKind::Auggie),
+            ("node /work/app/node_modules/.bin/expo start", AppKind::Expo),
+            (
+                "node /work/app/node_modules/@openai/codex/bin/codex.js",
+                AppKind::Codex,
+            ),
+            (
+                "node /work/app/node_modules/@google/gemini-cli/dist/index.js",
+                AppKind::Gemini,
+            ),
+            (
+                "node /work/app/node_modules/.pnpm/@openai+codex@1.0.0/node_modules/@openai/codex/bin/codex.js",
+                AppKind::Codex,
+            ),
+            ("sudo -u claude git status", AppKind::Git),
+            ("npx --package @openai/codex vite", AppKind::Vite),
+            ("npx @other/codex", AppKind::Npm),
+            ("python3 /Users/me/.venv/bin/hermes --tui", AppKind::Hermes),
+            (
+                "python3 /Users/me/.venv/bin/uvicorn app:main",
+                AppKind::Uvicorn,
+            ),
+        ] {
+            assert_eq!(detect(command), kind, "{command}");
+        }
+    }
+
+    #[test]
+    fn duplicate_argv0_process_strings_are_consumed() {
+        for (command, kind) in [
+            (
+                "/opt/bin/node node /opt/claude-code/cli.js",
+                AppKind::ClaudeCode,
+            ),
+            (
+                "/usr/bin/python3 python3 -m uvicorn main:app",
+                AppKind::Uvicorn,
+            ),
+            ("/opt/homebrew/bin/claude claude", AppKind::ClaudeCode),
+            ("/opt/bin/node /opt/bin/node server.js", AppKind::Node),
+        ] {
+            assert_eq!(detect(command), kind, "{command}");
+        }
+    }
+
+    #[test]
+    fn operands_paths_and_prose_never_become_agents() {
+        for command in [
+            "git commit -m claude",
+            "ssh grok",
+            "node -e 'console.log(1)'",
+            "echo claude",
+            "cat /tmp/grok",
+            "git -C /tmp/claude status",
+            "node server.js claude",
+            "node /work/claude/example.js",
+            "node /tmp/grok/server.js",
+            "npm install @openai/codex",
+            "node /work/node_modules/@fake/codex/cli.js",
+            "node /work/codex/other/deep/index.js",
+        ] {
+            let kind = detect(command);
+            assert!(
+                !matches!(
+                    kind,
+                    AppKind::ClaudeCode
+                        | AppKind::Grok
+                        | AppKind::Codex
+                        | AppKind::Pi
+                        | AppKind::Kilo
+                        | AppKind::Auggie
+                        | AppKind::Qoder
+                ),
+                "{command} unexpectedly detected as {kind:?}"
+            );
+        }
+        // A couple of those carry their own honest identity instead.
+        assert_eq!(detect("git commit -m claude"), AppKind::Git);
+        assert_eq!(detect("ssh grok"), AppKind::Ssh);
+        assert_eq!(detect("node server.js claude"), AppKind::Node);
+        assert_eq!(detect("node -e 'vite.js'"), AppKind::Node);
+        assert_eq!(detect("node --eval server.js"), AppKind::Node);
+        assert_eq!(detect("python3 -m git"), AppKind::Python);
+        // Tokenizer edges: terminal backslash and non-ASCII bytes never panic.
+        assert_eq!(detect("git foo\\"), AppKind::Git);
+        assert_eq!(detect("git"), AppKind::Git);
+        assert_eq!(detect("echo caf\u{e9}"), AppKind::Shell);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn grok_symlinked_agent_host_resolves_through_proc_pidpath() {
+        let dir = tempfile::tempdir().unwrap();
+        let install = dir.path().join("test user/.grok/downloads");
+        std::fs::create_dir_all(&install).unwrap();
+        let exe = install.join("agent-host-2.0.25-macos-x86_64");
+        std::fs::copy("/bin/sleep", &exe).unwrap();
+        let alias = dir.path().join("agent");
+        std::os::unix::fs::symlink(&exe, &alias).unwrap();
+        let mut child = std::process::Command::new(alias).arg("4").spawn().unwrap();
+        let command = crate::platform::process_command(child.id() as i32);
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(
+            detect(command.as_deref().unwrap()),
+            AppKind::Grok,
+            "{command:?}"
+        );
+    }
+
+    #[test]
     fn every_app_kind_has_a_valid_clean_monochrome_svg_icon() {
-        assert_eq!(ALL_APP_KINDS.len(), 56);
+        assert_eq!(ALL_APP_KINDS.len(), 73);
         for kind in ALL_APP_KINDS {
             let icon = icon_for(*kind);
             assert!(
@@ -979,12 +1179,43 @@ mod tests {
     #[test]
     fn title_fallback_uses_whole_tokens_only() {
         assert_eq!(detect_app(None, None, "claude"), AppKind::ClaudeCode);
+        assert_eq!(detect_app(None, None, "Claude Code"), AppKind::ClaudeCode);
+        assert_eq!(detect_app(None, None, "Grok Build"), AppKind::Grok);
+        assert_eq!(detect_app(None, None, "grok"), AppKind::Grok);
         assert_eq!(detect_app(None, None, "cargo test"), AppKind::Cargo);
         assert_eq!(detect_app(None, None, "~/code/api"), AppKind::Shell);
+        assert_eq!(detect_app(None, None, "~/code/claude"), AppKind::Shell);
+        assert_eq!(detect_app(None, None, "/grok"), AppKind::Shell);
+        assert_eq!(detect_app(None, None, "~/grok"), AppKind::Shell);
+        assert_eq!(detect_app(None, None, "./claude"), AppKind::Shell);
+        assert_eq!(detect_app(None, None, "../codex"), AppKind::Shell);
+        assert_eq!(detect_app(None, None, "~/work/grok"), AppKind::Shell);
+        assert_eq!(detect_app(None, None, "~/code/pi"), AppKind::Shell);
+        assert_eq!(
+            detect_app(None, None, "user@host:~/code/claude"),
+            AppKind::Shell
+        );
+        assert_eq!(
+            detect_app(None, None, "editing claude docs"),
+            AppKind::Shell
+        );
         assert_eq!(detect_app(None, None, "rapid"), AppKind::Shell);
         assert_eq!(detect_app(None, None, "digit"), AppKind::Shell);
         assert_eq!(detect_app(None, None, "butterfly"), AppKind::Shell);
         assert_eq!(detect_app(None, None, "mango"), AppKind::Shell);
         assert_eq!(detect_app(None, None, "airflow"), AppKind::Shell);
+    }
+
+    #[test]
+    fn osc_names_override_everything() {
+        assert_eq!(
+            detect_app(Some("Grok Build"), Some("cargo test"), "nvim"),
+            AppKind::Grok
+        );
+        assert_eq!(
+            detect_app(Some("grok-build"), Some("vim"), "zsh"),
+            AppKind::Grok
+        );
+        assert_eq!(detect_app(Some("kilo-code"), None, "zsh"), AppKind::Kilo);
     }
 }

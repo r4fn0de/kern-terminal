@@ -36,12 +36,49 @@ fn open_target(target: &str) {
     }
 }
 
+/// Resolves the real on-disk path of a process executable. Unlike the KERN_PROCARGS2
+/// executable string this follows symlink chains, which is what disambiguates generic
+/// launcher names (`agent`, `agent-host`) installed through versioned directories.
+#[cfg(target_os = "macos")]
+fn proc_real_path(pid: i32) -> Option<String> {
+    use std::ffi::CStr;
+
+    let mut buf = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    // SAFETY: `buf` is valid writable memory for `buf.len()` bytes; proc_pidpath writes
+    // at most that many bytes and returns the path length, or 0 on failure. The buffer
+    // is zero-initialized beyond the written path, so a NUL terminator exists in bounds.
+    let written = unsafe { libc::proc_pidpath(pid, buf.as_mut_ptr().cast(), buf.len() as u32) };
+    if written <= 0 {
+        return None;
+    }
+    let path = CStr::from_bytes_until_nul(&buf).ok()?.to_string_lossy();
+    (!path.is_empty()).then(|| path.into_owned())
+}
+
 #[cfg(target_os = "macos")]
 pub(crate) fn process_command(pid: i32) -> Option<String> {
     use std::ffi::CStr;
 
     let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
-    let mut buf = [0u8; 4096];
+    // The region is argc + executable + argv + envp with no separators, and when the
+    // buffer is too small the kernel copies its TAIL — useless. Size it first; the
+    // executable and argv live at the head, so a bounded region is fine to read fully.
+    let mut needed: usize = 0;
+    // SAFETY: null oldp queries the required size into `needed`.
+    let sized = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            mib.len() as libc::c_uint,
+            std::ptr::null_mut(),
+            &mut needed,
+            std::ptr::null_mut(),
+            0,
+        )
+    } == 0;
+    if !sized || needed > (1 << 20) {
+        return proc_real_path(pid);
+    }
+    let mut buf = vec![0u8; needed.max(4096)];
     let mut len = buf.len();
     // SAFETY: `mib` names a valid sysctl, `buf` is valid writable memory for `len` bytes,
     // and sysctl updates `len` to the number of bytes actually written on success.
@@ -56,7 +93,9 @@ pub(crate) fn process_command(pid: i32) -> Option<String> {
         )
     } == 0;
     if !ok || len < std::mem::size_of::<libc::c_int>() {
-        return None;
+        // The argument block is privileged or gone; the executable path alone still
+        // carries the identity for known launchers.
+        return proc_real_path(pid);
     }
 
     let argc = i32::from_ne_bytes(buf[..4].try_into().ok()?).clamp(1, 32) as usize;
@@ -87,7 +126,31 @@ pub(crate) fn process_command(pid: i32) -> Option<String> {
             words.push(arg.into_owned());
         }
     }
-    (!words.is_empty()).then(|| words.join(" "))
+    // Generic launcher names carry no identity of their own: when the executable is a
+    // bare `agent`/`agent-host` outside any `.grok` tree, resolve the real binary once.
+    // When KERN_PROCARGS2 already exposes the versioned `.grok` path this never runs.
+    if let Some(executable) = words.first()
+        && matches!(executable.rsplit('/').next(), Some("agent" | "agent-host"))
+        && !executable.contains("/.grok/")
+        && let Some(real) = proc_real_path(pid)
+        && real.contains("/.grok/")
+    {
+        words[0] = real;
+    }
+    // Re-quote whitespace-bearing words (paths with spaces) so the joined string still
+    // tokenizes back into the original arguments.
+    let joined = words
+        .iter()
+        .map(|word| {
+            if word.chars().any(char::is_whitespace) && !word.starts_with('"') {
+                format!("\"{word}\"")
+            } else {
+                word.clone()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    (!words.is_empty()).then_some(joined)
 }
 
 #[cfg(not(target_os = "macos"))]

@@ -1,0 +1,372 @@
+use rune::AppSpec;
+
+use crate::config::TabLayout;
+use crate::input::on_key;
+use crate::poll::poll;
+use crate::settings;
+use crate::state::{Search, State};
+use crate::{setup, view::view};
+
+pub(crate) fn load_demo_plugins(s: &mut State) {
+    if s.plugins.plugins.contains_key("demo") {
+        return;
+    }
+    let _ = s.plugins.load_inline(
+        "demo",
+        r#"
+        kern.commands.register({
+            id = "demo.hello",
+            title = "Insert Hello",
+            category = "Demo",
+            run = function()
+                local pane = kern.panes.active() or 0
+                kern.panes.send_text(pane, "hello-from-plugin\n")
+            end,
+        })
+        kern.ui.set_header_badge("demo-badge", { text = "demo", tone = "info" })
+        kern.ui.set_sidebar_badge(0, "demo-sb", { text = "2", tone = "success" })
+        kern.log.info("demo plugin ready")
+        "#,
+        &[crate::plugins::Permission::PtyWrite],
+    );
+}
+
+fn sidebar_demo_scene(s: &mut State) {
+    s.pane_mut().session.feed_demo();
+    s.pane_mut().title = String::from("user@host:~/code/kern-terminal");
+    s.pane_mut().session.title = String::from("user@host:~/code/kern-terminal");
+    s.refresh();
+    s.tab_meta_mut(0).pinned = true;
+    s.tab_meta_mut(0).last_output = Some(std::time::Instant::now());
+
+    s.new_tab();
+    s.pane_mut().title = String::from("claude");
+    s.pane_mut().session.title = String::from("claude");
+
+    s.new_tab();
+    s.pane_mut().title = String::from("codex");
+    s.pane_mut().session.title = String::from("codex");
+
+    s.new_tab();
+    s.pane_mut().title = String::from("opencode");
+    s.pane_mut().session.title = String::from("opencode");
+
+    s.new_tab();
+    s.pane_mut().title = String::from("pi");
+    s.pane_mut().session.title = String::from("pi");
+    s.pane_mut().bell = true;
+    s.tab_meta_mut(4).unread = true;
+
+    s.new_tab();
+    s.pane_mut().title = String::from("devin");
+    s.pane_mut().session.title = String::from("devin");
+
+    s.new_tab();
+    s.pane_mut().title = String::from("cargo test");
+    s.pane_mut().session.title = String::from("cargo test");
+    s.select_group(0);
+}
+
+/// Deterministic Git fixtures for the `git` and `git-split` scenes: a linked worktree with
+/// divergence, a clean long-branch checkout, and a pane outside any repository.
+fn git_scene_panes(s: &mut State, split: bool) {
+    s.scene_tab_layout = Some(TabLayout::Horizontal);
+    s.config.tab_layout = TabLayout::Horizontal;
+    if split {
+        s.split();
+        s.split_below();
+    }
+    let home = std::env::var("HOME").unwrap_or_else(|_| String::from("/Users/user"));
+    let base = format!("{home}/Documents/Developer");
+    let worktree_cwd = format!("{base}/kern-terminal-link");
+    let main_cwd = format!("{base}/kern-terminal");
+    let plain_cwd = format!("{base}/notes");
+    s.git.insert_fixture(
+        &worktree_cwd,
+        crate::git_status::GitStatus {
+            root: worktree_cwd.clone(),
+            branch: Some(String::from("feature/git-badge")),
+            head: String::from("a1b2c3d"),
+            changed: 3,
+            upstream: Some(String::from("origin/feature/git-badge")),
+            divergence: Some((2, 1)),
+            worktree: Some(String::from("kern-terminal-link")),
+        },
+    );
+    s.git.insert_fixture(
+        &main_cwd,
+        crate::git_status::GitStatus {
+            root: main_cwd.clone(),
+            branch: Some(String::from(
+                "feature/extremely-long-branch-name-for-truncation",
+            )),
+            head: String::from("e5f6a7b"),
+            changed: 0,
+            upstream: Some(String::from(
+                "origin/feature/extremely-long-branch-name-for-truncation",
+            )),
+            divergence: Some((0, 0)),
+            worktree: None,
+        },
+    );
+    let cwds = if split {
+        vec![worktree_cwd, main_cwd, plain_cwd]
+    } else {
+        vec![worktree_cwd]
+    };
+    for (pane, cwd) in s.panes.iter_mut().zip(cwds.iter().cycle()) {
+        pane.session.seed_cwd(Some(cwd));
+        pane.title = String::from("zsh");
+        pane.session.title = String::from("zsh");
+        pane.session.feed(
+            b"~ $ git status --short\r\n M src/ui/git_badge.rs\r\n~ $ \x1b[32mready\x1b[0m\r\n",
+        );
+        pane.refresh_screen();
+    }
+    s.focus(0);
+    s.refresh();
+}
+
+pub(crate) fn spec() -> AppSpec<State> {
+    AppSpec::<State> {
+        min_size: Some((320.0, 200.0)),
+        setup: Some(setup),
+        poll: Some(poll),
+        on_key: Some(on_key),
+        scenes: &[
+            ("demo", |s: &mut State| {
+                s.pane_mut().session.feed_demo();
+                s.refresh();
+            }),
+            ("commands", |s: &mut State| {
+                let session = &mut s.pane_mut().session;
+                session.feed(
+                    b"\x1b]133;A\x07$ ls src\r\n\x1b]133;C;cmdline_url=ls%20src\x07main.rs ui.rs\r\n\x1b]133;D;0\x07\x1b]133;A\x07",
+                );
+                session.feed(
+                    b"$ cargo check\r\n\x1b]133;C;cmdline_url=cargo%20check\x07error[E0308]: mismatched types\r\n\x1b]133;D;1\x07\x1b]133;A\x07",
+                );
+                session.feed(b"$ cargo test\r\n\x1b]133;C;cmdline_url=cargo%20test\x07");
+                session.backdate_command_start_for_scene(std::time::Duration::from_millis(12_400));
+                session.feed(
+                    b"running 168 tests\r\ntest result: ok. 168 passed\r\n\x1b]133;D;0\x07\x1b]133;A\x07$ ",
+                );
+                s.refresh();
+            }),
+            ("history", |s: &mut State| {
+                let mut bytes = Vec::new();
+                for n in 0..120 {
+                    bytes.extend_from_slice(format!("linha {n:03}\r\n").as_bytes());
+                }
+                s.pane_mut().session.feed(&bytes);
+                s.refresh();
+            }),
+            ("split", |s: &mut State| {
+                s.pane_mut().session.feed_demo();
+                s.refresh();
+                s.split();
+                s.split();
+            }),
+            ("panes", |s: &mut State| {
+                s.pane_mut().session.feed(
+                    b"~/kern $ git status --short\r\n M src/pane_layout.rs\r\n M src/ui/panes.rs\r\n~/kern $ \x1b[32mready\x1b[0m\r\n",
+                );
+                s.refresh();
+                s.split();
+                s.pane_mut().session.feed(
+                    b"$ cargo test --locked\r\nrunning 182 tests\r\ntest result: ok. 182 passed\r\n$ \x1b[32mdone\x1b[0m\r\n",
+                );
+                s.refresh();
+                s.split_below();
+                s.pane_mut().session.feed(
+                    b"$ tail -f kern.log\r\n[12:04:11] pane layout settled\r\n[12:04:12] pty resize 80x24\r\n[12:04:13] watching plugins\r\n",
+                );
+                s.refresh();
+            }),
+            ("pane-cards", |s: &mut State| {
+                s.scene_tab_layout = Some(TabLayout::Horizontal);
+                s.config.tab_layout = TabLayout::Horizontal;
+                s.split();
+                s.split();
+                s.split();
+                s.split_below();
+                s.focus(3);
+                let home = std::env::var("HOME").unwrap_or_else(|_| String::from("/Users/user"));
+                let project = |name: &str| format!("{home}/Documents/Developer/{name}");
+                let samples = [
+                    (
+                        project("kern-terminal"),
+                        String::from(
+                            "~/Documents/Developer/kern-terminal $ git status --short\r\n M src/ui/pane_card.rs\r\n M src/ui/panes.rs\r\n~/Documents/Developer/kern-terminal $ \x1b[32mready\x1b[0m\r\n",
+                        ),
+                    ),
+                    (
+                        project("site"),
+                        String::from(
+                            "~/Documents/Developer/site $ git status\r\nOn branch main\r\nworking tree clean\r\n~/Documents/Developer/site $ \r\n",
+                        ),
+                    ),
+                    (
+                        project("api"),
+                        String::from(
+                            "~/Documents/Developer/api $ cargo check\r\n    Finished dev profile\r\n~/Documents/Developer/api $ \r\n",
+                        ),
+                    ),
+                    (
+                        project("infra"),
+                        String::from(
+                            "~/Documents/Developer/infra $ git log -1 --oneline\r\n7c089ba panes\r\n~/Documents/Developer/infra $ \r\n",
+                        ),
+                    ),
+                    (
+                        project("infra"),
+                        String::from(
+                            "~/Documents/Developer/infra $ tail -n 3 deploy.log\r\n12:04 build ok\r\n12:05 deploy ok\r\n~/Documents/Developer/infra $ \r\n",
+                        ),
+                    ),
+                ];
+                for (pane, (cwd, bytes)) in s.panes.iter_mut().zip(samples) {
+                    pane.session.seed_cwd(Some(&cwd));
+                    pane.title = String::from("zsh");
+                    pane.session.title = String::from("zsh");
+                    pane.session.feed(bytes.as_bytes());
+                    pane.refresh_screen();
+                }
+                s.refresh();
+            }),
+            ("alt", |s: &mut State| {
+                let mut bytes = Vec::new();
+                for n in 0..120 {
+                    bytes.extend_from_slice(format!("linha {n:03}\r\n").as_bytes());
+                }
+                bytes.extend_from_slice(b"\x1b[?1049h");
+                for n in 0..10 {
+                    bytes.extend_from_slice(format!("ALT {n}\r\n").as_bytes());
+                }
+                s.pane_mut().session.feed(&bytes);
+                s.refresh();
+            }),
+            ("hsearch", |s: &mut State| {
+                let mut bytes = Vec::new();
+                for n in 0..120 {
+                    bytes.extend_from_slice(format!("linha {n:03}\r\n").as_bytes());
+                }
+                s.pane_mut().session.feed(&bytes);
+                s.search = Some(Search {
+                    query: String::from("linha 010"),
+                    ..Search::default()
+                });
+                s.refresh();
+                s.next_match(true);
+            }),
+            ("theme", |s: &mut State| {
+                s.pane_mut().session.feed(
+                    b"\x1b[32m\xE2\x9E\x9C\x1b[0m  \x1b[36mkern-terminal\x1b[0m \x1b[34mgit:(\x1b[31mmain\x1b[34m)\x1b[0m \x1b[33m\xE2\x9C\x97\x1b[0m\r\n                      \x1b[31mred\x1b[0m \x1b[32mgreen\x1b[0m \x1b[33myellow\x1b[0m \x1b[34mblue\x1b[0m \x1b[35mmagenta\x1b[0m \x1b[36mcyan\x1b[0m\r\n                      \x1b[91mbright-red\x1b[0m \x1b[92mbright-green\x1b[0m \x1b[93mbright-yellow\x1b[0m\r\n                      \x1b[94mbright-blue\x1b[0m \x1b[95mbright-magenta\x1b[0m \x1b[96mbright-cyan\x1b[0m \x1b[90mmuted\x1b[0m\r\n",
+                );
+                s.refresh();
+            }),
+            ("agent-icons", |s: &mut State| {
+                let demo = |s: &mut State, command: &str| {
+                    s.pane_mut()
+                        .session
+                        .set_demo_foreground_command(Some(command));
+                    s.pane_mut().title = String::from(command);
+                    s.pane_mut().session.title = String::from(command);
+                };
+                s.pane_mut().session.feed_demo();
+                demo(s, "grok");
+                for command in [
+                    "agy",
+                    "auggie",
+                    "crush",
+                    "junie",
+                    "kilo",
+                    "muse",
+                    "hermes",
+                    "qoder",
+                    "pnpm exec vite",
+                    "npx expo start",
+                    "bunx next dev",
+                    "uvx ruff check",
+                ] {
+                    s.new_tab();
+                    demo(s, command);
+                }
+                s.select_group(0);
+                s.refresh();
+            }),
+            ("sidebar", |s: &mut State| {
+                sidebar_demo_scene(s);
+            }),
+            ("horizontal", |s: &mut State| {
+                sidebar_demo_scene(s);
+                s.scene_tab_layout = Some(TabLayout::Horizontal);
+                s.config.tab_layout = TabLayout::Horizontal;
+            }),
+            ("git", |s: &mut State| {
+                git_scene_panes(s, false);
+            }),
+            ("git-split", |s: &mut State| {
+                git_scene_panes(s, true);
+            }),
+            ("settings", |s: &mut State| {
+                rune::scene_window(settings::window_spec());
+                s.pane_mut().session.feed(
+                    b"\x1b[32mkern-terminal\x1b[0m \x1b[34mgit:(\x1b[31mmain\x1b[34m)\x1b[0m\r\n",
+                );
+                s.refresh();
+            }),
+            ("search", |s: &mut State| {
+                s.pane_mut().session.feed_demo();
+                s.search = Some(Search {
+                    query: String::from("hello"),
+                    ..Search::default()
+                });
+                s.refresh();
+            }),
+            ("confirm", |s: &mut State| {
+                s.pane_mut().session.feed_demo();
+                s.refresh();
+                s.confirm_close = Some(s.active);
+            }),
+            ("palette", |s: &mut State| {
+                s.pane_mut().session.feed_demo();
+                s.refresh();
+                load_demo_plugins(s);
+                s.open_palette();
+            }),
+            ("plugins-settings", |s: &mut State| {
+                rune::scene_window(settings::window_spec());
+                load_demo_plugins(s);
+                // A second demo entry stuck in pending approval, as a fresh Git install would be.
+                let _ = s.plugins.load_inline(
+                    "git-tools",
+                    "kern.log.warn('git-tools awaiting approval')",
+                    &[
+                        crate::plugins::Permission::NetHttp,
+                        crate::plugins::Permission::ProcessExec,
+                    ],
+                );
+                if let Some(loaded) = s.plugins.plugins.get_mut("git-tools") {
+                    loaded.status = crate::plugins::PluginStatus::PendingApproval;
+                }
+                let entry = s
+                    .plugins
+                    .registry
+                    .plugins
+                    .entry(String::from("git-tools"))
+                    .or_default();
+                entry.source = crate::plugins::manifest::PluginSource::Git {
+                    url: String::from("https://github.com/example/git-tools.git"),
+                    branch: None,
+                    rev: None,
+                    installed_at: None,
+                };
+                s.settings_section = settings::SettingsSection::Plugins;
+                s.pane_mut().session.feed_demo();
+                s.refresh();
+            }),
+        ],
+        ..AppSpec::new("kern", (900.0, 560.0), State::new, view)
+    }
+}

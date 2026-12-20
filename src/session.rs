@@ -1159,8 +1159,7 @@ impl Session {
         self.fg_command.as_deref()
     }
 
-    #[cfg(test)]
-    pub(crate) fn set_foreground_command_for_test(&mut self, command: Option<&str>) {
+    pub(crate) fn set_demo_foreground_command(&mut self, command: Option<&str>) {
         self.fg_command = command.map(str::to_string);
     }
 

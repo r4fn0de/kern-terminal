@@ -15,7 +15,7 @@ fn close_button(k: &Kit) -> El {
         .w(24.0)
         .h(24.0)
         .center()
-        .radius(6.0)
+        .radius(7.0)
         .hover(k.c.hover)
         .label("Close")
         .on_press(|s: &mut State, tx: &mut rune::Tx| {
@@ -84,7 +84,7 @@ fn list_body(modal: &PluginModalState, k: &Kit) -> El {
                     .w_full()
                     .h(30.0)
                     .px(9.0)
-                    .radius(6.0)
+                    .radius(7.0)
                     .center_y()
                     .fill(if selected {
                         k.c.surface_base
@@ -279,7 +279,7 @@ pub(crate) fn plugin_modal(s: &State, k: &Kit, width: f32, height: f32) -> El {
         .w(panel_w)
         .gap(10.0)
         .padding(14.0)
-        .radius(12.0)
+        .radius(21.0)
         .fill(k.c.bg_base.alpha(0.98))
         .border(1.0, k.c.border_base)
         .child(

@@ -278,25 +278,13 @@ fn bar_button(
         .child(glyph)
 }
 
-/// The trailing actions of the horizontal tab bar: the focused pane's Git badge when its
-/// tab has a single unsplit pane, then the new-tab and settings buttons.
-fn horizontal_actions(s: &State, pal: &crate::theme::ChromePalette) -> El {
-    let single = s
-        .panes
-        .iter()
-        .filter(|pane| pane.group == s.active_group())
-        .nth(1)
-        .is_none();
-    let mut actions = row()
+/// The trailing actions of the horizontal tab bar: the new-tab and settings buttons.
+fn horizontal_actions() -> El {
+    row()
         .key("horizontal-tab-actions")
         .center_y()
         .gap(4.0)
-        .pr(8.0);
-    let budget = (s.pane_area[0] / 3.0).min(260.0);
-    if single && let Some(badge) = crate::ui::git_badge::git_badge(s, s.active, pal, budget) {
-        actions = actions.child(badge);
-    }
-    actions
+        .pr(8.0)
 }
 
 pub(crate) fn horizontal_tab_bar(s: &State, k: &Kit, dark: bool, traffic_inset: f32) -> El {
@@ -333,7 +321,7 @@ pub(crate) fn horizontal_tab_bar(s: &State, k: &Kit, dark: bool, traffic_inset: 
                 .child(col().key("traffic-space").w(traffic_inset + 8.0))
                 .child(tabs)
                 .child(
-                    horizontal_actions(s, &pal)
+                    horizontal_actions()
                         .child(bar_button(
                             "tab-new",
                             "New tab (⌘T)",

@@ -1,0 +1,482 @@
+use super::*;
+
+#[test]
+fn settings_sidebar_switches_sections() {
+    let mut rt = configured_runtime();
+    rt.key(command_key(Key::Command(',')));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.shared_window_keys().contains(&"settings"));
+
+    rt.with_window("settings", |settings| {
+        settings.frame(1.5 / 60.0);
+        for key in [
+            "settings-nav-general",
+            "settings-nav-appearance",
+            "settings-nav-terminal",
+            "settings-nav-shortcuts",
+        ] {
+            assert!(settings.find(key).is_some(), "missing sidebar row {key}");
+        }
+
+        let (x, y) = settings
+            .find("settings-nav-terminal")
+            .expect("terminal nav row");
+        settings.pointer_down(x, y);
+        settings.pointer_up(x, y);
+        settings.frame(2.0 / 60.0);
+        assert_eq!(settings.state.settings_section, SettingsSection::Terminal);
+        assert!(settings.find("settings-row-smooth-scrolling").is_some());
+        assert!(settings.find("settings-row-cursor-blink").is_some());
+    })
+    .expect("settings shared window");
+}
+
+#[test]
+fn settings_query_filters_rows_across_sections() {
+    let mut rt = configured_runtime();
+    rt.key(command_key(Key::Command(',')));
+    rt.frame(0.5 / 60.0);
+
+    rt.with_window("settings", |settings| {
+        settings.frame(1.0 / 60.0);
+        assert!(settings.find("settings-row-config-path").is_some());
+
+        settings.state.settings_edit.replace_text("smooth");
+        settings.frame(1.5 / 60.0);
+        assert!(settings.find("settings-row-smooth-scrolling").is_some());
+        assert!(settings.find("settings-row-config-path").is_none());
+        assert!(settings.find("settings-row-cursor-blink").is_none());
+
+        settings
+            .state
+            .settings_edit
+            .replace_text("definitely no such setting");
+        settings.frame(2.0 / 60.0);
+        assert!(settings.find("settings-no-results").is_some());
+    })
+    .expect("settings shared window");
+}
+
+#[test]
+fn settings_native_window_opens_focuses_and_closes() {
+    let mut rt = configured_runtime();
+    rt.key(command_key(Key::Command(',')));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.settings_window.is_some());
+    assert!(rt.shared_window_keys().contains(&"settings"));
+
+    rt.key(command_key(Key::Command(',')));
+    rt.frame(1.5 / 60.0);
+    assert_eq!(
+        rt.shared_window_keys()
+            .iter()
+            .filter(|key| **key == "settings")
+            .count(),
+        1,
+        "⌘, focuses the existing Settings window instead of opening a duplicate"
+    );
+
+    rt.with_window("settings", |settings| {
+        settings.frame(1.7 / 60.0);
+        let (x, y) = settings.find("input").expect("Settings search input");
+        settings.pointer_down(x, y);
+        settings.pointer_up(x, y);
+        settings.frame(1.8 / 60.0);
+        assert!(
+            focused_element(settings).is_some(),
+            "clicking the search input focuses it"
+        );
+        settings.state.settings_edit.replace_text("smooth");
+        settings.state.settings_query = String::from("smooth");
+        settings.frame(2.0 / 60.0);
+        settings.key(KeyEvent {
+            key: Key::Escape,
+            mods: Mods::default(),
+        });
+        settings.frame(2.5 / 60.0);
+        assert!(settings.state.settings_query.is_empty());
+    })
+    .expect("first Escape should clear search without closing");
+    assert!(
+        rt.shared_window_keys().contains(&"settings"),
+        "first Escape closed the Settings window"
+    );
+
+    rt.with_window("settings", |settings| {
+        settings.key(KeyEvent {
+            key: Key::Escape,
+            mods: Mods::default(),
+        });
+        settings.frame(3.0 / 60.0);
+    });
+    assert!(
+        !rt.shared_window_keys().contains(&"settings"),
+        "second Escape should close the Settings window"
+    );
+    assert!(rt.state.settings_window.is_none());
+
+    rt.state.pane_mut().session.written.clear();
+    rt.key(KeyEvent {
+        key: Key::Text(String::from("x")),
+        mods: Mods::default(),
+    });
+    rt.frame(4.0 / 60.0);
+    assert!(
+        rt.state
+            .pane()
+            .session
+            .written
+            .iter()
+            .any(|bytes| bytes == b"x"),
+        "terminal input still works after Settings closes"
+    );
+
+    rt.key(command_key(Key::Command(',')));
+    rt.frame(5.0 / 60.0);
+    assert!(rt.shared_window_keys().contains(&"settings"));
+    rt.with_window("settings", |settings| {
+        settings.frame(5.5 / 60.0);
+        settings.key(command_key(Key::Command('w')));
+        settings.frame(6.0 / 60.0);
+    });
+    assert!(
+        !rt.shared_window_keys().contains(&"settings"),
+        "⌘W should close the Settings window"
+    );
+    assert!(rt.state.settings_window.is_none());
+
+    rt.key(command_key(Key::Command(',')));
+    rt.frame(7.0 / 60.0);
+    assert!(rt.shared_window_keys().contains(&"settings"));
+    assert!(
+        rt.request_close_window("settings"),
+        "native close request should close the Settings window"
+    );
+    assert!(!rt.shared_window_keys().contains(&"settings"));
+    assert!(rt.state.settings_window.is_none());
+}
+
+#[test]
+fn command_indicators_settings_segmented_control_selects_modes() {
+    fn click_label(settings: &mut rune::Runtime<State>, label: &str, frame: f64) {
+        let segment = settings
+            .elements()
+            .into_iter()
+            .find(|element| element.text.as_deref() == Some(label))
+            .unwrap_or_else(|| panic!("{label} segmented-control label"));
+        let x = segment.rect[0] + segment.rect[2] * 0.5;
+        let y = segment.rect[1] + segment.rect[3] * 0.5;
+        settings.pointer_down(x, y);
+        settings.pointer_up(x, y);
+        settings.frame(frame);
+    }
+
+    let mut rt = configured_runtime();
+    rt.key(command_key(Key::Command(',')));
+    rt.frame(0.5 / 60.0);
+
+    rt.with_window("settings", |settings| {
+        settings.frame(1.0 / 60.0);
+        let (x, y) = settings
+            .find("settings-nav-terminal")
+            .expect("terminal nav row");
+        settings.pointer_down(x, y);
+        settings.pointer_up(x, y);
+        settings.frame(1.5 / 60.0);
+        assert_eq!(settings.state.settings_section, SettingsSection::Terminal);
+        assert!(settings.find("settings-row-command-indicators").is_some());
+        assert_eq!(
+            settings.state.config.command_indicators,
+            CommandIndicators::ErrorsOnly
+        );
+
+        click_label(settings, "Always", 2.0 / 60.0);
+        assert_eq!(
+            settings.state.config.command_indicators,
+            CommandIndicators::Always
+        );
+        click_label(settings, "Never", 2.5 / 60.0);
+        assert_eq!(
+            settings.state.config.command_indicators,
+            CommandIndicators::Never
+        );
+        click_label(settings, "Errors only", 3.0 / 60.0);
+        assert_eq!(
+            settings.state.config.command_indicators,
+            CommandIndicators::ErrorsOnly
+        );
+    })
+    .expect("settings shared window");
+
+    rt.frame(4.0 / 60.0);
+    assert_eq!(
+        rt.state.config.command_indicators,
+        CommandIndicators::ErrorsOnly
+    );
+}
+
+#[test]
+fn settings_appearance_tab_layout_switches_to_horizontal() {
+    let mut rt = configured_runtime();
+    rt.key(command_key(Key::Command(',')));
+    rt.frame(0.5 / 60.0);
+
+    rt.with_window("settings", |settings| {
+        settings.frame(1.0 / 60.0);
+        let (x, y) = settings
+            .find("settings-nav-appearance")
+            .expect("appearance nav row");
+        settings.pointer_down(x, y);
+        settings.pointer_up(x, y);
+        settings.frame(2.0 / 60.0);
+        assert_eq!(settings.state.settings_section, SettingsSection::Appearance);
+        assert!(settings.find("settings-row-tab-layout").is_some());
+
+        let horizontal = settings
+            .elements()
+            .into_iter()
+            .find(|element| element.text.as_deref() == Some("Horizontal"))
+            .expect("horizontal segmented-control label");
+        let x = horizontal.rect[0] + horizontal.rect[2] * 0.5;
+        let y = horizontal.rect[1] + horizontal.rect[3] * 0.5;
+        settings.pointer_down(x, y);
+        settings.pointer_up(x, y);
+        settings.frame(3.0 / 60.0);
+        assert_eq!(settings.state.config.tab_layout, TabLayout::Horizontal);
+    })
+    .expect("settings shared window");
+
+    rt.frame(4.0 / 60.0);
+    assert_eq!(rt.state.config.tab_layout, TabLayout::Horizontal);
+    assert!(rt.find("horizontal-tab-bar").is_some());
+}
+
+#[test]
+fn settings_plugins_page_renders_plugins_permissions_and_logs() {
+    let mut rt = configured_runtime();
+    rt.update(|s, _| load_demo_plugins(s));
+    rt.key(command_key(Key::Command(',')));
+    rt.frame(0.5 / 60.0);
+
+    rt.with_window("settings", |settings| {
+        settings.frame(1.0 / 60.0);
+        let (x, y) = settings
+            .find("settings-nav-plugins")
+            .expect("plugins nav row");
+        settings.pointer_down(x, y);
+        settings.pointer_up(x, y);
+        settings.frame(2.0 / 60.0);
+        assert_eq!(settings.state.settings_section, SettingsSection::Plugins);
+
+        for key in [
+            "plugins-git-input",
+            "plugins-controls-enabled",
+            "plugins-controls-hot-reload",
+            "plugin-demo-header",
+            "plugin-perm-demo-pty.write",
+        ] {
+            assert!(settings.find(key).is_some(), "missing element {key}");
+        }
+
+        // The toggle row renders; expanding the section shows the demo plugin's entries.
+        // (The row sits below the fold of the small settings window, so expansion is
+        // driven through the same state the row's on_press writes.)
+        assert!(settings.find("plugin-demo-logs-toggle").is_some());
+        settings.update(|s, _| {
+            s.plugin_expanded_logs.insert(String::from("demo"));
+        });
+        settings.frame(3.0 / 60.0);
+        assert!(settings.find("plugin-demo-logs").is_some());
+        let has_entry = settings.elements().into_iter().any(|element| {
+            element
+                .text
+                .as_deref()
+                .is_some_and(|t| t.contains("demo plugin ready"))
+        });
+        assert!(has_entry, "log entries render in the expanded section");
+    })
+    .expect("settings shared window");
+}
+
+#[test]
+fn settings_plugins_empty_state_shows_plugins_path() {
+    let mut rt = configured_runtime();
+    rt.key(command_key(Key::Command(',')));
+    rt.frame(0.5 / 60.0);
+    rt.with_window("settings", |settings| {
+        settings.update(|s, _| {
+            s.settings_section = SettingsSection::Plugins;
+        });
+        settings.frame(1.0 / 60.0);
+        assert!(settings.find("plugins-empty-state").is_some());
+    })
+    .expect("settings shared window");
+}
+
+#[test]
+fn settings_scrollback_controls_apply_live_to_existing_and_new_panes() {
+    let mut rt = configured_runtime();
+    rt.key(command_key(Key::Command(',')));
+    rt.frame(0.0);
+    assert!(rt.shared_window_keys().contains(&"settings"));
+    rt.update(|s, _| {
+        s.settings_edit.replace_text("scrollback");
+        s.settings_query = String::from("scrollback");
+    });
+    rt.with_window("settings", |settings| {
+        settings.frame(0.2);
+        for key in [
+            "scrollback-bytes",
+            "scrollback-lines",
+            "scrollback-compression",
+        ] {
+            assert!(settings.find(key).is_some(), "control {key} renders");
+        }
+
+        // The byte-limit picker lists presets, checks the current 64 MiB, and applies a pick.
+        let (x, y) = settings.find("scrollback-bytes").expect("bytes button");
+        settings.pointer_down(x, y);
+        settings.pointer_up(x, y);
+        settings.frame(0.3);
+        let menu = settings.popup_menu().expect("bytes popup menu");
+        assert!(
+            menu_item(menu, "preset-16777216")
+                .title()
+                .contains("16 MiB")
+        );
+        assert!(
+            menu_item(menu, "preset-67108864").is_checked(),
+            "64 MiB starts checked"
+        );
+        assert!(menu_item(menu, "unlimited").title().contains("Unlimited"));
+        settings.resolve_popup(Some("preset-16777216")).unwrap();
+        settings.frame(0.4);
+        assert_eq!(
+            settings.state.config.scrollback_limit_bytes,
+            Some(16 * 1024 * 1024)
+        );
+
+        // The line-limit picker checks Unlimited by default and applies a numeric pick.
+        let (x, y) = settings.find("scrollback-lines").expect("lines button");
+        settings.pointer_down(x, y);
+        settings.pointer_up(x, y);
+        settings.frame(0.5);
+        let menu = settings.popup_menu().expect("lines popup menu");
+        assert!(
+            menu_item(menu, "unlimited").is_checked(),
+            "lines start unlimited"
+        );
+        assert_eq!(menu_item(menu, "preset-10000").title(), "10,000");
+        settings.resolve_popup(Some("preset-10000")).unwrap();
+        settings.frame(0.6);
+        assert_eq!(settings.state.config.scrollback_limit_lines, Some(10_000));
+
+        // Cancelling a menu does nothing.
+        let (x, y) = settings.find("scrollback-lines").expect("lines button");
+        settings.pointer_down(x, y);
+        settings.pointer_up(x, y);
+        settings.frame(0.7);
+        assert!(settings.popup_menu().is_some());
+        settings.resolve_popup(None).unwrap();
+        settings.frame(0.8);
+        assert_eq!(settings.state.config.scrollback_limit_lines, Some(10_000));
+
+        // The compression switch toggles the preference.
+        assert!(settings.state.config.scrollback_compression);
+        let (x, y) = settings
+            .find("scrollback-compression")
+            .expect("compression switch");
+        settings.pointer_down(x, y);
+        settings.pointer_up(x, y);
+        settings.frame(0.9);
+        assert!(
+            !settings.state.config.scrollback_compression,
+            "switch toggles compression off"
+        );
+    })
+    .expect("settings window");
+
+    // Existing panes pick the new limits up live.
+    rt.frame(1.0);
+    rt.update(|s, _| {
+        let mut bytes = Vec::new();
+        for n in 0..12_000 {
+            bytes.extend_from_slice(format!("settings prune row {n}\r\n").as_bytes());
+        }
+        s.pane_mut().session.feed(&bytes);
+    });
+    rt.frame(1.1);
+    assert!(
+        rt.state.pane().session.history_rows() < 11_000,
+        "the 10,000-line limit prunes live: {}",
+        rt.state.pane().session.history_rows()
+    );
+
+    // The existing pane picked up both limits live.
+    assert_eq!(
+        rt.state.panes[0].session.scrollback_limits(),
+        (Some(16 * 1024 * 1024), Some(10_000)),
+        "existing pane limits apply live"
+    );
+
+    // New panes start with the configured limits too, and Unlimited restores growth.
+    rt.update(|s, _| {
+        s.split();
+    });
+    rt.frame(1.15);
+    assert_eq!(
+        rt.state.pane().session.scrollback_limits(),
+        (Some(16 * 1024 * 1024), Some(10_000)),
+        "newly split pane starts with the configured limits"
+    );
+    rt.update(|s, _| {
+        s.update_config(|config| {
+            config.scrollback_limit_lines = None;
+            config.scrollback_limit_bytes = None;
+        });
+    });
+    rt.frame(1.2);
+    rt.update(|s, _| {
+        let mut bytes = Vec::new();
+        for n in 0..11_000 {
+            bytes.extend_from_slice(format!("unlimited row {n}\r\n").as_bytes());
+        }
+        s.pane_mut().session.feed(&bytes);
+    });
+    rt.frame(1.3);
+    assert!(
+        rt.state.pane().session.history_rows() > 10_500,
+        "unlimited lines keeps everything: {}",
+        rt.state.pane().session.history_rows()
+    );
+}
+
+#[test]
+fn settings_persistent_sessions_switch_toggles_and_implies_restore() {
+    let mut rt = configured_runtime();
+    rt.update(|s, _| {
+        s.config.restore_session = false;
+        s.config.persistent_sessions = false;
+    });
+    rt.key(command_key(Key::Command(',')));
+    rt.frame(0.0);
+    rt.with_window("settings", |settings| {
+        settings.frame(0.1);
+        settings.state.settings_section = SettingsSection::General;
+        settings.frame(0.2);
+        assert!(settings.find("settings-row-persistent-sessions").is_some());
+        assert!(settings.find("settings-row-restore-session").is_some());
+        let (x, y) = settings
+            .find("persistent-sessions")
+            .expect("persistence switch");
+        settings.pointer_down(x, y);
+        settings.pointer_up(x, y);
+        settings.frame(0.3);
+        assert!(settings.state.config.persistent_sessions);
+        assert!(
+            settings.state.config.restore_session,
+            "enabling persistence re-enables restore"
+        );
+    })
+    .expect("settings window");
+}
