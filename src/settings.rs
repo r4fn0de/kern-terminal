@@ -138,7 +138,7 @@ const ROWS: &[RowSpec] = &[
         card: "Theme",
         key: "theme",
         title: "Color scheme",
-        description: "Follow macOS appearance or force Light / Dark",
+        description: "Follow macOS or choose a fixed appearance",
         control: ControlKind::Theme,
     },
     RowSpec {
@@ -573,19 +573,25 @@ fn control_for(spec: &RowSpec, s: &State, k: &Kit) -> El {
                 ThemeMode::System => 0,
                 ThemeMode::Light => 1,
                 ThemeMode::Dark => 2,
+                ThemeMode::Midnight => 3,
             };
-            SegmentedControl::new(&["System", "Light", "Dark"], Some(index))
+            let labels = ["System", "Light", "Dark", "Midnight"];
+            let mut fit_k = k.clone();
+            fit_k.segments_fit_labels = true;
+            let width = segmented_width(&labels, &fit_k);
+            SegmentedControl::new(&labels, Some(index))
                 .label("Color scheme")
-                .fit()
+                .width(Some(width))
                 .on_pick(|s: &mut State, index, _tx| {
                     let theme = match index {
                         1 => ThemeMode::Light,
                         2 => ThemeMode::Dark,
+                        3 => ThemeMode::Midnight,
                         _ => ThemeMode::System,
                     };
                     s.update_config(|config| config.theme = theme);
                 })
-                .build(k)
+                .build(&fit_k)
         }
         ControlKind::Opacity => {
             let opacity = (s.config.opacity * 100.0).round() as i32;

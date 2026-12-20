@@ -9,17 +9,9 @@ use rune_kit::Kit;
 
 use crate::pane_layout::{Axis, Layout, SEPARATOR};
 use crate::state::State;
-use crate::theme::{ChromePalette, Colors};
+use crate::theme::Colors;
 use crate::ui::pane_card::pane_card;
 use crate::ui::terminal::pane_grid;
-
-#[derive(Clone, Copy)]
-struct PanePaint<'a> {
-    k: &'a Kit,
-    colors: Colors,
-    pal: ChromePalette,
-    dark: bool,
-}
 
 #[derive(Default)]
 struct Placement {
@@ -181,7 +173,7 @@ fn panes_root() -> El {
 }
 
 /// The active tab's nested panes, flattened so nested layout changes move whole cards.
-pub(crate) fn pane_strip(s: &State, k: &Kit, colors: Colors, pal: ChromePalette, dark: bool) -> El {
+pub(crate) fn pane_strip(s: &State, k: &Kit, colors: Colors, dark: bool) -> El {
     let group = s.active_group();
     let indexes = s.group_local_indexes(group);
     if indexes.len() == 1 {
@@ -205,22 +197,16 @@ pub(crate) fn pane_strip(s: &State, k: &Kit, colors: Colors, pal: ChromePalette,
         );
     }
 
-    let paint = PanePaint {
-        k,
-        colors,
-        pal,
-        dark,
-    };
     let mut root = panes_root();
     for (index, rect) in placement.cards {
         root = root.child(
-            pane_card(s, index, paint.k, paint.colors, paint.pal, paint.dark)
+            pane_card(s, index, k, colors, dark)
                 .absolute(rect[0], rect[1])
                 .size(rect[2], rect[3]),
         );
     }
     for (axis, boundary, index, rect) in placement.dividers {
-        root = root.child(divider(axis, boundary, index, rect, paint.k));
+        root = root.child(divider(axis, boundary, index, rect, k));
     }
     tab_switch_root(s, root)
 }

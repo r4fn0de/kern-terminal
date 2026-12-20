@@ -1,4 +1,8 @@
 pub(crate) fn notify(title: &str, body: &str) {
+    #[cfg(target_os = "macos")]
+    if mac_notify::post(title, body) {
+        return;
+    }
     let escape = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
     let script = format!(
         "display notification \"{}\" with title \"{}\"",
@@ -8,6 +12,167 @@ pub(crate) fn notify(title: &str, body: &str) {
     let _ = std::process::Command::new("osascript")
         .args(["-e", &script])
         .spawn();
+}
+
+/// Native macOS notifications through `UNUserNotificationCenter`. Only works for a bundled
+/// app (Kern.app has an Info.plist bundle identifier); `post` returns false otherwise so the
+/// caller can fall back to `osascript`.
+#[cfg(target_os = "macos")]
+mod mac_notify {
+    use block2::RcBlock;
+    use objc2::runtime::{AnyClass, AnyObject, Bool, NSObject};
+    use objc2::{ClassType, define_class, msg_send};
+    use objc2_foundation::NSString;
+    use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+    use std::sync::{Mutex, OnceLock};
+
+    #[link(name = "UserNotifications", kind = "framework")]
+    unsafe extern "C" {}
+
+    define_class!(
+        #[unsafe(super(NSObject))]
+        #[name = "KernNotificationDelegate"]
+        struct NotifyDelegate;
+
+        impl NotifyDelegate {
+            #[unsafe(method(userNotificationCenter:willPresentNotification:withCompletionHandler:))]
+            fn will_present(
+                &self,
+                _center: &AnyObject,
+                _notification: &AnyObject,
+                completion: &block2::DynBlock<dyn Fn(usize)>,
+            ) {
+                // Banner | List | Sound | Badge: show even while Kern is frontmost.
+                completion.call((27,));
+            }
+        }
+    );
+
+    const REQUESTING: u8 = 1;
+    const GRANTED: u8 = 2;
+    const DENIED: u8 = 3;
+
+    static AUTH: AtomicU8 = AtomicU8::new(0);
+    static PENDING: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    static DELEGATE: OnceLock<usize> = OnceLock::new();
+
+    pub(super) fn post(title: &str, body: &str) -> bool {
+        let Some(bundle_cls) = AnyClass::get(c"NSBundle") else {
+            return false;
+        };
+        // SAFETY: AppKit singleton accessors return live objects; nil checks follow.
+        let main_bundle: *mut AnyObject = unsafe { msg_send![bundle_cls, mainBundle] };
+        if main_bundle.is_null() {
+            return false;
+        }
+        let ident: *mut AnyObject = unsafe { msg_send![main_bundle, bundleIdentifier] };
+        if ident.is_null() {
+            return false;
+        }
+        let Some(center_cls) = AnyClass::get(c"UNUserNotificationCenter") else {
+            return false;
+        };
+        let center: *mut AnyObject = unsafe { msg_send![center_cls, currentNotificationCenter] };
+        if center.is_null() {
+            return false;
+        }
+        install_delegate(center);
+
+        if AUTH.load(Ordering::Acquire) == GRANTED {
+            unsafe { deliver(center, title, body) };
+        } else {
+            PENDING
+                .lock()
+                .unwrap()
+                .push((title.to_owned(), body.to_owned()));
+            let state = AUTH.load(Ordering::Acquire);
+            if state != REQUESTING
+                && AUTH
+                    .compare_exchange(state, REQUESTING, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
+            {
+                request(center);
+            }
+        }
+        true
+    }
+
+    fn install_delegate(center: *mut AnyObject) {
+        DELEGATE.get_or_init(|| {
+            // SAFETY: `new` returns a live instance; the pointer is kept for process lifetime
+            // because `UNUserNotificationCenter.delegate` is weak.
+            unsafe {
+                let delegate: *mut AnyObject = msg_send![NotifyDelegate::class(), new];
+                let _: () = msg_send![center, setDelegate: delegate];
+                delegate as usize
+            }
+        });
+    }
+
+    fn request(center: *mut AnyObject) {
+        let center_addr = center as usize;
+        let block = RcBlock::new(move |granted: Bool, _: *mut AnyObject| {
+            let granted = granted.as_bool();
+            AUTH.store(if granted { GRANTED } else { DENIED }, Ordering::Release);
+            let pending = std::mem::take(&mut *PENDING.lock().unwrap());
+            if granted {
+                for (title, body) in pending {
+                    unsafe { deliver(center_addr as *mut AnyObject, &title, &body) }
+                }
+            }
+        });
+        // SAFETY: `center` is live; options = Badge|Sound|Alert (1|2|4).
+        unsafe {
+            let _: () = msg_send![
+                center,
+                requestAuthorizationWithOptions: 7usize,
+                completionHandler: &*block
+            ];
+        }
+    }
+
+    unsafe fn deliver(center: *mut AnyObject, title: &str, body: &str) {
+        unsafe {
+            let Some(content_cls) = AnyClass::get(c"UNMutableNotificationContent") else {
+                return;
+            };
+            let content: *mut AnyObject = msg_send![content_cls, new];
+            if content.is_null() {
+                return;
+            }
+            let title = NSString::from_str(title);
+            let body = NSString::from_str(body);
+            let _: () = msg_send![content, setTitle: &*title];
+            let _: () = msg_send![content, setBody: &*body];
+            if let Some(sound_cls) = AnyClass::get(c"UNNotificationSound") {
+                let sound: *mut AnyObject = msg_send![sound_cls, defaultSound];
+                if !sound.is_null() {
+                    let _: () = msg_send![content, setSound: sound];
+                }
+            }
+            let Some(req_cls) = AnyClass::get(c"UNNotificationRequest") else {
+                return;
+            };
+            let ident =
+                NSString::from_str(&format!("kern-{}", COUNTER.fetch_add(1, Ordering::Relaxed)));
+            let req: *mut AnyObject = msg_send![
+                req_cls,
+                requestWithIdentifier: &*ident,
+                content: content,
+                trigger: std::ptr::null_mut::<AnyObject>()
+            ];
+            if !req.is_null() {
+                let done = RcBlock::new(|_: *mut AnyObject| {});
+                let _: () = msg_send![
+                    center,
+                    addNotificationRequest: req,
+                    withCompletionHandler: &*done
+                ];
+            }
+            let _: () = msg_send![content, release];
+        }
+    }
 }
 
 /// Opens a web URL with the system handler. Only `http`/`https` reach it: terminal links

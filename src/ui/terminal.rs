@@ -1,5 +1,7 @@
+use std::rc::Rc;
+
 use rune::tok::{Family, TextStyle};
-use rune::{Color, El, PointerButton, Shape, Span, Tx, canvas, col, el, rich, text};
+use rune::{Color, El, GridRow, PointerButton, Shape, Span, Tx, canvas, col, el, rich, text};
 use rune_kit::Kit;
 
 use crate::screen::{Caret, Line, RowStyle, UnderlineStyle};
@@ -164,7 +166,7 @@ pub(crate) fn line_spans(line: &Line, y: u16, index: usize, s: &State, c: Colors
 }
 
 pub(crate) fn span(st: RowStyle, fg: Color, start: u32, end: u32) -> Span {
-    let mut sp = Span::new(start as usize, end as usize).mono().color(fg);
+    let mut sp = Span::new(start as usize, end as usize).color(fg);
     if st.bold {
         sp = sp.bold();
     }
@@ -172,6 +174,99 @@ pub(crate) fn span(st: RowStyle, fg: Color, start: u32, end: u32) -> Span {
         sp = sp.italic();
     }
     sp
+}
+
+fn private_use(ch: char) -> bool {
+    matches!(ch as u32, 0xe000..=0xf8ff | 0xf0000..=0xffffd | 0x100000..=0x10fffd)
+}
+
+/// The font for one pinned grid cell. Symbols Nerd Font Mono's glyphs are exactly one em wide,
+/// not the text face's ~0.6em, so they scale down to the cell width; single-cell dingbats such
+/// as U+2718 come from Menlo, which has them in one cell.
+fn cell_font(mut font: TextStyle, glyph: &str, cw: f32, width: u16) -> TextStyle {
+    if glyph.chars().next().is_some_and(private_use) {
+        font.size = (cw * f32::from(width)).min(font.size);
+        font.family = Family::Named("Symbols Nerd Font Mono");
+    } else if width == 1
+        && glyph.chars().count() == 1
+        && glyph
+            .chars()
+            .next()
+            .is_some_and(|c| matches!(c as u32, 0x2700..=0x27bf))
+    {
+        font.family = Family::Named("Menlo, Apple Symbols");
+    }
+    font
+}
+
+/// One row as a fixed-grid base, its spans reindexed to base byte ranges, and the cells that
+/// must sit exactly on their columns. Wide glyphs, multi-codepoint cells, symbols and PUA are
+/// spaces in the base and draw pinned; narrow alphabetic text stays in the base so it shapes.
+#[allow(clippy::type_complexity)]
+fn row_parts(
+    line: &Line,
+    y: u16,
+    index: usize,
+    s: &State,
+    c: Colors,
+) -> (String, Vec<Span>, Vec<(u16, u16, String, RowStyle, Color)>) {
+    let cols = line.offsets.len().saturating_sub(1);
+    let mut base = String::with_capacity(line.text.len());
+    let mut spans = Vec::new();
+    let mut pins = Vec::new();
+    let mut key: Option<SpanKey> = None;
+    let mut style = RowStyle::default();
+    let mut span_fg = c.fg;
+    let mut start = 0u32;
+    for col in 0..cols {
+        let cell_start = line.offsets[col] as usize;
+        let cell_end = line.offsets[col + 1] as usize;
+        let glyph = &line.text[cell_start..cell_end];
+        let x = visual_col(line, col);
+        let width = visual_col(line, col + 1).saturating_sub(x).max(1);
+        let st = style_at(line, col);
+        let (fg, _) = cell_paint(line, y, index, col, s, c);
+        let next = SpanKey {
+            fg,
+            bold: st.bold,
+            italic: st.italic,
+        };
+        let boundary = base.len() as u32;
+        match key {
+            Some(last) if last == next => {}
+            Some(_) => {
+                spans.push(span(style, span_fg, start, boundary));
+                key = Some(next);
+                style = st;
+                span_fg = fg;
+                start = boundary;
+            }
+            None => {
+                key = Some(next);
+                style = st;
+                span_fg = fg;
+                start = boundary;
+            }
+        }
+        let pin = width != 1
+            || (!glyph.is_ascii()
+                && (glyph.chars().count() != 1
+                    || glyph.starts_with(|ch: char| !ch.is_alphabetic() || private_use(ch))));
+        if pin {
+            for _ in 0..width {
+                base.push(' ');
+            }
+            pins.push((x, width, glyph.to_owned(), st, fg));
+        } else if glyph.is_empty() {
+            base.push(' ');
+        } else {
+            base.push_str(glyph);
+        }
+    }
+    if key.is_some() {
+        spans.push(span(style, span_fg, start, base.len() as u32));
+    }
+    (base, spans, pins)
 }
 
 /// Square cell backgrounds, merged into horizontal runs and painted behind every text row.
@@ -351,9 +446,15 @@ pub(crate) fn terminal_line_height(font_size: f32, zoom: f32, line_height: f32) 
     CELL_H * zoom * (font_size.clamp(10.0, 24.0) / 13.0) * line_height.clamp(0.8, 2.0)
 }
 
-/// The monospace font at the current size, weight and line height.
+/// The monospace font at the current size, weight and line height. Ligatures stay off so every
+/// glyph advances exactly one cell, and the named families fall back to monospace faces that
+/// exist on the system when the configured one is missing.
 pub(crate) fn font(s: &State) -> TextStyle {
     let family = match s.family {
+        Some("JetBrains Mono") => {
+            Family::Named("JetBrains Mono, JetBrainsMono Nerd Font Mono, ui-monospace, Menlo")
+        }
+        Some("SF Mono") => Family::Named("SF Mono, ui-monospace, Menlo"),
         Some(name) => Family::Named(name),
         None => Family::SystemMono,
     };
@@ -367,6 +468,7 @@ pub(crate) fn font(s: &State) -> TextStyle {
         s.zoom,
         s.config.line_height,
     ))
+    .features("'liga' 0, 'calt' 0, 'dlig' 0")
 }
 
 fn image_el(
@@ -494,18 +596,36 @@ pub(crate) fn pane_grid(s: &State, index: usize, k: &Kit, colors: Colors) -> El 
             pane.session.cols,
             selection,
             row_matches,
-            s.config.font_size.to_bits(),
-            s.zoom.to_bits(),
-            s.family,
+            font,
+            cw.to_bits(),
             colors_bits(colors),
         );
+        let term_cols = pane.session.cols;
         cell = cell.child(rune::memo(format!("row-{index}-{y}"), version, || {
-            rich(line.text.clone(), line_spans(line, y16, index, s, colors))
-                .key(format!("row-{index}-{y}"))
-                .nowrap()
-                .font(font)
-                .radius(0.0)
-                .h(line_h)
+            if line.text.is_ascii() {
+                rich(line.text.clone(), line_spans(line, y16, index, s, colors))
+                    .key(format!("row-{index}-{y}"))
+                    .nowrap()
+                    .font(font)
+                    .radius(0.0)
+                    .h(line_h)
+            } else {
+                let (base, spans, pins) = row_parts(line, y16, index, s, colors);
+                let mut grid_row = GridRow::new(base, spans, font).byte_order(true);
+                for (x, width, glyph, st, fg) in pins {
+                    let mut pinned = cell_font(font, &glyph, cw, width);
+                    if st.bold {
+                        pinned.weight = 600.0;
+                    }
+                    pinned.italic = st.italic;
+                    grid_row = grid_row.cell(x, width, glyph, pinned, fg);
+                }
+                rune::grid(term_cols, cw, line_h, vec![Rc::new(grid_row)])
+                    .key(format!("row-{index}-{y}"))
+                    .w_full()
+                    .h(line_h)
+                    .label(line.text.trim_end().to_owned())
+            }
         }));
     }
 
@@ -605,6 +725,7 @@ pub(crate) fn pane_grid(s: &State, index: usize, k: &Kit, colors: Colors) -> El 
                     let cell_text = line.text[start..end].to_string();
                     let st = style_at(line, col);
                     let width = cw * width_cells as f32;
+                    let caret_font = cell_font(font, &cell_text, cw, width_cells);
                     cell = cell.child(
                         el().key(format!("caret-{index}"))
                             .absolute(x as f32 * cw, y as f32 * line_h)
@@ -617,7 +738,7 @@ pub(crate) fn pane_grid(s: &State, index: usize, k: &Kit, colors: Colors) -> El 
                                     cell_text,
                                     vec![span(st, colors.bg, 0, (end - start) as u32)],
                                 )
-                                .font(font)
+                                .font(caret_font)
                                 .h(line_h),
                             ),
                     );
@@ -647,7 +768,6 @@ pub(crate) fn pane_grid(s: &State, index: usize, k: &Kit, colors: Colors) -> El 
                     preedit.clone(),
                     vec![
                         Span::new(0, end)
-                            .mono()
                             .color(k.c.text_base)
                             .underline(k.c.text_base),
                     ],
@@ -698,4 +818,205 @@ pub(crate) fn pane_grid(s: &State, index: usize, k: &Kit, colors: Colors) -> El 
     }
 
     crate::ui::command_blocks::decorate(cell, s, index, k, line_h)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scenes::{PI_CONTEXT, PI_EXTENSIONS, PI_FOOTER, PI_MODEL};
+    use crate::theme::terminal_colors;
+
+    fn footer_state() -> State {
+        let mut s = State::new();
+        s.panes[0].session.resize(200, 50, 8, 17);
+        let footer = format!(
+            "{PI_FOOTER}{}{PI_CONTEXT}\r\n{PI_MODEL}\r\n{PI_EXTENSIONS}\r\n",
+            " ".repeat(24)
+        );
+        s.panes[0].session.feed(footer.as_bytes());
+        s.refresh();
+        s
+    }
+
+    fn colors() -> Colors {
+        terminal_colors(&rune_kit::Kit::neutral(true), true)
+    }
+
+    fn pin<'a>(
+        pins: &'a [(u16, u16, String, RowStyle, Color)],
+        glyph: &str,
+    ) -> Option<&'a (u16, u16, String, RowStyle, Color)> {
+        pins.iter().find(|pin| pin.2 == glyph)
+    }
+
+    #[test]
+    fn pi_footer_pins_icons_on_their_visual_columns() {
+        let s = footer_state();
+        let line = &s.panes[0].screen.lines[0];
+        let (base, _, pins) = row_parts(line, 0, 0, &s, colors());
+
+        assert_eq!(
+            pin(&pins, "\u{f07c}").map(|pin| (pin.0, pin.1)),
+            Some((0, 1)),
+            "first icon pins at column 0: {pins:?}"
+        );
+        assert_eq!(
+            pin(&pins, "\u{f418}").map(|pin| (pin.0, pin.1)),
+            Some((46, 1)),
+            "git branch icon at column 46"
+        );
+        assert_eq!(base.find("main ["), Some(48), "base: {base:?}");
+        assert_eq!(
+            pin(&pins, "\u{2718}").map(|pin| (pin.0, pin.1)),
+            Some((54, 1)),
+            "dirty marker immediately follows main ["
+        );
+        assert_eq!(
+            base.as_bytes()[54],
+            b' ',
+            "pinned cell is a space in the base"
+        );
+        assert_eq!(base.find("!1"), Some(57), "base: {base:?}");
+        assert_eq!(
+            pin(&pins, "\u{f0c9}").map(|pin| (pin.0, pin.1)),
+            Some((127, 1)),
+            "context icon keeps its visual column"
+        );
+        assert_eq!(
+            pin(&pins, "\u{2588}").map(|pin| (pin.0, pin.1)),
+            Some((130, 1))
+        );
+        assert_eq!(
+            pin(&pins, "\u{2591}").map(|pin| (pin.0, pin.1)),
+            Some((132, 1))
+        );
+    }
+
+    #[test]
+    fn pi_footer_base_spans_are_valid_and_never_mono() {
+        let s = footer_state();
+        for (y, line) in s.panes[0].screen.lines.iter().take(3).enumerate() {
+            let (base, spans, _) = row_parts(line, y as u16, 0, &s, colors());
+            let mut previous = 0;
+            for sp in &spans {
+                assert!(sp.start <= sp.end, "inverted span {sp:?}");
+                assert!(sp.end as usize <= base.len(), "span past base end: {sp:?}");
+                assert!(base.is_char_boundary(sp.start as usize));
+                assert!(base.is_char_boundary(sp.end as usize));
+                assert!(sp.start >= previous, "overlapping spans at {sp:?}");
+                assert!(!sp.mono, "spans must not override the row font");
+                previous = sp.start;
+            }
+        }
+    }
+
+    #[test]
+    fn grid_cells_reconstruct_mixed_width_rows() {
+        let mut s = State::new();
+        s.panes[0].session.resize(80, 24, 8, 17);
+        // Narrow ASCII, wide CJK, a combined accent in one cell, then PUA.
+        s.panes[0]
+            .session
+            .feed("ab\u{4e2d}\u{6587}e\u{301}\u{f418}xy\r\n".as_bytes());
+        s.refresh();
+        let line = &s.panes[0].screen.lines[0];
+        let (base, _, pins) = row_parts(line, 0, 0, &s, colors());
+
+        assert_eq!(
+            pin(&pins, "\u{4e2d}").map(|pin| (pin.0, pin.1)),
+            Some((2, 2)),
+            "wide CJK pins two columns: {pins:?}"
+        );
+        assert_eq!(
+            pin(&pins, "\u{6587}").map(|pin| (pin.0, pin.1)),
+            Some((4, 2))
+        );
+        assert_eq!(
+            pin(&pins, "e\u{301}").map(|pin| (pin.0, pin.1)),
+            Some((6, 1)),
+            "the combined grapheme is one pinned cell"
+        );
+        assert_eq!(
+            pin(&pins, "\u{f418}").map(|pin| (pin.0, pin.1)),
+            Some((7, 1))
+        );
+        assert_eq!(&base[..2], "ab");
+        assert_eq!(
+            &base[8..10],
+            "xy",
+            "narrow tail stays in the base: {base:?}"
+        );
+
+        // Walking the visual columns and preferring pinned glyphs rebuilds the row text.
+        let mut rebuilt = String::new();
+        let mut x = 0u16;
+        while (x as usize) < base.chars().count() {
+            if let Some(pin) = pins.iter().find(|pin| pin.0 == x) {
+                rebuilt.push_str(&pin.2);
+                x += pin.1;
+            } else {
+                rebuilt.push(base.chars().nth(x as usize).unwrap());
+                x += 1;
+            }
+        }
+        assert_eq!(rebuilt.trim_end(), "ab\u{4e2d}\u{6587}e\u{301}\u{f418}xy");
+    }
+
+    #[test]
+    fn selection_keeps_pinned_cells_and_foregrounds() {
+        let mut s = footer_state();
+        s.panes[0].selection = Some(crate::state::Selection {
+            anchor: (0, 0),
+            head: (60, 0),
+        });
+        let (_, _, selected) = row_parts(&s.panes[0].screen.lines[0], 0, 0, &s, colors());
+        s.panes[0].selection = None;
+        let (_, _, plain) = row_parts(&s.panes[0].screen.lines[0], 0, 0, &s, colors());
+        assert_eq!(
+            selected
+                .iter()
+                .map(|pin| (pin.0, pin.1, pin.2.clone(), pin.4))
+                .collect::<Vec<_>>(),
+            plain
+                .iter()
+                .map(|pin| (pin.0, pin.1, pin.2.clone(), pin.4))
+                .collect::<Vec<_>>(),
+            "selection paints backgrounds only; pinned glyphs and ink stay"
+        );
+    }
+
+    #[test]
+    fn font_families_fall_back_and_disable_ligatures() {
+        let mut s = State::new();
+        assert_eq!(font(&s).family, Family::SystemMono);
+        assert_eq!(font(&s).features, "'liga' 0, 'calt' 0, 'dlig' 0");
+        s.family = Some("JetBrains Mono");
+        assert_eq!(
+            font(&s).family,
+            Family::Named("JetBrains Mono, JetBrainsMono Nerd Font Mono, ui-monospace, Menlo")
+        );
+        s.family = Some("SF Mono");
+        assert_eq!(
+            font(&s).family,
+            Family::Named("SF Mono, ui-monospace, Menlo")
+        );
+        s.family = Some("Menlo");
+        assert_eq!(font(&s).family, Family::Named("Menlo"));
+    }
+
+    #[test]
+    fn cell_font_scales_nerd_font_glyphs_to_the_cell() {
+        let s = State::new();
+        let font = font(&s);
+        let nerd = cell_font(font, "\u{f418}", 8.0, 1);
+        assert_eq!(nerd.family, Family::Named("Symbols Nerd Font Mono"));
+        assert_eq!(nerd.size, 8.0, "one em fits the one-cell width");
+        let wide = cell_font(font, "\u{f418}", 8.0, 2);
+        assert_eq!(wide.size, font.size.min(16.0));
+        let check = cell_font(font, "\u{2718}", 8.0, 1);
+        assert_eq!(check.family, Family::Named("Menlo, Apple Symbols"));
+        assert_eq!(check.size, font.size, "dingbats keep the text size");
+        let plain = cell_font(font, "a", 8.0, 1);
+        assert_eq!(plain, font);
+    }
 }

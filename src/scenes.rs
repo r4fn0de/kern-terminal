@@ -127,7 +127,18 @@ fn git_scene_panes(s: &mut State, split: bool) {
     s.refresh();
 }
 
+/// Pi's footer as it actually emits it: nerd-font PUA icons, the U+2718 dirty marker,
+/// wide block glyphs in the context bar and truecolor/ansi mixes.
+pub(crate) const PI_FOOTER: &str = "\x1b[34m\u{f07c} \x1b[35m~/Documents/Developer/Desktop/kern-terminal \x1b[34m\u{f418} main \x1b[90m[\x1b[31m\u{2718}1 \x1b[33m!1 \x1b[32m+26\x1b[90m] \x1b[32m\u{e7a8} \x1b[90m1.99.1 \u{f017} working 2m 18s \u{f04c5} ~106 tok/s\x1b[0m";
+pub(crate) const PI_CONTEXT: &str = "\x1b[36m\u{f0c9}\x1b[0m [\x1b[32m\u{2588}\u{2588}\x1b[90m\u{2591}\u{2591}\u{2591}\u{2591}\u{2591}\u{2591}\u{2591}\u{2591}\u{2591}\u{2591}\x1b[0m] 13.3%";
+pub(crate) const PI_MODEL: &str = "\x1b[35m\u{f0150} \x1b[0mgrok-4 \x1b[33m\u{f201} \x1b[0m12.4k tok in / 3.1k out \x1b[32m\u{f155}\x1b[0m0.0432";
+pub(crate) const PI_EXTENSIONS: &str =
+    "\x1b[90m\u{f1426} lint \u{f1426} fmt \u{f1426} mcp:3\x1b[0m";
+
 pub(crate) fn spec() -> AppSpec<State> {
+    rune::text::register_lazy_pua_fonts(&[include_bytes!(
+        "../assets/fonts/SymbolsNerdFontMono-Regular.ttf"
+    )]);
     AppSpec::<State> {
         min_size: Some((320.0, 200.0)),
         setup: Some(setup),
@@ -293,6 +304,16 @@ pub(crate) fn spec() -> AppSpec<State> {
                     demo(s, command);
                 }
                 s.select_group(0);
+                s.refresh();
+            }),
+            ("pi-footer", |s: &mut State| {
+                let session = &mut s.pane_mut().session;
+                session.resize(200, 50, 8, 17);
+                let footer = format!(
+                    "{PI_FOOTER}{}{PI_CONTEXT}\r\n{PI_MODEL}\r\n{PI_EXTENSIONS}\r\n",
+                    " ".repeat(24)
+                );
+                session.feed(footer.as_bytes());
                 s.refresh();
             }),
             ("sidebar", |s: &mut State| {

@@ -378,7 +378,7 @@ impl State {
 
     /// The terminal palette bytes for ghostty, overlaid with an active plugin theme.
     pub(crate) fn theme_bytes(&self, dark: bool) -> ([u8; 3], [u8; 3], [u8; 3], [[u8; 3]; 16]) {
-        terminal_theme_bytes_with_custom(dark, self.plugins.active_custom_theme().as_ref())
+        terminal_theme_bytes_with_custom(dark, self.terminal_theme().as_ref())
     }
 
     /// Rebuilds the immutable snapshot plugin callbacks read through the `kern` API.
@@ -628,8 +628,19 @@ impl State {
         match self.config.theme {
             ThemeMode::System => system_dark,
             ThemeMode::Light => false,
-            ThemeMode::Dark => true,
+            ThemeMode::Dark | ThemeMode::Midnight => true,
         }
+    }
+
+    /// The terminal theme overlay in effect: an active plugin theme matching the appearance
+    /// keeps priority; otherwise Midnight when configured.
+    pub(crate) fn terminal_theme(&self) -> Option<crate::theme::CustomTheme> {
+        self.plugins
+            .active_custom_theme()
+            .filter(|theme| self.config.theme != ThemeMode::Midnight || theme.dark)
+            .or_else(|| {
+                (self.config.theme == ThemeMode::Midnight).then(crate::theme::midnight_theme)
+            })
     }
 
     /// Writes the active appearance into every terminal and rereads their screens in it.

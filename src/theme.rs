@@ -240,6 +240,37 @@ pub struct CustomTheme {
     pub ansi: [[u8; 3]; 16],
 }
 
+/// The built-in Midnight dark palette, applied when `theme = midnight` unless a matching
+/// plugin theme is active.
+pub(crate) fn midnight_theme() -> CustomTheme {
+    CustomTheme {
+        name: "Midnight".into(),
+        dark: true,
+        fg: [230, 237, 243],
+        bg: [15, 18, 25],
+        cursor: [230, 237, 243],
+        selection: [42, 63, 101],
+        ansi: [
+            [48, 54, 61],
+            [248, 81, 73],
+            [63, 185, 80],
+            [210, 153, 34],
+            [88, 166, 255],
+            [188, 140, 255],
+            [57, 197, 207],
+            [177, 186, 196],
+            [110, 118, 129],
+            [255, 123, 114],
+            [86, 211, 100],
+            [227, 179, 65],
+            [121, 192, 255],
+            [210, 168, 255],
+            [86, 212, 221],
+            [240, 246, 252],
+        ],
+    }
+}
+
 /// `terminal_colors` with a plugin theme overlaid when one is active and matches the
 /// appearance; anything the custom theme does not say falls back to the native palette.
 pub(crate) fn terminal_colors_with_custom(

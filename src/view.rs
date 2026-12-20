@@ -24,7 +24,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         waker();
     }
     let k = Kit::neutral(dark);
-    let colors = terminal_colors_with_custom(&k, dark, s.plugins.active_custom_theme().as_ref());
+    let colors = terminal_colors_with_custom(&k, dark, s.terminal_theme().as_ref());
     let pal = chrome_palette(dark);
 
     let split = s
@@ -53,7 +53,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         None
     };
     let opacity = s.config.opacity.clamp(0.60, 1.00);
-    let effective_card_bg = tui_rgb.map(color).unwrap_or(pal.card_bg);
+    let effective_card_bg = tui_rgb.map(color).unwrap_or(colors.bg);
     let header_dark = tui_rgb
         .map(|[r, g, b]| (0.2126 * r as f32 + 0.7152 * g as f32 + 0.0722 * b as f32) < 128.0)
         .unwrap_or(dark);
@@ -70,13 +70,13 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .min_w(0.0)
                 .min_h(0.0)
                 .child(split_traffic_chrome(&pal, inset))
-                .child(crate::ui::panes::pane_strip(s, &k, colors, pal, dark));
+                .child(crate::ui::panes::pane_strip(s, &k, colors, dark));
             if pane_motion_instant {
                 content = content.transition(rune::Transition::none());
             }
             content
         } else {
-            crate::ui::panes::pane_strip(s, &k, colors, pal, dark)
+            crate::ui::panes::pane_strip(s, &k, colors, dark)
         }
     } else {
         let terminal = col()

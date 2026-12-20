@@ -14,6 +14,7 @@ pub enum ThemeMode {
     System,
     Light,
     Dark,
+    Midnight,
 }
 
 impl ThemeMode {
@@ -22,6 +23,7 @@ impl ThemeMode {
             Self::System => "system",
             Self::Light => "light",
             Self::Dark => "dark",
+            Self::Midnight => "midnight",
         }
     }
 }
@@ -34,6 +36,7 @@ impl FromStr for ThemeMode {
             "system" => Ok(Self::System),
             "light" => Ok(Self::Light),
             "dark" => Ok(Self::Dark),
+            "midnight" => Ok(Self::Midnight),
             _ => Err(()),
         }
     }
@@ -654,6 +657,17 @@ mod tests {
 
         let config = Config::default();
         assert_eq!(config.command_indicators, CommandIndicators::ErrorsOnly);
+    }
+
+    #[test]
+    fn midnight_round_trips_through_format_and_apply() {
+        let mut config = Config::default();
+        config.apply("theme = midnight\n");
+        assert_eq!(config.theme, ThemeMode::Midnight);
+        let mut reparsed = Config::default();
+        reparsed.apply(&config.format());
+        assert_eq!(reparsed.theme, ThemeMode::Midnight);
+        assert!(config.format().contains("theme = midnight\n"));
     }
 
     #[test]

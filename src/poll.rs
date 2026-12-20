@@ -19,6 +19,11 @@ fn notify_status(summary: &ProgramSummary) {
     notify(&title, &body);
 }
 
+/// Desktop notifications fire for background tabs and for any tab while the window is unfocused.
+fn should_notify(enabled: bool, group: usize, active_group: usize, window_focused: bool) -> bool {
+    enabled && (group != active_group || !window_focused)
+}
+
 pub(crate) fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
     s.history.refresh();
@@ -191,8 +196,23 @@ pub(crate) fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                 serde_json::json!({ "pane": i, "tab": group }),
             ));
         }
-        if crate::ui::app_icon::pane_app_kind(&s.panes[i]) != icon_before {
+        let icon_after = crate::ui::app_icon::pane_app_kind(&s.panes[i]);
+        if icon_after != icon_before {
             icon_changed = true;
+            if icon_before.is_agent()
+                && icon_after == crate::ui::app_icon::AppKind::Shell
+                && should_notify(
+                    s.config.notifications,
+                    group,
+                    active_group,
+                    s.window_focused,
+                )
+            {
+                notify(
+                    &format!("{} finished", icon_before.display_name()),
+                    &s.panes[i].title,
+                );
+            }
         }
         if plugins_enabled {
             let cwd = s.panes[i].session.cwd().map(str::to_string);
@@ -243,13 +263,22 @@ pub(crate) fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                     }),
                 ));
             }
-            if s.config.notifications && group != active_group {
+            if should_notify(
+                s.config.notifications,
+                group,
+                active_group,
+                s.window_focused,
+            ) {
                 notify_status(&summary);
             }
         }
         if let Some((duration, code)) = s.panes[i].session.take_long_command()
-            && s.config.notifications
-            && group != active_group
+            && should_notify(
+                s.config.notifications,
+                group,
+                active_group,
+                s.window_focused,
+            )
         {
             let seconds = duration.as_secs_f32();
             let title = if code == 0 {
@@ -340,4 +369,17 @@ pub(crate) fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         changed |= emitted;
     }
     changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_notify;
+
+    #[test]
+    fn notifications_fire_for_background_tabs_or_unfocused_windows() {
+        assert!(!should_notify(false, 0, 0, false));
+        assert!(!should_notify(true, 0, 0, true));
+        assert!(should_notify(true, 1, 0, true));
+        assert!(should_notify(true, 0, 0, false));
+    }
 }

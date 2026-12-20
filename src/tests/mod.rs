@@ -1,6 +1,6 @@
 use rune::{AppSpec, Key, KeyEvent, Mods};
 
-use crate::config::{CommandIndicators, CursorShape, TabLayout};
+use crate::config::{CommandIndicators, CursorShape, TabLayout, ThemeMode};
 use crate::input::{on_ime, on_key, on_key_capture};
 use crate::pane_layout::{Axis, Layout};
 use crate::poll::poll;

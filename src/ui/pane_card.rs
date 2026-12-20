@@ -319,14 +319,7 @@ pub(crate) fn pane_actions(
 }
 
 /// A split terminal with its own compact header, surface, hairline and shadow.
-pub(crate) fn pane_card(
-    s: &State,
-    index: usize,
-    k: &Kit,
-    colors: Colors,
-    pal: ChromePalette,
-    dark: bool,
-) -> El {
+pub(crate) fn pane_card(s: &State, index: usize, k: &Kit, colors: Colors, dark: bool) -> El {
     let pane = &s.panes[index];
     let active = index == s.active;
     let opacity = s.config.opacity.clamp(0.60, 1.00);
@@ -336,10 +329,10 @@ pub(crate) fn pane_card(
     } else {
         None
     };
-    let inactive = mix(pal.card_bg, Color::BLACK, if dark { 0.16 } else { 0.04 });
+    let inactive = mix(colors.bg, Color::BLACK, if dark { 0.16 } else { 0.04 });
     let base_bg = tui_rgb
         .map(color)
-        .unwrap_or(if active { pal.card_bg } else { inactive });
+        .unwrap_or(if active { colors.bg } else { inactive });
     let header_dark = tui_rgb
         .map(|[r, g, b]| (0.2126 * r as f32 + 0.7152 * g as f32 + 0.0722 * b as f32) < 128.0)
         .unwrap_or(dark);

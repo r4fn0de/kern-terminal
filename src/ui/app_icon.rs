@@ -81,6 +81,75 @@ pub(crate) enum AppKind {
 }
 
 impl AppKind {
+    /// Coding agents whose exit from a pane is worth a desktop notification.
+    pub(crate) fn is_agent(self) -> bool {
+        matches!(
+            self,
+            Self::ClaudeCode
+                | Self::Codex
+                | Self::OpenCode
+                | Self::Devin
+                | Self::Pi
+                | Self::Omp
+                | Self::Gemini
+                | Self::Amp
+                | Self::Aider
+                | Self::Grok
+                | Self::Auggie
+                | Self::Crush
+                | Self::Junie
+                | Self::Kilo
+                | Self::Muse
+                | Self::Hermes
+                | Self::Qoder
+                | Self::Copilot
+                | Self::Ollama
+                | Self::Cline
+                | Self::Antigravity
+                | Self::Goose
+                | Self::Kimi
+                | Self::Kiro
+                | Self::Droid
+                | Self::Mistral
+                | Self::OpenHands
+                | Self::Qwen
+        )
+    }
+
+    pub(crate) fn display_name(self) -> &'static str {
+        match self {
+            Self::ClaudeCode => "Claude Code",
+            Self::Codex => "Codex",
+            Self::OpenCode => "OpenCode",
+            Self::Devin => "Devin",
+            Self::Pi => "Pi",
+            Self::Omp => "Oh My Pi",
+            Self::Gemini => "Gemini",
+            Self::Amp => "Amp",
+            Self::Aider => "Aider",
+            Self::Grok => "Grok",
+            Self::Auggie => "Auggie",
+            Self::Crush => "Crush",
+            Self::Junie => "Junie",
+            Self::Kilo => "Kilo",
+            Self::Muse => "Muse",
+            Self::Hermes => "Hermes",
+            Self::Qoder => "Qoder",
+            Self::Copilot => "Copilot",
+            Self::Ollama => "Ollama",
+            Self::Cline => "Cline",
+            Self::Antigravity => "Antigravity",
+            Self::Goose => "Goose",
+            Self::Kimi => "Kimi",
+            Self::Kiro => "Kiro",
+            Self::Droid => "Droid",
+            Self::Mistral => "Mistral",
+            Self::OpenHands => "OpenHands",
+            Self::Qwen => "Qwen",
+            _ => self.key(),
+        }
+    }
+
     fn key(self) -> &'static str {
         match self {
             Self::ClaudeCode => "claude",

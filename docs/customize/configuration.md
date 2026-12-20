@@ -26,7 +26,7 @@ command_indicators = errors_only
 | `font_weight` | `400` | `100 … 900` |
 | `line_height` | `1.0` | `0.8 … 2.0` |
 | `zoom` | `1.0` | UI zoom factor |
-| `theme` | `system` | `system`, `light`, `dark` |
+| `theme` | `system` | `system`, `light`, `dark`, `midnight` |
 | `custom_theme` | none | a theme name registered by a plugin, or `none` |
 | `opacity` | `0.95` | `0.60 … 1.00` window opacity |
 | `cursor_style` | `block` | `block`, `bar`, `underline` |
@@ -34,6 +34,26 @@ command_indicators = errors_only
 | `sidebar` | `true` | show the sidebar |
 | `sidebar_width` | `224` | `170 … 380` points |
 | `tab_layout` | `sidebar` | `sidebar`, `horizontal` |
+
+`midnight` is a built-in dark palette (deep blue-black background, brightened
+accents). It behaves like `dark` for the chrome and macOS appearance — including
+`opacity`, which is not forced — but the terminal's own colors, cursor, selection
+and the sixteen ANSI colors come from the Midnight palette. A plugin theme
+registered through `kern.themes.register` still wins when it is active and matches
+the dark appearance. You can also pick it in Settings (`⌘,`) under
+Appearance → Color scheme.
+
+### Fonts and glyphs
+
+`font` names the text face for the terminal. `SF Mono` and `JetBrains Mono` fall
+back through `ui-monospace` and Menlo when the family is not installed, and
+ligatures are always disabled so every glyph advances exactly one cell. Nerd Font
+Private Use Area icons (as printed by Pi, starship or lazygit) need no configured
+font: Kern bundles [Symbols Nerd Font Mono](https://github.com/ryanoasis/nerd-fonts/tree/v3.4.0/patched-fonts/NerdFontsSymbolsOnly)
+from [Nerd Fonts v3.4.0](https://github.com/ryanoasis/nerd-fonts/releases/tag/v3.4.0)
+(license in `assets/fonts/SymbolsNerdFontMono-LICENSE.txt`; see the
+[Nerd Fonts licenses](https://github.com/ryanoasis/nerd-fonts/tree/v3.4.0#license)
+for the component fonts) and falls back to it automatically for those glyphs.
 
 ### Behavior
 

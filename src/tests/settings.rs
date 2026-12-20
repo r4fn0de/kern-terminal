@@ -480,3 +480,51 @@ fn settings_persistent_sessions_switch_toggles_and_implies_restore() {
     })
     .expect("settings window");
 }
+#[test]
+fn settings_appearance_midnight_applies_its_own_terminal_palette() {
+    let mut rt = configured_runtime();
+    rt.key(command_key(Key::Command(',')));
+    rt.frame(0.5 / 60.0);
+
+    rt.with_window("settings", |settings| {
+        settings.frame(1.0 / 60.0);
+        let (x, y) = settings
+            .find("settings-nav-appearance")
+            .expect("appearance nav row");
+        settings.pointer_down(x, y);
+        settings.pointer_up(x, y);
+        settings.frame(1.5 / 60.0);
+        assert!(settings.find("settings-row-theme").is_some());
+
+        let click = |settings: &mut rune::Runtime<State>, label: &str, frame: f64| {
+            let segment = settings
+                .elements()
+                .into_iter()
+                .find(|element| element.text.as_deref() == Some(label))
+                .unwrap_or_else(|| panic!("{label} segmented-control label"));
+            let x = segment.rect[0] + segment.rect[2] * 0.5;
+            let y = segment.rect[1] + segment.rect[3] * 0.5;
+            settings.pointer_down(x, y);
+            settings.pointer_up(x, y);
+            settings.frame(frame);
+        };
+
+        click(settings, "Dark", 2.0 / 60.0);
+        assert_eq!(settings.state.config.theme, ThemeMode::Dark);
+        let dark_bg = settings.state.theme_bytes(true).1;
+
+        click(settings, "Midnight", 2.5 / 60.0);
+        assert_eq!(settings.state.config.theme, ThemeMode::Midnight);
+        let midnight_bg = settings.state.theme_bytes(true).1;
+        assert_eq!(midnight_bg, [15, 18, 25], "midnight terminal background");
+        assert_ne!(midnight_bg, dark_bg, "both dark, different ghostty bg");
+
+        click(settings, "Dark", 3.0 / 60.0);
+        assert_eq!(settings.state.config.theme, ThemeMode::Dark);
+        assert_eq!(settings.state.theme_bytes(true).1, dark_bg);
+    })
+    .expect("settings shared window");
+
+    rt.frame(4.0 / 60.0);
+    assert_eq!(rt.state.config.theme, ThemeMode::Dark);
+}
