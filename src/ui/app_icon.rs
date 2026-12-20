@@ -10,6 +10,7 @@ pub(crate) enum AppKind {
     OpenCode,
     Devin,
     Pi,
+    Omp,
     Gemini,
     Amp,
     Aider,
@@ -70,6 +71,7 @@ impl AppKind {
             Self::OpenCode => "opencode",
             Self::Devin => "devin",
             Self::Pi => "pi",
+            Self::Omp => "omp",
             Self::Gemini => "gemini",
             Self::Amp => "amp",
             Self::Aider => "aider",
@@ -140,6 +142,7 @@ fn token_kind(token: &str) -> Option<AppKind> {
         "opencode" | "open-code" => Some(AppKind::OpenCode),
         "devin" => Some(AppKind::Devin),
         "pi" | ".pi" | "pi-tui" | "pi-coding-agent" => Some(AppKind::Pi),
+        "omp" | "oh-my-pi" | "oh-my-pi-cli" => Some(AppKind::Omp),
         "gemini" | "gemini-cli" => Some(AppKind::Gemini),
         "amp" => Some(AppKind::Amp),
         "aider" => Some(AppKind::Aider),
@@ -210,6 +213,7 @@ fn agent_kind(token: &str) -> Option<AppKind> {
             | AppKind::OpenCode
             | AppKind::Devin
             | AppKind::Pi
+            | AppKind::Omp
             | AppKind::Gemini
             | AppKind::Amp
             | AppKind::Aider
@@ -277,6 +281,7 @@ static CODEX_ICON: Icon = app_svg!("codex", "codex.svg");
 static OPENCODE_ICON: Icon = app_svg!("opencode", "opencode.svg");
 static DEVIN_ICON: Icon = app_svg!("devin", "devin.svg");
 static PI_ICON: Icon = app_svg!("pi", "pi.svg");
+static OMP_ICON: Icon = app_svg!("omp", "omp.svg");
 static GEMINI_ICON: Icon = app_svg!("gemini", "gemini.svg");
 static AMP_ICON: Icon = app_svg!("amp", "amp.svg");
 static AIDER_ICON: Icon = app_svg!("aider", "aider.svg");
@@ -335,6 +340,7 @@ const ALL_APP_KINDS: &[AppKind] = &[
     AppKind::OpenCode,
     AppKind::Devin,
     AppKind::Pi,
+    AppKind::Omp,
     AppKind::Gemini,
     AppKind::Amp,
     AppKind::Aider,
@@ -394,6 +400,7 @@ fn icon_for(kind: AppKind) -> &'static Icon {
         AppKind::OpenCode => &OPENCODE_ICON,
         AppKind::Devin => &DEVIN_ICON,
         AppKind::Pi => &PI_ICON,
+        AppKind::Omp => &OMP_ICON,
         AppKind::Gemini => &GEMINI_ICON,
         AppKind::Amp => &AMP_ICON,
         AppKind::Aider => &AIDER_ICON,
@@ -457,6 +464,14 @@ fn badge_colors(kind: AppKind, dark: bool) -> (Color, Color) {
         AppKind::OpenCode => (color([30, 30, 34]), white),
         AppKind::Devin => (porcelain, ink),
         AppKind::Pi => (porcelain, ink),
+        AppKind::Omp => (
+            Color::TRANSPARENT,
+            if dark {
+                Color::WHITE.alpha(0.76)
+            } else {
+                Color::BLACK.alpha(0.62)
+            },
+        ),
         AppKind::Gemini => (color([88, 101, 242]), white),
         AppKind::Amp => (color([238, 138, 38]), white),
         AppKind::Aider => (color([218, 75, 96]), white),
@@ -673,7 +688,7 @@ pub(crate) fn custom_app_icon(reg: &AppIconReg, slot: &str, size: f32, dark: boo
 
 pub(crate) fn app_icon(kind: AppKind, slot: &str, size: f32, dark: bool) -> El {
     let (background, glyph) = badge_colors(kind, dark);
-    let shell = kind == AppKind::Shell;
+    let shell = matches!(kind, AppKind::Shell);
     let light_surface = matches!(
         kind,
         AppKind::Pi
@@ -695,16 +710,26 @@ pub(crate) fn app_icon(kind: AppKind, slot: &str, size: f32, dark: bool) -> El {
         .transition(icon_replace_transition())
         .transition_motion(icon_motion(), Spring::new(0.22, 0.0))
         .child(icon(icon_for(kind), 11.5).color(glyph));
-    badge_surface(
+    let badge = badge_surface(
         col().key(slot).w(size).h(size).center().radius(5.5),
         background,
         shell,
         light_surface,
         dark,
-    )
-    .motion(icon_motion())
-    .a11y_hidden()
-    .child(glyph_el)
+    );
+    let badge = if kind == AppKind::Omp {
+        badge.fill(Color::TRANSPARENT).linear_gradient(
+            3.0 * std::f32::consts::FRAC_PI_4,
+            [
+                (0.0, color([248, 79, 204])),
+                (0.5, color([147, 98, 244])),
+                (1.0, color([0, 219, 228])),
+            ],
+        )
+    } else {
+        badge
+    };
+    badge.motion(icon_motion()).a11y_hidden().child(glyph_el)
 }
 
 /// A front app badge with up to two smaller blank badges peeking out behind it.
@@ -792,6 +817,8 @@ mod tests {
             ("open-code", AppKind::OpenCode),
             ("devin", AppKind::Devin),
             ("pi-tui", AppKind::Pi),
+            ("omp", AppKind::Omp),
+            ("oh-my-pi", AppKind::Omp),
             ("amp", AppKind::Amp),
             ("aider", AppKind::Aider),
             ("cursor-agent", AppKind::Cursor),
@@ -903,7 +930,7 @@ mod tests {
 
     #[test]
     fn every_app_kind_has_a_valid_clean_monochrome_svg_icon() {
-        assert_eq!(ALL_APP_KINDS.len(), 55);
+        assert_eq!(ALL_APP_KINDS.len(), 56);
         for kind in ALL_APP_KINDS {
             let icon = icon_for(*kind);
             assert!(
