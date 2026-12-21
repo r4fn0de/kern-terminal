@@ -716,7 +716,7 @@ mod tests {
             ),
             "legacy host picks up the live foreground process"
         );
-        // An explicit host report — even a plain shell — is never overridden.
+        // A conflicting known command never overrides an explicit shell report.
         let mut explicit = legacy.clone();
         explicit.icon = Some(String::from("shell"));
         assert_eq!(
@@ -762,6 +762,59 @@ mod tests {
         assert!(
             wait_for(|| reports("shell", true), 5000),
             "a finished program is history: the detached host is an idle shell"
+        );
+    }
+
+    #[test]
+    fn detached_host_uses_terminal_title_only_while_busy() {
+        let xdg = temp_xdg();
+        let (id, mut stream, child) =
+            spawn_test_host(xdg.path(), &[String::from("/bin/sh")], true).expect("spawn host");
+        let _cleanup = HostCleanup::new(child);
+        let dir = test_dir(xdg.path()).expect("dir");
+        let _: Reply = read_json(&mut stream).expect("ready reply");
+        let _ = read_server_event(&mut stream).expect("snapshot event");
+        send_input(&mut stream, b"printf '\\033]2;pnpm dev\\007'; sleep 2\n").expect("input");
+        drop(stream);
+
+        // Query the raw host reply: the macOS legacy compatibility layer must not mask
+        // what the host itself reports.
+        let raw_info = || -> io::Result<Info> {
+            let path = socket_path(&dir, &id)?;
+            let mut query = UnixStream::connect(&path)?;
+            query.set_read_timeout(Some(std::time::Duration::from_millis(500)))?;
+            write_hello(&mut query, &Request::Info)?;
+            match read_json(&mut query)? {
+                Reply::Info(info) => Ok(info),
+                _ => Err(io::Error::other("unexpected info reply")),
+            }
+        };
+        // Keep the same title through both checks: only the foreground job changes.
+        let reports = |expected: &str| {
+            let Ok(info) = raw_info() else { return false };
+            if info.attached || info.title != "pnpm dev" || info.icon.as_deref() != Some(expected) {
+                return false;
+            }
+            #[cfg(target_os = "macos")]
+            for icon in [None, Some(String::from("shell"))] {
+                let legacy = Info {
+                    icon,
+                    ..info.clone()
+                };
+                let resolved = client::with_legacy_icon(legacy);
+                if resolved.icon.as_deref().unwrap_or("shell") != expected {
+                    return false;
+                }
+            }
+            true
+        };
+        assert!(
+            wait_for(|| reports("pnpm"), 3500),
+            "detached wrapper keeps the title-derived icon while the job runs"
+        );
+        assert!(
+            wait_for(|| reports("shell"), 5000),
+            "idle shell ignores the leftover title"
         );
     }
 

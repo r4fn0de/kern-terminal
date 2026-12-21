@@ -49,14 +49,20 @@ pub struct SavedTab {
 }
 
 impl SavedTab {
-    /// Display-only label: explicit custom name, recorded title hint, working directory
-    /// basename, or a plain shell. Never a resume program — that is history.
+    /// Prefer a custom name or title, then the live app, directory basename, or shell.
+    /// A resume command is history, not a label.
     pub(crate) fn display_label(&self) -> &str {
         if let Some(custom) = self.custom_name.as_deref().filter(|name| !name.is_empty()) {
             return custom;
         }
         if let Some(title) = self.title.as_deref().filter(|title| !title.is_empty()) {
             return title;
+        }
+        if let Some(icon) = self
+            .icon
+            .filter(|icon| *icon != crate::ui::app_icon::AppKind::Shell)
+        {
+            return icon.display_name();
         }
         self.panes
             .iter()
@@ -83,6 +89,23 @@ pub struct SavedPane {
 impl Workspace {
     pub fn path() -> Option<PathBuf> {
         crate::plugins::manifest::config_dir().map(|dir| dir.join("workspace.json"))
+    }
+
+    /// Removes one tab, keeping `active_pane` pointing at the same surviving pane in
+    /// the flattened order: panes after the gap shift down, a pane inside the removed
+    /// tab lands on the tab's former position, clamped to the last pane.
+    pub(crate) fn remove_tab(&mut self, index: usize) -> SavedTab {
+        let start: usize = self.tabs[..index].iter().map(|tab| tab.panes.len()).sum();
+        let removed = self.tabs.remove(index);
+        let end = start + removed.panes.len();
+        if self.active_pane >= end {
+            self.active_pane -= removed.panes.len();
+        } else if self.active_pane >= start {
+            self.active_pane = start;
+        }
+        let remaining: usize = self.tabs.iter().map(|tab| tab.panes.len()).sum();
+        self.active_pane = self.active_pane.min(remaining.saturating_sub(1));
+        removed
     }
 
     pub fn load() -> Option<Workspace> {
@@ -209,16 +232,24 @@ impl Workspace {
                         }
                     })
                     .collect();
-                let raw_title = s.tab_raw_title(id);
+                // Persist only explicit terminal titles — never process or directory
+                // labels synthesized for display.
+                let raw_title = s.tab_title_pane(id).map_or("", |pane| pane.title.as_str());
                 let title = crate::ui::tab_bar::compact_tab_title(raw_title);
-                let title = (!title.is_empty() && title != "kern" && title != "shell")
+                let title = (!matches!(raw_title.trim(), "" | "kern" | "shell"))
                     .then(|| title.chars().take(256).collect::<String>());
                 let icon = indexes
                     .iter()
                     .filter_map(|&index| {
-                        let session = &s.panes[index].session;
+                        let pane = &s.panes[index];
+                        let session = &pane.session;
                         session.persistent_id()?;
-                        Some(crate::ui::app_icon::running_app_kind(session))
+                        // Match the live tab's title fallback only after an authoritative snapshot.
+                        Some(if session.persistent_connected() {
+                            crate::ui::app_icon::pane_app_kind(pane)
+                        } else {
+                            crate::ui::app_icon::running_app_kind(session)
+                        })
                     })
                     .find(|kind| *kind != crate::ui::app_icon::AppKind::Shell)
                     .or_else(|| s.reconnecting_tab_icon(id));

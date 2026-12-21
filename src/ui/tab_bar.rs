@@ -79,7 +79,11 @@ pub(super) fn tab_menu(
         .item(PopupItem::new("split-right", "Split Right"))
         .item(PopupItem::new("split-below", "Split Below"))
         .separator()
-        .item(PopupItem::new("close", close_title).enabled(s.panes.len() > 1));
+        .item(PopupItem::new("close", close_title).enabled(if multi {
+                s.can_close_pane()
+            } else {
+                s.can_close_tab()
+            }));
     tx.popup_menu(menu, anchor, move |s: &mut State, picked, tx| {
         let Some(picked) = picked else { return };
         if !s.panes.iter().any(|pane| pane.group == group) {
@@ -96,7 +100,6 @@ pub(super) fn tab_menu(
             }
             "rename" => {
                 s.begin_rename_group(group);
-                tx.focus_when_shown("sidebar-rename-input", false);
             }
             "split-right" | "split-below" | "close" => {
                 let Some(motion_id) = target_motion_id else {
@@ -114,7 +117,7 @@ pub(super) fn tab_menu(
                 match picked {
                     "split-right" => s.split(),
                     "split-below" => s.split_below(),
-                    _ => s.close_pane_or_confirm(),
+                    _ => s.close_pane_or_confirm(tx),
                 }
             }
             _ => {}
@@ -122,14 +125,20 @@ pub(super) fn tab_menu(
     });
 }
 
-fn horizontal_tab(
-    s: &State,
-    group: usize,
-    tab_count: usize,
-    k: &Kit,
-    pal: ChromePalette,
-    width: f32,
-) -> El {
+fn horizontal_tab(s: &State, group: usize, k: &Kit, pal: ChromePalette, width: f32) -> El {
+    // While renaming, the tab is a plain input lane: none of the tab's press, drag,
+    // menu or hover wiring exists to fight the field's own gestures.
+    if s.renaming_group == Some(group) {
+        return row()
+            .key(format!("tab-{group}"))
+            .w(width)
+            .min_w(width.min(72.0))
+            .shrink()
+            .h(30.0)
+            .px(4.0)
+            .center_y()
+            .child(crate::ui::sidebar::rename_input(s, k, group));
+    }
     let active = group == s.active_group();
     let panes = s.panes.iter().filter(|pane| pane.group == group).count();
     let bell = s.panes.iter().any(|pane| pane.group == group && pane.bell);
@@ -155,7 +164,9 @@ fn horizontal_tab(
             matches!(status.state, ProgramState::Blocked | ProgramState::Error)
         });
 
-    let trailing = if s.hovered_tab == Some(group) && tab_count > 1 {
+    let trailing = if s.hovered_tab == Some(crate::state::HoveredTab::Live(group))
+        && s.can_close_tab()
+    {
         Some(
             row()
                 .key(format!("tab-close-{group}"))
@@ -164,8 +175,12 @@ fn horizontal_tab(
                 .center()
                 .radius(4.0)
                 .hover(pal.row_press)
-                .on_press(move |s: &mut State, _tx: &mut rune::Tx| s.close_group_or_confirm(group))
-                .help("Close tab (⌘W)")
+                .role("button")
+                .label(format!("Close tab {display_title} in {}", s.session_name))
+                .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+                    s.close_group_or_confirm(group, tx);
+                })
+                .help("Close tab")
                 .child(close_icon(11.0, pal.text_muted)),
         )
     } else if let Some((state, percent)) = group_osc_progress(s, group) {
@@ -217,17 +232,15 @@ fn horizontal_tab(
         .on_press(move |s: &mut State, _tx: &mut rune::Tx| s.select_group(group))
         .on_hover_change(move |s: &mut State, inside, _tx: &mut rune::Tx| {
             if inside {
-                s.hovered_tab = Some(group);
-            } else if s.hovered_tab == Some(group) {
+                s.hovered_tab = Some(crate::state::HoveredTab::Live(group));
+            } else if s.hovered_tab == Some(crate::state::HoveredTab::Live(group)) {
                 s.hovered_tab = None;
             }
         })
         .on_secondary_press_local(move |s: &mut State, ev, tx| {
             tab_menu(s, group, ev.window(), tx);
         });
-    if s.renaming_group == Some(group) {
-        tab = tab.child(crate::ui::sidebar::rename_input(s, k));
-    } else {
+    {
         tab = tab
             .child(group_icon(
                 s,
@@ -311,7 +324,6 @@ pub(crate) fn horizontal_tab_bar(
     window_width: f32,
 ) -> El {
     let groups = s.groups();
-    let tab_count = groups.len();
     let (pinned, regular) = groups.split_at(groups.partition_point(|&id| s.group_pinned(id)));
     // Leave room for the traffic lights, trailing actions, padding and optional divider.
     let mixed = !pinned.is_empty() && !regular.is_empty();
@@ -348,7 +360,7 @@ pub(crate) fn horizontal_tab_bar(
             .gap(TAB_GAP)
             .children(
                 ids.iter()
-                    .map(|&id| horizontal_tab(s, id, tab_count, k, pal, lane_w.min(TAB_WIDTH)))
+                    .map(|&id| horizontal_tab(s, id, k, pal, lane_w.min(TAB_WIDTH)))
                     .collect::<Vec<_>>(),
             )
     };

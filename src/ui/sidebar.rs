@@ -399,12 +399,19 @@ pub(crate) fn group_icon(s: &State, group: usize, slot: &str, size: f32, dark: b
     stacked_icon(front, slot, size, count, dark)
 }
 
-pub(super) fn rename_input(s: &State, k: &Kit) -> El {
+pub(super) fn rename_input(s: &State, k: &Kit, group: usize) -> El {
     TextInput::new(&s.rename_edit)
-        .label("Rename session")
+        .label("Rename tab")
         .height(24.0)
         .width(None)
         .on_edit(|s: &mut State| &mut s.rename_edit)
+        .on_focus_change(move |s: &mut State, focused, _| {
+            // In-window blur ends the edit instead of leaving a dead field behind;
+            // window deactivation does not fire this, so the draft survives it.
+            if !focused && s.renaming_group == Some(group) {
+                s.cancel_rename();
+            }
+        })
         .build(k)
         .key("sidebar-rename-input")
         .grow(1.0)
@@ -469,6 +476,17 @@ fn tab_surface(k: &Kit, pal: &ChromePalette, active: bool, label: String) -> El 
 }
 
 fn session_row(s: &State, group: usize, k: &Kit, pal: &ChromePalette) -> El {
+    // While renaming, the row is a plain input lane: none of the tab's press, drag,
+    // menu or hover wiring exists to fight the field's own gestures.
+    if s.renaming_group == Some(group) {
+        return row()
+            .key(format!("sidebar-tab-{group}"))
+            .w_full()
+            .h(32.0)
+            .px(6.0)
+            .center_y()
+            .child(rename_input(s, k, group));
+    }
     let active = group == s.active_group();
     let panes = s.panes.iter().filter(|pane| pane.group == group).count();
     let bell = s.panes.iter().any(|pane| pane.group == group && pane.bell);
@@ -490,9 +508,7 @@ fn session_row(s: &State, group: usize, k: &Kit, pal: &ChromePalette) -> El {
             matches!(status.state, ProgramState::Blocked | ProgramState::Error)
         });
 
-    let content: El = if s.renaming_group == Some(group) {
-        rename_input(s, k)
-    } else {
+    let content: El = {
         let mut content_row = row()
             .grow(1.0)
             .shrink()
@@ -507,7 +523,7 @@ fn session_row(s: &State, group: usize, k: &Kit, pal: &ChromePalette) -> El {
                 k.dark,
             ))
             .child(
-                text(title)
+                text(title.clone())
                     .font(TextStyle::new(13.0, if emphasized { 600.0 } else { 440.0 }))
                     .color(if emphasized { pal.text } else { pal.text_muted })
                     .truncate()
@@ -536,21 +552,17 @@ fn session_row(s: &State, group: usize, k: &Kit, pal: &ChromePalette) -> El {
                     .key(format!("sidebar-pin-{group}")),
             );
         }
-        let trailing = if s.hovered_tab == Some(group) && s.panes.len() > 1 {
-            Some(
-                row()
-                    .key(format!("sidebar-tab-close-{group}"))
-                    .w(16.0)
-                    .h(16.0)
-                    .center()
-                    .radius(4.0)
-                    .hover(pal.row_press)
-                    .on_press(move |s: &mut State, _tx: &mut rune::Tx| {
-                        s.close_group_or_confirm(group)
-                    })
-                    .help("Close tab (⌘W)")
-                    .child(crate::ui::icons::close_icon(11.0, pal.text_muted)),
-            )
+        let trailing = if s.hovered_tab == Some(crate::state::HoveredTab::Live(group))
+            && s.can_close_tab()
+        {
+            Some(tab_close_button(
+                format!("sidebar-tab-close-{group}"),
+                format!("Close tab {title} in {}", s.session_name),
+                pal,
+                move |s: &mut State, tx: &mut rune::Tx| {
+                    s.close_group_or_confirm(group, tx);
+                },
+            ))
         } else if let Some(status) = &program {
             program_status_icon(status, pal)
         } else {
@@ -571,14 +583,13 @@ fn session_row(s: &State, group: usize, k: &Kit, pal: &ChromePalette) -> El {
         .on_press(move |s: &mut State, _tx: &mut rune::Tx| s.select_group(group))
         .on_hover_change(move |s: &mut State, inside, _tx: &mut rune::Tx| {
             if inside {
-                s.hovered_tab = Some(group);
-            } else if s.hovered_tab == Some(group) {
+                s.hovered_tab = Some(crate::state::HoveredTab::Live(group));
+            } else if s.hovered_tab == Some(crate::state::HoveredTab::Live(group)) {
                 s.hovered_tab = None;
             }
         })
-        .on_double_press(move |s: &mut State, tx: &mut rune::Tx| {
+        .on_double_press(move |s: &mut State, _tx: &mut rune::Tx| {
             s.begin_rename_group(group);
-            tx.focus_when_shown("sidebar-rename-input", false);
         })
         .on_secondary_press_local(move |s: &mut State, ev, tx| {
             crate::ui::tab_bar::tab_menu(s, group, ev.window(), tx);
@@ -661,9 +672,32 @@ pub(crate) fn sidebar_resize_handle(pal: ChromePalette) -> El {
         })
 }
 
+/// The hover close button shared by live and saved sidebar rows: one look, one size,
+/// with the row's identity in the key and the full label for accessibility.
+fn tab_close_button(
+    key: String,
+    label: String,
+    pal: &ChromePalette,
+    action: impl Fn(&mut State, &mut rune::Tx) + 'static,
+) -> El {
+    row()
+        .key(key)
+        .w(20.0)
+        .h(20.0)
+        .center()
+        .radius(4.0)
+        .hover(pal.row_press)
+        .role("button")
+        .label(label)
+        .help("Close tab")
+        .on_press(action)
+        .child(crate::ui::icons::close_icon(11.0, pal.text_muted))
+}
+
 /// One saved-session row shared by real saved tabs and the plain-shell fallback of a
 /// session without restorable tabs (`tab` is `None` there).
 fn saved_tab_row(
+    s: &State,
     session: &str,
     tab: Option<&crate::workspace::SavedTab>,
     k: &Kit,
@@ -712,12 +746,31 @@ fn saved_tab_row(
                 .key(format!("sidebar-saved-pin-{session}-{key}")),
         );
     }
+    let hover = crate::state::HoveredTab::Saved(session.to_string(), group);
+    if s.hovered_tab.as_ref() == Some(&hover) && s.can_close_tab() {
+        let close_session = session.to_string();
+        content_row = content_row.child(tab_close_button(
+            format!("sidebar-saved-tab-close-{session}-{key}"),
+            format!("Close tab {label} in {session}"),
+            pal,
+            move |s: &mut State, tx: &mut rune::Tx| {
+                s.close_saved_tab_or_confirm(&close_session, group, tx);
+            },
+        ));
+    }
     tab_surface(k, pal, false, a11y)
         .key(format!("sidebar-saved-tab-{session}-{key}"))
         .help(format!("{session} — {label}"))
         .on_press(move |s: &mut State, tx: &mut rune::Tx| {
             if let Err(err) = s.switch_session_tab(&session_name, group) {
                 s.notify_error(err, tx);
+            }
+        })
+        .on_hover_change(move |s: &mut State, inside, _tx: &mut rune::Tx| {
+            if inside {
+                s.hovered_tab = Some(hover.clone());
+            } else if s.hovered_tab.as_ref() == Some(&hover) {
+                s.hovered_tab = None;
             }
         })
         .child(content_row)
@@ -854,10 +907,10 @@ fn sessions_section(s: &State, k: &Kit, pal: &ChromePalette, names: &[String]) -
                 let valid: &[crate::workspace::SavedTab] = tabs.map_or(&[], Vec::as_slice);
                 if valid.is_empty() {
                     // A session with no restorable tabs still opens as one plain shell.
-                    rows = rows.child(saved_tab_row(name, None, k, pal));
+                    rows = rows.child(saved_tab_row(s, name, None, k, pal));
                 } else {
                     for tab in valid {
-                        rows = rows.child(saved_tab_row(name, Some(tab), k, pal));
+                        rows = rows.child(saved_tab_row(s, name, Some(tab), k, pal));
                     }
                 }
             }

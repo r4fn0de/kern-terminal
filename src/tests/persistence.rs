@@ -160,3 +160,247 @@ fn persistent_attach_retries_a_disconnected_pane_and_reserves_tab_ids() {
         "the host exits on explicit close"
     );
 }
+
+/// A live mirror must repaint its title in the header AND the strip the moment the shell
+/// sets it — no tab switch, no click, no extra output beyond the OSC bytes themselves.
+#[test]
+fn live_tab_title_updates_in_realtime_over_persistent_mirror() {
+    use crate::persistence::client;
+    use crate::persistence::testkit::{HostCleanup, spawn_test_host, test_dir, wait_for};
+
+    let xdg = tempfile::tempdir().unwrap();
+    let (id, mut initial, child) =
+        spawn_test_host(xdg.path(), &[String::from("/bin/sh")], true).unwrap();
+    let _cleanup = HostCleanup::new(child);
+    let dir = test_dir(xdg.path()).unwrap();
+    let _: crate::persistence::Reply = crate::persistence::read_json(&mut initial).unwrap();
+    drop(initial);
+    assert!(wait_for(
+        || client::query_info_in(&dir, &id).is_ok_and(|info| !info.attached),
+        3000
+    ));
+
+    let mut rt = configured_runtime();
+    rt.state.config.cursor_blink = false;
+    rt.state.config.plugins_enabled = false;
+    let conn = client::attach_in(&dir, &id, std::sync::Arc::new(|| {})).unwrap();
+    rt.state.pane_mut().session.install_link(id, conn);
+    assert!(wait_for(
+        || {
+            rt.frame(1.0 / 60.0);
+            rt.state.pane().session.persistent_connected()
+        },
+        3000
+    ));
+    settle_panes(&mut rt);
+
+    for (mode, title) in [
+        (crate::config::TabLayout::Sidebar, "Live-A"),
+        (crate::config::TabLayout::Horizontal, "Live-B"),
+    ] {
+        rt.update(|s, tx| s.set_tab_layout(mode, tx));
+        settle_panes(&mut rt);
+        rt.state
+            .pane_mut()
+            .session
+            .write(format!("printf '\\033]2;{title}\\007'\n").as_bytes());
+        assert!(
+            wait_for(
+                || {
+                    rt.frame(1.0 / 60.0);
+                    rt.elements()
+                        .iter()
+                        .filter(|e| !e.exiting && e.text.as_deref() == Some(title))
+                        .count()
+                        >= 2
+                },
+                3000
+            ),
+            "{mode:?}: title never reached both header and strip — session.title={:?} \
+             pane.title={:?} window title={:?}",
+            rt.state.pane().session.title,
+            rt.state.pane().title,
+            rt.state.title
+        );
+        assert_eq!(rt.state.active, 0);
+    }
+}
+
+/// Foreground frames and pure-OSC output repaint the tab on the very next frame: icons,
+/// titles and busy state are live state, not output-side effects.
+#[test]
+fn live_tab_foreground_frames_repaint_without_output() {
+    use crate::session::persistent::ServerFrame;
+
+    let (conn, server, _cmds) = crate::persistence::client::test_connection();
+    let mut rt = configured_runtime();
+    rt.state.config.cursor_blink = false;
+    rt.state.config.plugins_enabled = false;
+    rt.state
+        .pane_mut()
+        .session
+        .install_link(String::from("abababababababababababab"), conn);
+    // A genuine snapshot from an idle shell: no title, only the OSC 7 directory.
+    let mut host = crate::session::Session::new(80, 24).unwrap();
+    host.enable_snapshot_encoding();
+    host.seed_cwd(Some("/tmp/Project"));
+    let (bytes, meta) = host.encode_snapshot().unwrap();
+    server
+        .send(ServerFrame::Snapshot(bytes.to_vec(), Box::new(meta)))
+        .unwrap();
+    settle_panes(&mut rt);
+    assert_eq!(
+        rt.state.tab_display_title(0),
+        "Project",
+        "no explicit title: the live OSC 7 directory names the tab"
+    );
+    let unread_before = rt.state.tabs.get(&0).map(|meta| meta.unread);
+    let activity_before = rt.state.tabs.get(&0).map(|meta| meta.last_output);
+
+    // Pi starts in the foreground: a single metadata frame, zero output bytes.
+    server
+        .send(ServerFrame::Foreground {
+            busy: true,
+            command: Some(String::from("pi")),
+        })
+        .unwrap();
+    rt.frame(1.0 / 60.0);
+    let pi_glyphs = rt
+        .elements()
+        .iter()
+        .filter(|e| {
+            !e.exiting
+                && e.key
+                    .as_deref()
+                    .is_some_and(|key| key.ends_with("-glyph-pi"))
+        })
+        .count();
+    assert!(
+        pi_glyphs >= 2,
+        "header and strip both show pi one frame after the foreground frame, got {pi_glyphs}"
+    );
+    assert_eq!(
+        rt.state.title, "Pi",
+        "window title follows the live process"
+    );
+    assert_eq!(rt.state.tab_display_title(0), "Pi");
+    assert_eq!(
+        rt.state.tabs.get(&0).map(|meta| meta.unread),
+        unread_before,
+        "metadata never lights the unread dot"
+    );
+    assert_eq!(
+        rt.state.tabs.get(&0).map(|meta| meta.last_output),
+        activity_before,
+        "metadata never fakes output activity"
+    );
+
+    // Back to the idle shell: Pi is gone the next frame, no click or tab switch.
+    server
+        .send(ServerFrame::Foreground {
+            busy: false,
+            command: None,
+        })
+        .unwrap();
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.elements().iter().all(|e| e.exiting
+            || !e
+                .key
+                .as_deref()
+                .is_some_and(|key| key.ends_with("-glyph-pi"))),
+        "idle foreground drops the pi icon immediately"
+    );
+    assert_eq!(
+        rt.state.tab_display_title(0),
+        "Project",
+        "idle shell falls back to the live directory again"
+    );
+
+    // Pure OSC 7 output — not a visible cell — renames the tab to the new directory.
+    server
+        .send(ServerFrame::Output(
+            b"\x1b]7;file:///tmp/Changed\x07".to_vec(),
+        ))
+        .unwrap();
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.tab_display_title(0), "Changed");
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.text.as_deref() == Some("/tmp/Changed")),
+        "the header subtitle shows the full new directory"
+    );
+
+    // An explicit OSC 2 title wins over every fallback on the very next frame.
+    server
+        .send(ServerFrame::Output(b"\x1b]2;Live-C\x07".to_vec()))
+        .unwrap();
+    rt.frame(1.0 / 60.0);
+    let titled = rt
+        .elements()
+        .iter()
+        .filter(|e| !e.exiting && e.text.as_deref() == Some("Live-C"))
+        .count();
+    assert!(
+        titled >= 2,
+        "header and strip both render Live-C after pure-OSC output, got {titled}"
+    );
+    assert_eq!(rt.state.tab_display_title(0), "Live-C");
+}
+
+#[test]
+fn busy_title_icon_survives_tab_and_session_changes() {
+    use crate::session::persistent::ServerFrame;
+    use crate::workspace::Workspace;
+    let id = "abababababababababababab";
+    let (conn, server, _cmds) = crate::persistence::client::test_connection();
+    let mut rt = configured_runtime();
+    rt.state
+        .pane_mut()
+        .session
+        .install_link(id.to_owned(), conn);
+    let mut host = crate::session::Session::new(80, 24).unwrap();
+    host.enable_snapshot_encoding();
+    host.title = "pnpm dev".into();
+    let (bytes, mut meta) = host.encode_snapshot().unwrap();
+    meta.foreground_busy = true;
+    meta.foreground_command = Some("/bin/sh wrapper".into());
+    server
+        .send(ServerFrame::Snapshot(bytes.to_vec(), Box::new(meta)))
+        .unwrap();
+    settle_panes(&mut rt);
+    assert!(has_key(&rt, "sidebar-app-icon-0-glyph-pnpm"));
+    rt.update(|s, _| s.new_tab());
+    settle_panes(&mut rt);
+    assert!(has_key(&rt, "sidebar-app-icon-0-glyph-pnpm"));
+    rt.update(|s, _| {
+        let saved = Workspace::from_state(s);
+        s.cache_session("default", saved.tabs);
+        s.replace_workspace(Workspace {
+            name: Some("other".into()),
+            ..Default::default()
+        });
+    });
+    settle_panes(&mut rt);
+    assert!(has_key(&rt, "sidebar-saved-tab-icon-default-0-glyph-pnpm"));
+    let info = |icon: &str| crate::persistence::Info {
+        id: id.into(),
+        pid: 1,
+        attached: false,
+        cwd: None,
+        title: "pnpm dev".into(),
+        icon: Some(icon.into()),
+    };
+    rt.update(|s, _| {
+        s.update_saved_session_icons(&[info("pnpm")]);
+    });
+    settle_panes(&mut rt);
+    assert!(has_key(&rt, "sidebar-saved-tab-icon-default-0-glyph-pnpm"));
+    rt.update(|s, _| {
+        s.update_saved_session_icons(&[info("shell")]);
+    });
+    settle_panes(&mut rt);
+    assert!(has_key(&rt, "sidebar-saved-tab-icon-default-0-glyph-shell"));
+    assert!(!has_key(&rt, "sidebar-saved-tab-icon-default-0-glyph-pnpm"));
+}

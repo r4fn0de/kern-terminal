@@ -103,6 +103,12 @@ impl Session {
         self.persist_saved_id.as_deref()
     }
 
+    /// Takes the foreground dirty bit set by metadata frames: the poll loop repaints
+    /// icons and busy state the very frame they change, not just on output.
+    pub(crate) fn take_foreground_changed(&mut self) -> bool {
+        std::mem::take(&mut self.foreground_changed)
+    }
+
     /// The persistent backing is not fully live yet: either the deferred start/attach
     /// dance has not begun or the link is established but its snapshot is still pending.
     /// Failed and replaced connections are done, not pending.
@@ -313,8 +319,10 @@ impl Session {
                 }
                 ServerFrame::Foreground { busy, command } => {
                     if let Some(link) = &mut self.remote {
+                        self.foreground_changed |= link.foreground_busy != Some(busy);
                         link.foreground_busy = Some(busy);
                     }
+                    self.foreground_changed |= self.fg_command != command;
                     self.fg_command = command;
                 }
                 ServerFrame::Resume(record) => {

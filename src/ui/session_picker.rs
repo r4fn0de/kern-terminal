@@ -2,7 +2,7 @@
 
 use rune::tok::TextStyle;
 use rune::{Color, El, PopupItem, PopupMenu, ScrollSpec, col, icon, row, text};
-use rune_kit::Kit;
+use rune_kit::{Kit, TextInput};
 
 use crate::state::{SessionChoice, State};
 
@@ -115,7 +115,7 @@ pub(super) fn session_row_menu(
         .item(PopupItem::new("move-up", "Move Session Up").enabled(index > 0))
         .item(PopupItem::new("move-down", "Move Session Down").enabled(index + 1 < names.len()))
         .separator()
-        .item(PopupItem::new("close", "Close Session"));
+        .item(PopupItem::new("close", "Close Session").enabled(names.len() > 1));
     let name = name.to_string();
     tx.popup_menu(menu, anchor, move |s: &mut State, picked, tx| {
         let Some(picked) = picked else { return };
@@ -129,7 +129,6 @@ pub(super) fn session_row_menu(
             }
             "rename" => {
                 s.open_rename_session(Some(name.clone()));
-                tx.focus_when_shown("session-picker-input", false);
             }
             "move-up" => s.move_session(&name, -1),
             "move-down" => s.move_session(&name, 1),
@@ -150,37 +149,34 @@ pub(crate) fn session_picker(s: &State, k: &Kit, width: f32, _height: f32) -> El
     let Some(picker) = &s.sessions else {
         return col();
     };
-    let query = picker.query.as_str();
     let placeholder = if picker.rename {
         "Session name"
     } else {
         "Filter or create…"
     };
 
-    let field = row()
-        .key("session-picker-input")
-        .w_full()
-        .h(36.0)
-        .px(12.0)
-        .gap(8.0)
-        .center_y()
-        .radius(8.0)
-        .fill(k.c.layer_01)
-        .border(1.0, k.c.border_base)
-        .child(icon(k.glyph.search, k.text_size(14.0)).color(k.c.icon_muted))
-        .child(
-            text(if query.is_empty() {
-                placeholder.to_string()
-            } else {
-                query.to_string()
-            })
-            .font(TextStyle::new(13.0, 450.0))
-            .color(if query.is_empty() {
-                k.c.text_faint
-            } else {
-                k.c.text_base
-            }),
-        );
+    let field = TextInput::new(&s.session_edit)
+        .label(if picker.rename {
+            "Rename session"
+        } else {
+            "Filter or create a session"
+        })
+        .placeholder(placeholder)
+        .height(36.0)
+        .width(None)
+        .on_edit(|s: &mut State| &mut s.session_edit)
+        .on_change(|s: &mut State, _| {
+            if let Some(picker) = &mut s.sessions {
+                picker.selected = 0;
+                picker.mouse_active = false;
+            }
+        });
+    let field = if picker.rename {
+        field
+    } else {
+        field.leading_icon(k.glyph.search).leading_icon_size(14.0)
+    };
+    let field = field.build(k).key("session-picker-input");
 
     let panel_w = 360.0_f32.min(width - 16.0).max(260.0);
     let mut panel = col()
@@ -192,6 +188,13 @@ pub(crate) fn session_picker(s: &State, k: &Kit, width: f32, _height: f32) -> El
         .radius(18.0)
         .fill(k.c.bg_base.alpha(0.98))
         .border(1.0, k.c.border_base)
+        // Padding and hint clicks keep the picker open and hand focus back to the field.
+        .on_press(|s: &mut State, tx: &mut rune::Tx| {
+            if s.sessions.is_some() {
+                s.session_edit.focused = true;
+                tx.focus("session-picker-input", false);
+            }
+        })
         .child(field);
 
     if picker.rename {

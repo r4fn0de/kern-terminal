@@ -138,6 +138,9 @@ pub struct Session {
     pending_status_notify: Option<ProgramSummary>,
     last_fg_pgid: i32,
     fg_command: Option<String>,
+    /// Set when a host foreground frame changed the busy state or command: metadata
+    /// frames produce no output, so without this bit the repaint would never happen.
+    foreground_changed: bool,
     /// The shell's working directory, from OSC 7.
     cwd: Option<String>,
     /// Custom private-range OSC payloads (7502+) waiting for plugin dispatch.
@@ -244,6 +247,7 @@ impl Session {
             pending_status_notify: None,
             last_fg_pgid: 0,
             fg_command: None,
+            foreground_changed: false,
             cwd: None,
             custom_osc: std::collections::VecDeque::new(),
             prompt_started: false,

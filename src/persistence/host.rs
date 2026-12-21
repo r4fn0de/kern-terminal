@@ -218,7 +218,7 @@ pub(crate) fn run_host() -> io::Result<()> {
             match control {
                 Control::Connection(mut stream, request) => match request {
                     Request::Info => {
-                        let info = host_info(&launch.id, &mut session, attached.is_some());
+                        let info = host_info(&launch, &mut session, attached.is_some());
                         let _ = write_json(&mut stream, &Reply::Info(info));
                         let _ = stream.shutdown(std::net::Shutdown::Both);
                     }
@@ -430,18 +430,23 @@ fn terminate(session: &mut Session) {
     }
 }
 
-fn host_info(id: &str, session: &mut Session, attached: bool) -> Info {
+fn host_info(launch: &Launch, session: &mut Session, attached: bool) -> Info {
+    // A wrapper may not identify its app. A title can outlive the job, so only
+    // use it while the PTY is busy, just like the attached mirror.
+    session.refresh_foreground_command();
+    let busy = !launch.shell || session.foreground_job();
+    let kind = crate::ui::app_icon::detect_app(
+        session.current_app().as_deref(),
+        session.foreground_command(),
+        if busy { &session.title } else { "" },
+    );
     Info {
-        id: id.to_string(),
+        id: launch.id.clone(),
         pid: session.child_pid().unwrap_or(0),
         attached,
         cwd: session.cwd().map(str::to_string),
         title: session.title.clone(),
-        icon: Some(
-            crate::ui::app_icon::running_app_kind(session)
-                .key()
-                .to_owned(),
-        ),
+        icon: Some(kind.key().to_owned()),
     }
 }
 

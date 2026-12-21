@@ -41,6 +41,23 @@ impl Connection {
     }
 }
 
+#[cfg(test)]
+/// A connection with both thread endpoints in the test's hands: `ServerFrame`s can be
+/// injected deterministically and client commands inspected, no host involved.
+pub(crate) fn test_connection() -> (Connection, SyncSender<ServerFrame>, Receiver<ClientFrame>) {
+    let (cmd_tx, cmd_rx) = sync_channel(32);
+    let (tx, events) = sync_channel(32);
+    (
+        Connection {
+            cmd_tx,
+            events,
+            close_signal: Arc::new(AtomicBool::new(false)),
+        },
+        tx,
+        cmd_rx,
+    )
+}
+
 const COMMAND_QUEUE: usize = 256;
 const EVENT_QUEUE: usize = 512;
 
@@ -328,15 +345,28 @@ pub(crate) fn attach_in(dir: &std::path::Path, id: &str, waker: Waker) -> io::Re
     })
 }
 
-/// Hosts from before icon reporting never send one: infer the foreground app from the
-/// live tty process group instead. An explicit report — even `shell` — always wins.
+/// Older hosts either omit the icon or report `shell` for an unrecognized
+/// wrapper. Never use a lingering title without a live foreground job.
 #[cfg(target_os = "macos")]
 pub(super) fn with_legacy_icon(mut info: Info) -> Info {
-    if info.icon.is_none()
-        && let Some(command) = crate::platform::tty_foreground_command(info.pid)
-    {
-        let kind = crate::ui::app_icon::detect_app(None, Some(&command), "");
-        info.icon = Some(kind.key().to_owned());
+    use crate::ui::app_icon::{AppKind, detect_app};
+    match info.icon.as_deref() {
+        None => {
+            if let Some(command) = crate::platform::tty_foreground_command(info.pid) {
+                let kind = detect_app(None, Some(&command), &info.title);
+                info.icon = Some(kind.key().to_owned());
+            }
+        }
+        Some("shell") => {
+            let title = detect_app(None, None, &info.title);
+            if title != AppKind::Shell
+                && let Some(command) = crate::platform::tty_foreground_command(info.pid)
+                && detect_app(None, Some(&command), &info.title) == title
+            {
+                info.icon = Some(title.key().to_owned());
+            }
+        }
+        _ => {}
     }
     info
 }

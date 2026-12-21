@@ -295,13 +295,8 @@ fn session_choices_filter_and_offer_create_and_new() {
             .any(|c| matches!(c, crate::state::SessionChoice::New))
     );
 
-    state.sessions = Some(crate::state::SessionPicker {
-        query: String::from("work"),
-        selected: 0,
-        rename: false,
-        rename_target: None,
-        mouse_active: false,
-    });
+    state.session_edit.replace_text("work");
+    state.sessions = Some(crate::state::SessionPicker::default());
     let choices = state.session_choices();
     assert!(
         choices
@@ -314,13 +309,8 @@ fn session_choices_filter_and_offer_create_and_new() {
             .any(|c| matches!(c, crate::state::SessionChoice::New))
     );
 
-    state.sessions = Some(crate::state::SessionPicker {
-        query: String::from("bad name"),
-        selected: 0,
-        rename: false,
-        rename_target: None,
-        mouse_active: false,
-    });
+    state.session_edit.replace_text("bad name");
+    state.sessions = Some(crate::state::SessionPicker::default());
     let choices = state.session_choices();
     assert!(
         !choices
@@ -328,12 +318,10 @@ fn session_choices_filter_and_offer_create_and_new() {
             .any(|c| matches!(c, crate::state::SessionChoice::Create(_)))
     );
 
+    state.session_edit.replace_text("default");
     state.sessions = Some(crate::state::SessionPicker {
-        query: String::from("default"),
-        selected: 0,
         rename: true,
-        rename_target: None,
-        mouse_active: false,
+        ..Default::default()
     });
     assert!(state.session_choices().is_empty());
 }
@@ -707,6 +695,43 @@ fn saved_session_icons_follow_live_hosts_not_resume_history() {
     assert!(!state.update_saved_session_icons(&[info(None)]));
     assert_eq!(state.saved_sessions["work"][0].icon, None);
 
+    // Live titles follow the host both ways: a real title lands, a cleared or generic
+    // one resets the hint so the cwd fallback shows instead of a frozen program name.
+    // An icon-only tab — no title, no cwd — still labels itself after the live program.
+    assert!(state.update_saved_session_icons(&[info(Some("pi"))]));
+    assert_eq!(state.saved_sessions["work"][0].display_label(), "Pi");
+    assert!(state.update_saved_session_icons(&[info(Some("shell"))]));
+
+    // Live host cwds sync into the saved pane: a shell in /tmp/Other relabels the row.
+    let cwd_info = crate::persistence::Info {
+        cwd: Some(String::from("/tmp/Other")),
+        ..info(Some("shell"))
+    };
+    assert!(state.update_saved_session_icons(std::slice::from_ref(&cwd_info)));
+    assert_eq!(
+        state.saved_sessions["work"][0].panes[0].cwd.as_deref(),
+        Some("/tmp/Other")
+    );
+    assert_eq!(state.saved_sessions["work"][0].display_label(), "Other");
+    assert!(!state.update_saved_session_icons(&[cwd_info]));
+
+    let titled = |title: &str| crate::persistence::Info {
+        title: String::from(title),
+        ..info(Some("shell"))
+    };
+    assert!(state.update_saved_session_icons(&[titled("pi — kern-terminal")]));
+    assert_eq!(
+        state.saved_sessions["work"][0].title.as_deref(),
+        Some("pi — kern-terminal")
+    );
+    assert!(!state.update_saved_session_icons(&[titled("pi — kern-terminal")]));
+    assert!(state.update_saved_session_icons(&[titled("")]));
+    assert_eq!(state.saved_sessions["work"][0].title, None);
+    assert!(state.update_saved_session_icons(&[titled("pi — kern-terminal")]));
+    assert!(state.update_saved_session_icons(&[titled("shell")]));
+    assert_eq!(state.saved_sessions["work"][0].title, None);
+    assert!(!state.update_saved_session_icons(&[titled("shell")]));
+
     // Finished OSC statuses are history: only a still-running program contributes an
     // app identity, so a completed Pi must never light up any row or tab.
     state
@@ -752,4 +777,258 @@ fn reattaching_tab_keeps_its_last_live_icon_only_for_matching_ids() {
     // A replaced session whose id no longer matches the saved record gets no icon.
     state.pane_mut().session.enable_persistence(Some(other));
     assert_eq!(state.reconnecting_tab_icon(0), None);
+}
+
+fn command_shift_s_key() -> KeyEvent {
+    KeyEvent {
+        key: Key::Command('s'),
+        mods: Mods {
+            cmd: true,
+            shift: true,
+            logo: true,
+            ..Mods::default()
+        },
+    }
+}
+
+fn open_session_picker(rt: &mut rune::Runtime<State>) {
+    rt.key(command_shift_s_key());
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.sessions.is_some(), "picker opens");
+}
+
+fn focused_element_info(rt: &rune::Runtime<State>) -> rune::runtime::ElementInfo {
+    rt.elements()
+        .into_iter()
+        .find(|element| element.focused)
+        .expect("a focused element")
+}
+
+#[test]
+fn session_picker_field_types_filters_and_edits() {
+    let mut rt = configured_runtime();
+    rt.frame(0.0);
+    open_session_picker(&mut rt);
+    assert!(rt.state.session_edit.focused, "picker field focused");
+    let focused = focused_element_info(&rt);
+    assert!(focused.caret.is_some(), "focused field shows a caret");
+    assert_eq!(
+        rt.state.session_edit.anchor,
+        rt.state.session_edit.text.len(),
+        "caret starts at the end"
+    );
+
+    // Typing reaches the field exactly once per keypress and filters the list.
+    for ch in "de".chars() {
+        rt.key(text_key(&ch.to_string()));
+    }
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.session_edit.text, "de");
+    assert_eq!(rt.state.sessions.as_ref().unwrap().selected, 0);
+
+    // Plain arrows navigate the list; modified arrows never do.
+    rt.key(bare_key(Key::Down));
+    assert_eq!(rt.state.sessions.as_ref().unwrap().selected, 1);
+    rt.key(bare_key(Key::Up));
+    assert_eq!(rt.state.sessions.as_ref().unwrap().selected, 0);
+    rt.key(KeyEvent {
+        key: Key::Down,
+        mods: Mods {
+            alt: true,
+            ..Mods::default()
+        },
+    });
+    assert_eq!(
+        rt.state.sessions.as_ref().unwrap().selected,
+        0,
+        "modified arrows are the field's, not the list's"
+    );
+
+    // Cmd+A then paste replaces the whole draft through the real editing path.
+    rt.key(command_key(Key::Command('a')));
+    rt.frame(1.0 / 60.0);
+    rt.paste("sessionx");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.session_edit.text, "sessionx");
+
+    // Shift+Left selects the last char and typing replaces it.
+    rt.key(KeyEvent {
+        key: Key::Left,
+        mods: Mods {
+            shift: true,
+            ..Mods::default()
+        },
+    });
+    rt.key(text_key("X"));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.session_edit.text, "sessionX");
+
+    // Tab is consumed by the overlay instead of moving focus out of it.
+    rt.key(bare_key(Key::Tab));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.session_edit.focused, "Tab cannot leave the picker");
+
+    rt.key(bare_key(Key::Escape));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.sessions.is_none(), "Escape closes the picker");
+}
+
+#[test]
+fn session_picker_caret_blinks_with_window_focus() {
+    let mut rt = configured_runtime();
+    rt.frame(0.0);
+    open_session_picker(&mut rt);
+    rt.window_focus(true);
+    rt.set_system_caret_blink(Some((0.5, 0.5)));
+    rt.frame(0.0);
+
+    let caret = focused_element_info(&rt)
+        .caret
+        .expect("focused field reports a caret line");
+    let caret_quads = |rt: &rune::Runtime<State>| {
+        rt.instances
+            .iter()
+            .filter(|quad| {
+                quad.rect[2] <= 3.0
+                    && quad.rect[0] >= caret[0] - 1.0
+                    && quad.rect[0] + quad.rect[2] <= caret[0] + caret[2] + 1.0
+                    && quad.rect[1] >= caret[1] - 1.0
+                    && quad.rect[1] + quad.rect[3] <= caret[1] + caret[3] + 1.0
+            })
+            .count()
+    };
+    assert!(caret_quads(&rt) >= 1, "caret visible at t = 0");
+    rt.frame(0.51);
+    assert_eq!(caret_quads(&rt), 0, "caret hidden after the on period");
+    rt.frame(0.5);
+    assert!(caret_quads(&rt) >= 1, "caret visible again after a full cycle");
+}
+
+#[test]
+fn session_rename_field_selects_edits_and_commits() {
+    if std::env::var_os("KERN_TEST_RENAME_FIELD").is_none() {
+        let isolated = tempfile::tempdir().unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "tests::workspace::session_rename_field_selects_edits_and_commits",
+                "--nocapture",
+            ])
+            .env("KERN_TEST_RENAME_FIELD", "1")
+            .env("XDG_CONFIG_HOME", isolated.path())
+            .env_remove("KERN_SOCKET")
+            .env_remove("KERN_SESSION_ID")
+            .env_remove("KERN_PANE")
+            .status()
+            .unwrap();
+        assert!(status.success(), "isolated child failed");
+        return;
+    }
+
+    let mut rt = configured_runtime();
+    rt.update(|s, _| s.config.tab_layout = crate::config::TabLayout::Horizontal);
+    rt.frame(0.0);
+    let (x, y) = rt.find("session-selector").expect("session selector");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1.0 / 60.0);
+    let (rx, ry) = rt.find("session-row-0").expect("first session row");
+    rt.secondary_down(rx, ry);
+    rt.secondary_up(rx, ry);
+    rt.frame(1.0 / 60.0);
+    rt.resolve_popup(Some("rename")).unwrap();
+    rt.frame(1.0 / 60.0);
+
+    let picker = rt.state.sessions.as_ref().expect("picker stays open");
+    assert!(picker.rename, "context rename switches to rename mode");
+    let target = picker.rename_target.clone().expect("rename target");
+    assert_eq!(rt.state.session_edit.text, target);
+    assert!(rt.state.session_edit.focused, "rename field focused");
+    assert_eq!(
+        rt.state.session_edit.anchor,
+        target.len(),
+        "caret starts at the end of the draft"
+    );
+
+    // A click inside the field neither closes the picker nor blurs the field.
+    let rect = focused_element_info(&rt).rect;
+    let cy = rect[1] + rect[3] / 2.0;
+    rt.pointer_down(rect[0] + 2.0, cy);
+    rt.pointer_up(rect[0] + 2.0, cy);
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.sessions.is_some(), "clicking the field keeps the picker");
+    assert!(rt.state.session_edit.focused, "field stays focused");
+
+    // Dragging across a few glyphs selects a partial nonzero subrange.
+    rt.pointer_down(rect[0] + 2.0, cy);
+    rt.frame(1.0 / 60.0);
+    for step in 1..=4 {
+        rt.pointer_move(rect[0] + 2.0 + 25.0 * step as f32 / 4.0, cy);
+        rt.frame(1.0 / 60.0);
+    }
+    rt.pointer_up(rect[0] + 27.0, cy);
+    rt.frame(1.0 / 60.0);
+    let (anchor, focus) = (rt.state.session_edit.anchor, rt.state.session_edit.focus);
+    let range = anchor.min(focus)..anchor.max(focus);
+    assert!(!range.is_empty(), "drag selects a nonzero range");
+    assert!(
+        range.end - range.start < target.len(),
+        "drag selection is partial, not the whole draft"
+    );
+
+    // Typing replaces just the selection.
+    rt.key(text_key("Z"));
+    rt.frame(1.0 / 60.0);
+    let after = rt.state.session_edit.text.clone();
+    assert_eq!(
+        after.len(),
+        target.len() - (range.end - range.start) + 1,
+        "the selection is replaced by the typed glyph"
+    );
+
+    // Cmd+A, paste a valid name, Enter commits and closes.
+    rt.key(command_key(Key::Command('a')));
+    rt.frame(1.0 / 60.0);
+    rt.paste("renamed1");
+    rt.frame(1.0 / 60.0);
+    rt.key(bare_key(Key::Enter));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.sessions.is_none(), "successful rename closes");
+    assert!(
+        rt.state.session_names().iter().any(|n| n == "renamed1"),
+        "the session carries the new name"
+    );
+
+    // Reopening and committing the unchanged name dismisses without touching disk:
+    // rename_named_session returns before any write when old == new.
+    rt.update(|s, tx| {
+        let _ = tx;
+        s.open_rename_session(Some(String::from("renamed1")));
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.session_edit.text, "renamed1");
+    rt.key(bare_key(Key::Enter));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.sessions.is_none(), "unchanged rename dismisses");
+
+    // An invalid name keeps the draft, the target and the focus.
+    rt.update(|s, tx| {
+        let _ = tx;
+        s.open_rename_session(Some(String::from("renamed1")));
+    });
+    rt.frame(1.0 / 60.0);
+    rt.key(command_key(Key::Command('a')));
+    rt.paste("bad name");
+    rt.frame(1.0 / 60.0);
+    rt.key(bare_key(Key::Enter));
+    rt.frame(1.0 / 60.0);
+    let picker = rt.state.sessions.as_ref().expect("invalid rename keeps the picker");
+    assert!(picker.rename);
+    assert_eq!(
+        rt.state.session_edit.text, "bad name",
+        "the invalid draft survives for fixing"
+    );
+    assert!(rt.state.session_edit.focused, "field stays focused");
+    rt.key(bare_key(Key::Escape));
+    rt.frame(1.0 / 60.0);
 }

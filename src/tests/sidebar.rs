@@ -606,7 +606,8 @@ fn horizontal_tab_menu_rename_enter_persists_for_the_clicked_group() {
     assert_eq!(rt.state.renaming_group, Some(1));
     assert_eq!(rt.state.active_group(), 0);
     assert!(rt.find("sidebar-rename-input").is_some());
-    rt.state.rename_edit.replace_text("agent-review");
+    rt.key(command_key(Key::Command('a')));
+    rt.paste("agent-review");
     rt.key(KeyEvent {
         key: Key::Enter,
         mods: Mods::default(),
@@ -729,7 +730,8 @@ fn command_r_renames_session_and_escape_cancels() {
     assert_eq!(rt.state.renaming_group, Some(0));
     assert!(rt.find("sidebar-rename-input").is_some());
 
-    rt.state.rename_edit.replace_text("");
+    rt.key(command_key(Key::Command('a')));
+    rt.key(bare_key(Key::Backspace));
     for ch in "harp-review".chars() {
         rt.key(KeyEvent {
             key: Key::Text(ch.to_string()),
@@ -753,7 +755,8 @@ fn command_r_renames_session_and_escape_cancels() {
 
     rt.key(command_key(Key::Command('r')));
     rt.frame(4.0 / 60.0);
-    rt.state.rename_edit.replace_text("discarded");
+    rt.key(command_key(Key::Command('a')));
+    rt.paste("discarded");
     rt.key(KeyEvent {
         key: Key::Escape,
         mods: Mods::default(),
@@ -1059,4 +1062,129 @@ fn session_disclosure_honors_reduced_motion() {
         !has_key(&rt, "sidebar-tab-0"),
         "collapsed rows are gone under reduced motion"
     );
+}
+
+/// Drags a partial selection inside the rename field of the inactive tab in the given
+/// layout, then replaces it: the drag must neither activate nor reorder the tab.
+fn tab_rename_drag_selects(horizontal: bool) {
+    let mut rt = configured_runtime();
+    rt.update(move |s, _| {
+        s.new_tab();
+        s.select_group(0);
+        s.tab_meta_mut(1).custom_name = Some(String::from("abcdefghi"));
+        if horizontal {
+            s.config.tab_layout = TabLayout::Horizontal;
+            s.scene_tab_layout = None;
+        }
+    });
+    rt.frame(0.0);
+
+    let tab_key = if horizontal { "tab-1" } else { "sidebar-tab-1" };
+    let (x, y) = rt.find(tab_key).expect("inactive tab");
+    rt.secondary_down(x, y);
+    rt.secondary_up(x, y);
+    rt.frame(1.0 / 60.0);
+    rt.resolve_popup(Some("rename")).unwrap();
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.renaming_group, Some(1));
+    assert_eq!(rt.state.rename_edit.text, "abcdefghi");
+    assert!(rt.state.rename_edit.focused, "rename field focused");
+    assert_eq!(
+        rt.state.rename_edit.anchor, 9,
+        "caret starts at the end of the draft"
+    );
+
+    // The tab row keeps its key and geometry as a plain input lane.
+    assert!(rt.find(tab_key).is_some(), "renaming tab keeps its key");
+
+    let focused = rt
+        .elements()
+        .into_iter()
+        .find(|element| element.focused)
+        .expect("focused rename input");
+    assert!(focused.caret.is_some(), "rename input shows a caret");
+    let rect = focused.rect;
+    let cy = rect[1] + rect[3] / 2.0;
+    rt.pointer_down(rect[0] + 2.0, cy);
+    rt.frame(1.0 / 60.0);
+    for step in 1..=4 {
+        rt.pointer_move(rect[0] + 2.0 + 25.0 * step as f32 / 4.0, cy);
+        rt.frame(1.0 / 60.0);
+    }
+    rt.pointer_up(rect[0] + 27.0, cy);
+    rt.frame(1.0 / 60.0);
+
+    assert_eq!(rt.state.active_group(), 0, "drag never activates the tab");
+    assert_eq!(rt.state.tab_order, vec![0, 1], "drag never reorders tabs");
+    let (anchor, focus) = (rt.state.rename_edit.anchor, rt.state.rename_edit.focus);
+    let range = anchor.min(focus)..anchor.max(focus);
+    assert!(!range.is_empty(), "drag selects a nonzero subrange");
+    assert!(range.end - range.start < 9, "selection is partial");
+
+    rt.key(text_key("Z"));
+    rt.frame(1.0 / 60.0);
+    let edited = rt.state.rename_edit.text.clone();
+    assert_eq!(
+        edited.len(),
+        9 - (range.end - range.start) + 1,
+        "typing replaces just the selection"
+    );
+    assert!(edited.contains('Z'));
+
+    // Escape restores the original title without committing.
+    rt.key(bare_key(Key::Escape));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.renaming_group, None);
+    assert_eq!(rt.state.tab_display_title(1), "abcdefghi");
+
+    // Redo and commit with Enter this time.
+    rt.update(|s, _| s.begin_rename_group(1));
+    rt.frame(1.0 / 60.0);
+    rt.key(command_key(Key::Command('a')));
+    rt.paste("final-name");
+    rt.key(bare_key(Key::Enter));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.renaming_group, None);
+    assert_eq!(rt.state.tab_display_title(1), "final-name");
+    assert_eq!(rt.state.active_group(), 0);
+}
+
+#[test]
+fn sidebar_tab_rename_drag_selects_without_reordering() {
+    tab_rename_drag_selects(false);
+}
+
+#[test]
+fn horizontal_tab_rename_drag_selects_without_reordering() {
+    tab_rename_drag_selects(true);
+}
+
+#[test]
+fn tab_rename_input_cancels_on_in_window_blur() {
+    let mut rt = configured_runtime();
+    rt.update(|s, _| {
+        s.new_tab();
+        s.select_group(0);
+    });
+    rt.frame(0.0);
+    rt.key(command_key(Key::Command('r')));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.renaming_group, Some(0));
+    rt.key(command_key(Key::Command('a')));
+    rt.paste("half-typed");
+    rt.frame(1.0 / 60.0);
+
+    // Clicking another tab blurs the field: the edit cancels instead of committing
+    // a half-typed draft or leaving a dead field behind.
+    let (x, y) = rt.find("sidebar-tab-1").expect("other tab");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.renaming_group, None, "blur ends the rename");
+    assert_ne!(
+        rt.state.tab_display_title(0),
+        "half-typed",
+        "blur never commits the draft"
+    );
+    assert!(rt.find("sidebar-rename-input").is_none(), "field is gone");
 }

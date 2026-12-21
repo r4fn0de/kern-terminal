@@ -47,8 +47,7 @@ pub(crate) fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             Err(std::sync::mpsc::TryRecvError::Disconnected) => s.usage_rx = None,
         }
     }
-    // Inactive saved sessions mirror their live hosts: one in-flight query at a time on
-    // the same ~2s cadence as process usage, only while the sidebar can show the rows.
+    // Consume the previous sidebar sample before scheduling another one.
     if let Some(rx) = &s.sidebar_info_rx {
         match rx.try_recv() {
             Ok(infos) => {
@@ -62,13 +61,26 @@ pub(crate) fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     let sidebar_refresh = s.use_persistence()
         && s.config.sidebar
         && s.tab_layout() == crate::config::TabLayout::Sidebar
-        && s.saved_sessions.keys().any(|name| *name != s.session_name);
+        && s.saved_sessions.iter().any(|(name, tabs)| {
+            *name != s.session_name
+                && tabs
+                    .iter()
+                    .flat_map(|tab| tab.panes.iter())
+                    .any(|pane| pane.session_id.is_some())
+        });
     if sidebar_refresh {
-        tx.wake_after(std::time::Duration::from_secs(2));
-        if s.sidebar_info_rx.is_none()
-            && s.usage_rx.is_none()
-            && s.last_usage_sample.elapsed() >= std::time::Duration::from_secs(2)
-        {
+        // Host-info sampling runs on its own 500ms deadline, decoupled from the CPU
+        // sampler: one worker in flight, never main-thread IO, and output activity
+        // does not postpone it.
+        const SIDEBAR_REFRESH: std::time::Duration = std::time::Duration::from_millis(500);
+        let wait = s
+            .last_sidebar_sample
+            .map_or(std::time::Duration::ZERO, |at| {
+                SIDEBAR_REFRESH.saturating_sub(at.elapsed())
+            });
+        if s.sidebar_info_rx.is_none() && wait.is_zero() {
+            s.last_sidebar_sample = Some(std::time::Instant::now());
+            tx.wake_after(SIDEBAR_REFRESH);
             let ids: std::collections::HashSet<String> = s
                 .saved_sessions
                 .iter()
@@ -99,6 +111,8 @@ pub(crate) fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                     }
                 });
             }
+        } else if s.sidebar_info_rx.is_none() {
+            tx.wake_after(wait);
         }
     }
     if s.usage_rx.is_none() && s.last_usage_sample.elapsed() >= std::time::Duration::from_secs(2) {
@@ -176,6 +190,9 @@ pub(crate) fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         changed |= s.panes[i].session.refresh_foreground_command();
         let connecting = s.panes[i].session.persistent_connecting();
         let drained = s.panes[i].session.drain();
+        // Foreground frames are metadata — no output — but the busy state and command
+        // drive icons, labels and plugins, so they must repaint the frame they land on.
+        changed |= s.panes[i].session.take_foreground_changed();
         // A connecting mirror that is now connected just received its snapshot: repaint it even
         // in a background tab and tell the host where focus really is. The replayed snapshot is
         // not fresh output, so it marks nothing unread and touches no output timestamps.
@@ -277,14 +294,14 @@ pub(crate) fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             s.notify_action("Session disconnected", tx);
             changed = true;
         }
-        let title = s.panes[i].session.title.clone();
-        if title != s.panes[i].title {
-            s.panes[i].title = title.clone();
+        let pane = &mut s.panes[i];
+        if pane.session.title != pane.title {
+            pane.title.clone_from(&pane.session.title);
             changed = true;
             if plugins_enabled {
                 s.pending_plugin_events.push((
                     String::from("title_change"),
-                    serde_json::json!({ "pane": i, "tab": group, "title": title }),
+                    serde_json::json!({ "pane": i, "tab": group, "title": pane.title }),
                 ));
             }
         }
@@ -304,6 +321,7 @@ pub(crate) fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         let icon_after = crate::ui::app_icon::pane_app_kind(&s.panes[i]);
         if icon_after != icon_before {
             icon_changed = true;
+            changed = true;
             if icon_before.is_agent()
                 && icon_after == crate::ui::app_icon::AppKind::Shell
                 && should_notify(
@@ -435,9 +453,9 @@ pub(crate) fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     } else {
         s.caret_opacity.set(1.0);
     }
-    let title = s.pane().title.clone();
+    let title = s.pane().live_title();
     if title != s.title {
-        s.title = title;
+        s.title = title.to_owned();
         tx.set_title(s.title.clone());
     }
     if let Some((_, _, at, _)) = &s.notice {

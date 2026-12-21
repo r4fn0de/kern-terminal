@@ -233,12 +233,49 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
             );
         root = root.child(k.elevate(search_bar, &k.elevation.floating));
     }
-    if let Some(index) = s.confirm_close {
-        let title = s
-            .panes
-            .get(index)
-            .map(|pane| pane.title.clone())
-            .unwrap_or_default();
+    if let Some(target) = &s.confirm_close {
+        let (title, body) = match target {
+            crate::state::CloseTarget::Pane(motion_id) => {
+                let title = s
+                    .panes
+                    .iter()
+                    .find(|pane| pane.motion_id == *motion_id)
+                    .map(|pane| pane.title.clone())
+                    .unwrap_or_default();
+                (
+                    format!("Close “{title}”?"),
+                    String::from("A command is still running in this tab."),
+                )
+            }
+            crate::state::CloseTarget::Tab { group, panes } => {
+                let title = s
+                    .panes
+                    .iter()
+                    .any(|pane| pane.group == *group)
+                    .then(|| s.tab_display_title(*group))
+                    .unwrap_or_default();
+                let body = if panes.len() > 1 {
+                    "Commands are still running in this tab's panes."
+                } else {
+                    "A command is still running in this tab."
+                };
+                (format!("Close “{title}”?"), String::from(body))
+            }
+            crate::state::CloseTarget::Saved { name, group, .. } => {
+                let label = s
+                    .saved_sessions
+                    .get(name)
+                    .and_then(|tabs| {
+                        group.and_then(|id| tabs.iter().find(|tab| tab.id == id))
+                    })
+                    .map(|tab| tab.display_label().to_owned())
+                    .unwrap_or_else(|| String::from("shell"));
+                (
+                    format!("Close “{label}” in “{name}”?"),
+                    String::from("Closing this tab will end its terminal sessions."),
+                )
+            }
+        };
         let (width, height) = cx.window_size();
         let dialog = col()
             .key("confirm-close")
@@ -253,12 +290,12 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
             .fill(k.c.bg_base)
             .border(1.0, k.c.border_base)
             .child(
-                text(format!("Close “{title}”?"))
+                text(title)
                     .font(TextStyle::new(13.0, 600.0))
                     .color(k.c.text_base),
             )
             .child(
-                text("A command is still running in this tab.")
+                text(body)
                     .font(TextStyle::new(11.5, 400.0))
                     .color(k.c.text_muted),
             )
@@ -277,7 +314,9 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
                     .child(
                         Button::new("Close")
                             .control_size(ControlSize::Small)
-                            .on_press(|s: &mut State| s.confirm_close_pane())
+                            .on_press(|s: &mut State, tx: &mut rune::Tx| {
+                                s.confirm_close_target(tx);
+                            })
                             .build(&k),
                     ),
             );

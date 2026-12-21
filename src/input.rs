@@ -160,7 +160,7 @@ pub(crate) fn run_palette_entry(s: &mut State, index: usize, tx: &mut Tx) {
         Todo::Native(NativeAction::SplitBelow) => {
             s.split_below();
         }
-        Todo::Native(NativeAction::ClosePane) => s.close_pane_or_confirm(),
+        Todo::Native(NativeAction::ClosePane) => s.close_pane_or_confirm(tx),
         Todo::Native(NativeAction::ToggleSidebar) => s.toggle_sidebar(tx),
         Todo::Native(NativeAction::OpenSettings) => s.open_settings(tx),
         Todo::Native(NativeAction::ReloadPlugins) => {
@@ -384,18 +384,21 @@ fn session_picker_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Escape => s.sessions = None,
         Key::Enter => {
             if rename {
-                let picker = s.sessions.take();
-                let name = picker
+                let name = s.session_edit.text.trim().to_owned();
+                let target = s
+                    .sessions
                     .as_ref()
-                    .map(|p| p.query.trim().to_string())
-                    .unwrap_or_default();
-                let target = picker.and_then(|p| p.rename_target);
+                    .and_then(|picker| picker.rename_target.clone());
                 let result = match target {
                     Some(old) => s.rename_named_session(&old, &name),
                     None => s.rename_session(&name),
                 };
                 match result {
-                    Ok(()) => s.notify_action(format!("Session “{name}”"), tx),
+                    Ok(()) => {
+                        s.sessions = None;
+                        s.notify_action(format!("Session “{name}”"), tx);
+                    }
+                    // The draft, target and focus stay put so the user can fix the name.
                     Err(err) => s.notify_error(err, tx),
                 }
             } else {
@@ -418,29 +421,15 @@ fn session_picker_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 }
             }
         }
-        Key::Up => {
+        Key::Up if ev.mods == Mods::default() => {
             if let Some(picker) = &mut s.sessions {
                 picker.selected = picker.selected.saturating_sub(1);
                 picker.mouse_active = false;
             }
         }
-        Key::Down => {
+        Key::Down if ev.mods == Mods::default() => {
             if let Some(picker) = &mut s.sessions {
                 picker.selected = (picker.selected + 1).min(choices.len().saturating_sub(1));
-                picker.mouse_active = false;
-            }
-        }
-        Key::Backspace => {
-            if let Some(picker) = &mut s.sessions {
-                picker.query.pop();
-                picker.selected = 0;
-                picker.mouse_active = false;
-            }
-        }
-        Key::Text(text) if !ev.mods.cmd => {
-            if let Some(picker) = &mut s.sessions {
-                picker.query.push_str(text);
-                picker.selected = 0;
                 picker.mouse_active = false;
             }
         }
@@ -610,6 +599,23 @@ pub(crate) fn on_key_capture(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool 
         s.open_settings(tx);
         return true;
     }
+    // While the session switcher is open its real input field edits first: only the
+    // picker's own navigation, toggle and dismiss keys are settled here in capture.
+    if let Some(picker) = &s.sessions {
+        if ev.key == Key::Tab {
+            return true;
+        }
+        if matches!(ev.key, Key::Enter | Key::Escape)
+            || (!picker.rename
+                && matches!(ev.key, Key::Up | Key::Down)
+                && ev.mods == Mods::default())
+        {
+            return session_picker_key(s, ev, tx);
+        }
+        if !command_shift(ev, 's') && (picker.rename || !ev.is_command('n')) {
+            return false;
+        }
+    }
     on_key(s, ev, tx)
 }
 
@@ -620,6 +626,33 @@ pub(crate) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.is_command(',') {
         s.open_settings(tx);
         return true;
+    }
+    // A tab rename in progress owns the keyboard: confirm and cancel settle here,
+    // every other key falls through to the focused input instead of the shell or
+    // a competing overlay.
+    if s.renaming_group.is_some() {
+        match ev.key {
+            Key::Enter => {
+                s.commit_rename();
+                return true;
+            }
+            Key::Escape => {
+                s.cancel_rename();
+                return true;
+            }
+            _ => return false,
+        }
+    }
+    // Anything the switcher's field did not take stays in the overlay: shortcuts
+    // other than its own toggle (⌘⇧S) and ⌘N never open competing overlays over it,
+    // and nothing falls through to the terminal. Capture already settled its keys.
+    if let Some(picker) = &s.sessions {
+        let toggle = command_shift(ev, 's');
+        let new_session = !picker.rename && ev.is_command('n');
+        if !toggle && !new_session {
+            session_picker_key(s, ev, tx);
+            return true;
+        }
     }
     // ⌘⇧P toggles the Command Palette.
     if command_shift(ev, 'p') {
@@ -669,10 +702,6 @@ pub(crate) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         return true;
     }
-    if s.sessions.is_some() {
-        session_picker_key(s, ev, tx);
-        return true;
-    }
     if s.palette.is_some() {
         palette_key(s, ev, tx);
         return true;
@@ -689,24 +718,11 @@ pub(crate) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         plugin_modal_key(s, ev, tx);
         return true;
     }
-    if s.renaming_group.is_some() {
-        match ev.key {
-            Key::Enter => {
-                s.commit_rename();
-                return true;
-            }
-            Key::Escape => {
-                s.cancel_rename();
-                return true;
-            }
-            _ => return false,
-        }
-    }
     if s.confirm_close.is_some() {
         match &ev.key {
             Key::Escape => s.confirm_close = None,
-            Key::Enter => s.confirm_close_pane(),
-            _ if ev.is_command('w') => s.confirm_close_pane(),
+            Key::Enter => s.confirm_close_target(tx),
+            _ if ev.is_command('w') => s.confirm_close_target(tx),
             _ => {}
         }
         return true;
@@ -873,7 +889,6 @@ pub(crate) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         if ev.is_command('r') && s.config.tab_layout == TabLayout::Sidebar && s.config.sidebar {
             s.begin_rename_group(s.active_group());
-            tx.focus_when_shown("sidebar-rename-input", false);
             return true;
         }
         if ev.is_command('f') {
@@ -919,7 +934,7 @@ pub(crate) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             return true;
         }
         if ev.is_command('w') {
-            s.close_pane_or_confirm();
+            s.close_pane_or_confirm(tx);
             return true;
         }
         if ev.mods.cmd

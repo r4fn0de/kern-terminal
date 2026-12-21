@@ -411,7 +411,7 @@ pub(crate) fn spec() -> AppSpec<State> {
             ("confirm", |s: &mut State| {
                 s.pane_mut().session.feed_demo();
                 s.refresh();
-                s.confirm_close = Some(s.active);
+                s.confirm_close = Some(crate::state::CloseTarget::Pane(s.panes[s.active].motion_id));
             }),
             ("palette", |s: &mut State| {
                 s.pane_mut().session.feed_demo();

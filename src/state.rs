@@ -108,6 +108,21 @@ pub(crate) struct Pane {
 }
 
 impl Pane {
+    /// Prefer the terminal title, then the foreground app, then the OSC 7 directory.
+    pub(crate) fn live_title(&self) -> &str {
+        if !matches!(self.title.trim(), "" | "kern" | "shell") {
+            return &self.title;
+        }
+        let app = crate::ui::app_icon::running_app_kind(&self.session);
+        if app != crate::ui::app_icon::AppKind::Shell {
+            return app.display_name();
+        }
+        self.session
+            .cwd()
+            .filter(|path| !path.is_empty())
+            .unwrap_or(&self.title)
+    }
+
     /// Re-reads the terminal screen and drops command chrome state owned by a TUI.
     pub(crate) fn refresh_screen(&mut self) {
         self.screen = self.session.snapshot();
@@ -132,6 +147,30 @@ impl Pane {
             self.hovered_prompt = None;
         }
     }
+}
+
+/// The sidebar or tab-bar row the pointer rests on. Live rows belong to the current
+/// session; saved rows name theirs so a row leaving hover only clears its own button.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum HoveredTab {
+    Live(usize),
+    Saved(String, Option<usize>),
+}
+
+/// A close waiting on confirmation, identified stably so a stale dialog can never
+/// close a different tab. `panes` snapshots the identity of what closing would end.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum CloseTarget {
+    /// One pane, by motion id.
+    Pane(u64),
+    /// A live tab: every pane of the group, by motion id.
+    Tab { group: usize, panes: Vec<u64> },
+    /// A saved tab of another session: its panes' persistent ids.
+    Saved {
+        name: String,
+        group: Option<usize>,
+        panes: Vec<Option<String>>,
+    },
 }
 
 pub struct State {
@@ -189,10 +228,11 @@ pub struct State {
     pub(crate) clicks: u8,
     /// The open search: its query and which match the user is on.
     pub(crate) search: Option<Search>,
-    /// A pane an action asked to close while its shell still had a command running.
-    pub(crate) confirm_close: Option<usize>,
-    /// The tab the pointer rests on, so its close button can show.
-    pub(crate) hovered_tab: Option<usize>,
+    /// What an action asked to close while a command may still be running.
+    pub(crate) confirm_close: Option<CloseTarget>,
+    /// The tab the pointer rests on, so its close button can show. Saved rows are
+    /// keyed by session so hovering one session never arms another's button.
+    pub(crate) hovered_tab: Option<HoveredTab>,
     /// The pane filling its tab, if the user zoomed one.
     pub(crate) zoomed: Option<usize>,
     /// Every occurrence of the query in the viewport, as (row, first column, last column + 1).
@@ -247,6 +287,8 @@ pub struct State {
     pub(crate) collapsed_sessions: std::collections::HashSet<String>,
     /// The open session switcher (⌘⇧S), if any.
     pub(crate) sessions: Option<SessionPicker>,
+    /// The session switcher's filter/rename draft; its focus drives the real input field.
+    pub(crate) session_edit: TextEdit,
     /// The open Command Palette (⌘⇧P), if any.
     pub(crate) palette: Option<CommandPaletteState>,
     /// The open command history search (⌘⇧H), if any.
@@ -269,6 +311,8 @@ pub struct State {
     pub(crate) last_usage_sample: std::time::Instant,
     pub(crate) usage_rx: Option<std::sync::mpsc::Receiver<Vec<(u32, f32, u64)>>>,
     pub(crate) sidebar_info_rx: Option<std::sync::mpsc::Receiver<Vec<crate::persistence::Info>>>,
+    /// When the last background host-info sample started, independent of CPU sampling.
+    pub(crate) last_sidebar_sample: Option<std::time::Instant>,
     /// The custom theme files discovered in the themes folder.
     pub(crate) theme_files: crate::theme_files::Catalog,
     /// The live folder watch running while Settings is open; dropping it stops the worker.
@@ -303,7 +347,6 @@ pub(crate) struct AgentCenter {
 
 #[derive(Default)]
 pub(crate) struct SessionPicker {
-    pub(crate) query: String,
     pub(crate) selected: usize,
     /// Rename a session instead of switching/creating one.
     pub(crate) rename: bool,
@@ -474,6 +517,7 @@ impl State {
             saved_sessions: HashMap::new(),
             collapsed_sessions: std::collections::HashSet::new(),
             sessions: None,
+            session_edit: TextEdit::default(),
             palette: None,
             history_search: None,
             agent_center: None,
@@ -486,6 +530,7 @@ impl State {
             last_usage_sample: std::time::Instant::now(),
             usage_rx: None,
             sidebar_info_rx: None,
+            last_sidebar_sample: None,
             theme_files: crate::theme_files::Catalog::default(),
             theme_files_watch: None,
         }
@@ -609,7 +654,7 @@ impl State {
                     tx.animated();
                 }
             }
-            HostEffect::CloseTab(group) => self.close_group_or_confirm(group),
+            HostEffect::CloseTab(group) => self.close_group_or_confirm(group, tx),
             HostEffect::SplitPane => {
                 tx.animated();
                 self.split();
@@ -1586,6 +1631,13 @@ impl State {
     }
 
     pub(crate) fn begin_rename_group(&mut self, group: usize) {
+        self.sessions = None;
+        self.palette = None;
+        self.history_search = None;
+        self.agent_center = None;
+        if self.tab_layout() == TabLayout::Sidebar {
+            self.collapsed_sessions.remove(&self.session_name);
+        }
         self.renaming_group = Some(group);
         self.rename_edit.replace_text(self.tab_display_title(group));
         self.rename_edit.focused = true;
@@ -1605,10 +1657,18 @@ impl State {
         self.rename_edit.focused = false;
     }
 
+    /// The pane whose title speaks for the tab: the focused split in the visible tab,
+    /// the first slot everywhere else.
+    pub(crate) fn tab_title_pane(&self, group: usize) -> Option<&Pane> {
+        if self.active_group() == group {
+            Some(self.pane())
+        } else {
+            self.first_in_group(group).map(|i| &self.panes[i])
+        }
+    }
+
     pub(crate) fn tab_raw_title(&self, group: usize) -> &str {
-        self.first_in_group(group)
-            .map(|index| self.panes[index].title.as_str())
-            .unwrap_or("")
+        self.tab_title_pane(group).map_or("", Pane::live_title)
     }
 
     pub(crate) fn tab_display_title(&self, group: usize) -> String {
@@ -1619,23 +1679,21 @@ impl State {
         {
             return custom.to_string();
         }
-        let compact = compact_tab_title(self.tab_raw_title(group));
-        if !compact.is_empty() && compact != "kern" {
-            return compact.to_string();
-        }
-        // A freshly restored pane has no live title yet: borrow the saved tab's display
-        // hint (never as icon evidence — display only) until the shell reports one.
-        if let Some(tab) = self
-            .saved_sessions
-            .get(&self.session_name)
-            .and_then(|tabs| tabs.iter().find(|tab| tab.id == group))
+        let Some(pane) = self.tab_title_pane(group) else {
+            return String::from("shell");
+        };
+        // A saved title bridges a pending snapshot, never a completed one.
+        if pane.session.awaiting_snapshot()
+            && matches!(pane.title.trim(), "" | "shell" | "kern")
+            && let Some(tab) = self
+                .saved_sessions
+                .get(&self.session_name)
+                .and_then(|tabs| tabs.iter().find(|tab| tab.id == group))
+            && tab.display_label() != "shell"
         {
-            let label = tab.display_label();
-            if label != "shell" {
-                return label.to_string();
-            }
+            return tab.display_label().to_owned();
         }
-        compact.to_string()
+        compact_tab_title(pane.live_title()).to_owned()
     }
 
     /// The last icon live hosts observably reported for this tab, bridged over the
@@ -1922,7 +1980,8 @@ impl State {
         if picker.rename {
             return Vec::new();
         }
-        let needle = picker.query.trim().to_lowercase();
+        let query = self.session_edit.text.trim();
+        let needle = query.to_lowercase();
         let mut out = Vec::new();
         let names = self.session_names();
         for name in &names {
@@ -1930,7 +1989,6 @@ impl State {
                 out.push(SessionChoice::Session(name.clone()));
             }
         }
-        let query = picker.query.trim();
         if !query.is_empty()
             && !names.iter().any(|name| name == query)
             && crate::workspace::Workspace::validate_name(query).is_ok()
@@ -2112,78 +2170,59 @@ impl State {
 
     /// Closes a session, terminating its shells and deleting its saved workspace. Closing
     /// the current session switches to a remaining one or creates a fresh `default`.
+    /// Closes a session and its workspace file. The last session is refused — one tab
+    /// must survive globally — and nothing destructive happens before the destination
+    /// workspace is loaded and the file delete has succeeded: a failed load or delete
+    /// leaves the live panes and their hosts untouched.
     pub(crate) fn close_session(&mut self, name: &str) -> Result<(), String> {
+        let names = self.session_names();
+        if names.len() < 2 {
+            return Err(String::from("cannot close the only session"));
+        }
         if name == self.session_name {
+            let position = names.iter().position(|n| n == name).unwrap_or(0);
+            let next = names
+                .get(position + 1)
+                .or_else(|| position.checked_sub(1).and_then(|i| names.get(i)))
+                .cloned();
+            let Some(next) = next else {
+                return Err(String::from("cannot close the only session"));
+            };
+            // The destination must load before anything is destroyed.
+            let mut target = crate::workspace::Workspace::load_named(&next)?;
+            crate::workspace::Workspace::delete_named(name)?;
             for pane in &mut self.panes {
                 pane.session.terminate_persistent();
             }
-            crate::workspace::Workspace::delete_named(name)?;
-            self.saved_sessions.remove(name);
-            self.collapsed_sessions.remove(name);
-            self.session_order.retain(|n| n != name);
-            let next = self.session_names().into_iter().find(|n| n != name);
-            if let Some(next) = next {
-                let mut workspace = crate::workspace::Workspace::load_named(&next)?;
-                workspace.name = Some(next.clone());
-                workspace.session_order = self.session_order.clone();
-                self.replace_workspace(workspace);
-                self.session_name = next;
-                self.save_workspace();
-            } else {
-                let mut n = 1;
-                let fresh = loop {
-                    let candidate = format!("session-{n}");
-                    if candidate != name && !self.session_names().contains(&candidate) {
-                        break candidate;
-                    }
-                    n += 1;
-                };
-                let workspace = crate::workspace::Workspace {
-                    name: Some(fresh.clone()),
-                    tabs: Vec::new(),
-                    active_pane: 0,
-                    session_order: Vec::new(),
-                };
-                workspace.save_named(&fresh)?;
-                self.replace_workspace(workspace);
-                self.session_name = fresh;
-                self.save_workspace();
-            }
+            self.forget_session(name);
+            self.collapsed_sessions.remove(&next);
+            target.name = Some(next.clone());
+            target.session_order = self.session_order.clone();
+            self.replace_workspace(target);
+            self.session_name = next;
+            self.save_workspace();
         } else {
-            if let Ok(workspace) = crate::workspace::Workspace::load_named(name) {
-                for tab in workspace.tabs {
-                    for pane in tab.panes {
-                        if let Some(id) = pane.session_id {
-                            crate::persistence::remove_spec(&id);
-                            if let Some(waker) = self.waker.clone() {
-                                let connection =
-                                    crate::persistence::client::connect_async(id, None, waker);
-                                connection.signal_close();
-                            }
-                        }
-                    }
-                }
-            }
+            let workspace = crate::workspace::Workspace::load_named(name)?;
             crate::workspace::Workspace::delete_named(name)?;
-            self.saved_sessions.remove(name);
-            self.collapsed_sessions.remove(name);
-            self.session_order.retain(|n| n != name);
+            self.forget_session(name);
+            self.terminate_saved_tabs(&workspace.tabs);
             self.save_workspace();
         }
         Ok(())
     }
 
     pub(crate) fn open_rename_session(&mut self, target: Option<String>) {
-        let name = target.clone().unwrap_or_else(|| self.session_name.clone());
+        self.cancel_rename();
+        self.session_edit
+            .replace_text(target.as_deref().unwrap_or(&self.session_name));
+        self.session_edit.focused = true;
         self.palette = None;
         self.history_search = None;
         self.agent_center = None;
         self.sessions = Some(SessionPicker {
-            query: name,
-            selected: 0,
             rename: true,
             rename_target: target,
-            mouse_active: false,
+            ..Default::default()
         });
     }
 
@@ -2194,6 +2233,9 @@ impl State {
     }
 
     pub(crate) fn open_sessions(&mut self) {
+        self.cancel_rename();
+        self.session_edit.clear();
+        self.session_edit.focused = true;
         self.palette = None;
         self.history_search = None;
         self.agent_center = None;
@@ -2213,6 +2255,7 @@ impl State {
     fn reset_for_workspace(&mut self) {
         // A sidebar info sample in flight describes the workspace we are leaving.
         self.sidebar_info_rx = None;
+        self.last_sidebar_sample = None;
         for pane in &mut self.panes {
             // Switching sessions detaches: the host keeps the shell alive for reattach.
             pane.session.detach_persistent();
@@ -2587,25 +2630,308 @@ impl State {
         self.remove_active_pane(true);
     }
 
-    /// Closes the focused pane, asking first when a command is still running in it.
-    pub(crate) fn close_pane_or_confirm(&mut self) {
+    /// Whether any tab may close at all: at least one tab must survive globally. A
+    /// cached entry of another session always stands for at least one tab — even a
+    /// session without restorable tabs falls back to a plain shell row.
+    pub(crate) fn can_close_tab(&self) -> bool {
+        self.tab_order.len() > 1
+            || self
+                .saved_sessions
+                .keys()
+                .any(|name| name != &self.session_name)
+    }
+
+    /// Whether the focused pane may close: another pane survives, or closing the sole
+    /// pane may cascade into closing its session because another session exists.
+    pub(crate) fn can_close_pane(&self) -> bool {
+        self.panes.len() > 1 || self.can_close_tab()
+    }
+
+    /// Closes the focused pane without a confirmation. A sole pane empties its
+    /// session, so the whole session closes instead when another one exists.
+    fn close_focused_pane(&mut self) -> Result<(), String> {
         if self.panes.len() == 1 {
+            if self
+                .saved_sessions
+                .keys()
+                .any(|name| name != &self.session_name)
+            {
+                let name = self.session_name.clone();
+                return self.close_session(&name);
+            }
+            return Err(String::from("cannot close the last tab"));
+        }
+        self.close_pane();
+        Ok(())
+    }
+
+    /// Closes the focused pane, asking first when a command is still running in it.
+    pub(crate) fn close_pane_or_confirm(&mut self, tx: &mut Tx) {
+        if !self.can_close_pane() {
             return;
         }
         if self.panes[self.active].session.foreground_job() {
-            self.confirm_close = Some(self.active);
-        } else {
-            self.close_pane();
+            self.confirm_close = Some(CloseTarget::Pane(self.panes[self.active].motion_id));
+        } else if let Err(err) = self.close_focused_pane() {
+            self.notify_error(err, tx);
         }
     }
 
-    /// Closes the tab `group` (its focused pane), asking first when a command is still running.
-    pub(crate) fn close_group_or_confirm(&mut self, group: usize) {
-        if self.panes.len() == 1 {
+    /// Closes the whole tab `group` — every pane in it — asking once first when any
+    /// of them still has a command running. Closing the session's last tab closes the
+    /// session itself; the last tab globally is refused.
+    pub(crate) fn close_group_or_confirm(&mut self, group: usize, tx: &mut Tx) {
+        if !self.can_close_tab() {
             return;
         }
-        self.select_group(group);
-        self.close_pane_or_confirm();
+        if !self.panes.iter().any(|pane| pane.group == group) {
+            return;
+        }
+        if self
+            .panes
+            .iter_mut()
+            .any(|pane| pane.group == group && pane.session.foreground_job())
+        {
+            let panes = self
+                .panes
+                .iter()
+                .filter(|pane| pane.group == group)
+                .map(|pane| pane.motion_id)
+                .collect();
+            self.confirm_close = Some(CloseTarget::Tab { group, panes });
+        } else if let Err(err) = self.close_live_tab(group) {
+            self.notify_error(err, tx);
+        }
+    }
+
+    /// Closes every pane of a live tab. When the tab is the session's last one the
+    /// whole session closes instead; the guard keeps one tab alive globally.
+    fn close_live_tab(&mut self, group: usize) -> Result<(), String> {
+        if !self.can_close_tab() {
+            return Err(String::from("cannot close the last tab"));
+        }
+        if !self.panes.iter().any(|pane| pane.group == group) {
+            return Err(String::from("tab no longer exists"));
+        }
+        if self.tab_order.len() == 1 {
+            let name = self.session_name.clone();
+            return self.close_session(&name);
+        }
+        self.remove_group_panes(group, true);
+        Ok(())
+    }
+
+    /// Removes every pane of `group` in one batch. Closing a background group keeps
+    /// the focus and zoom exactly where they were; closing the active one moves focus
+    /// to the neighbor in visible order, like removing its panes one by one would.
+    fn remove_group_panes(&mut self, group: usize, terminate: bool) {
+        if !self.panes.iter().any(|pane| pane.group == group) {
+            return;
+        }
+        let active_id = self.panes[self.active].motion_id;
+        let active_in_group = self.panes[self.active].group == group;
+        let zoomed_id = self
+            .zoomed
+            .and_then(|index| self.panes.get(index))
+            .filter(|pane| pane.group != group)
+            .map(|pane| pane.motion_id);
+        let visible = self.groups();
+        let position = visible.iter().position(|id| *id == group);
+        if terminate {
+            for pane in self.panes.iter_mut().filter(|pane| pane.group == group) {
+                pane.session.terminate_persistent();
+            }
+        }
+        self.panes.retain(|pane| pane.group != group);
+        self.layouts.remove(&group);
+        self.tabs.remove(&group);
+        self.tab_order.retain(|id| *id != group);
+        self.pending_plugin_events.push((
+            String::from("tab_close"),
+            serde_json::json!({ "id": group }),
+        ));
+        if self
+            .renaming_group
+            .is_some_and(|renaming| renaming == group)
+        {
+            self.cancel_rename();
+        }
+        self.reindex_pending_shells();
+        self.hovered_tab = None;
+        self.zoomed = None;
+        if active_in_group {
+            let neighbor = position.and_then(|at| {
+                visible
+                    .get(at + 1)
+                    .or_else(|| at.checked_sub(1).and_then(|i| visible.get(i)))
+                    .copied()
+            });
+            self.pane_motion_instant.set(true);
+            if let Some(neighbor) = neighbor
+                && let Some(index) = self.first_in_group(neighbor)
+            {
+                self.active = index;
+            }
+            if self.active >= self.panes.len() {
+                self.active = self.panes.len() - 1;
+            }
+            if self.window_focused {
+                self.panes[self.active].session.send_focus(true);
+            }
+        } else {
+            if let Some(index) = self
+                .panes
+                .iter()
+                .position(|pane| pane.motion_id == active_id)
+            {
+                self.active = index;
+            }
+            if let Some(index) = zoomed_id.and_then(|id| {
+                self.panes.iter().position(|pane| pane.motion_id == id)
+            }) {
+                self.zoomed = Some(index);
+            }
+        }
+        self.fit_all();
+        self.refresh();
+    }
+
+    /// Closes a saved tab of another session — on hover the button only shows for a
+    /// closable target, and this revalidates before touching anything. Sessions whose
+    /// persistent ids are still running ask first; plain tabs close directly.
+    pub(crate) fn close_saved_tab_or_confirm(
+        &mut self,
+        name: &str,
+        group: Option<usize>,
+        tx: &mut Tx,
+    ) {
+        let ids: Vec<Option<String>> = self
+            .saved_sessions
+            .get(name)
+            .and_then(|tabs| group.and_then(|id| tabs.iter().find(|tab| tab.id == id)))
+            .map(|tab| {
+                tab.panes
+                    .iter()
+                    .map(|pane| pane.session_id.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        if ids.iter().any(Option::is_some) {
+            self.confirm_close = Some(CloseTarget::Saved {
+                name: name.to_owned(),
+                group,
+                panes: ids,
+            });
+        } else if let Err(err) = self.close_saved_tab(name, group, &ids) {
+            self.notify_error(err, tx);
+        }
+    }
+
+    /// Removes one saved tab from another session's workspace file. The file is
+    /// loaded fresh, filtered like restore would, and written before the cache or any
+    /// host is touched, so a failed write changes nothing. Closing the session's last
+    /// tab removes the newly empty session with it. Surviving cached tabs keep their
+    /// transient titles and icons because the cache is updated in place.
+    fn close_saved_tab(
+        &mut self,
+        name: &str,
+        group: Option<usize>,
+        expected: &[Option<String>],
+    ) -> Result<(), String> {
+        if name == self.session_name {
+            return Err(String::from("session is active; close its tab directly"));
+        }
+        let Some(group) = group else {
+            // The plain-shell fallback row only exists for a session without any
+            // restorable tab: closing it removes the session whole.
+            return self.close_session(name);
+        };
+        let mut workspace = crate::workspace::Workspace::load_named(name)?;
+        let mut seen = std::collections::HashSet::new();
+        workspace
+            .tabs
+            .retain(|tab| !tab.panes.is_empty() && seen.insert(tab.id));
+        let Some(position) = workspace.tabs.iter().position(|tab| tab.id == group) else {
+            return Err(String::from("Tab no longer exists"));
+        };
+        let disk: Vec<Option<String>> = workspace.tabs[position]
+            .panes
+            .iter()
+            .map(|pane| pane.session_id.clone())
+            .collect();
+        if disk != expected {
+            return Err(String::from("tab changed on disk; not closing"));
+        }
+        if workspace.tabs.len() == 1 {
+            // The last tab of the session: the empty session goes away with it.
+            crate::workspace::Workspace::delete_named(name)?;
+            self.forget_session(name);
+            self.terminate_saved_tabs(&workspace.tabs);
+            self.save_workspace();
+            return Ok(());
+        }
+        let removed = workspace.remove_tab(position);
+        workspace.save_named(name)?;
+        if let Some(cached) = self.saved_sessions.get_mut(name) {
+            cached.retain(|tab| tab.id != group);
+        }
+        self.terminate_saved_tabs(std::slice::from_ref(&removed));
+        if matches!(&self.hovered_tab, Some(HoveredTab::Saved(session, hovered)) if session == name && *hovered == Some(group))
+        {
+            self.hovered_tab = None;
+        }
+        self.save_workspace();
+        Ok(())
+    }
+
+    /// Drops every piece of state a session left behind: its cache entry, collapse
+    /// and ordering state, and a hover pointing at one of its rows.
+    fn forget_session(&mut self, name: &str) {
+        self.saved_sessions.remove(name);
+        self.collapsed_sessions.remove(name);
+        self.session_order.retain(|n| n != name);
+        if matches!(&self.hovered_tab, Some(HoveredTab::Saved(session, _)) if session == name) {
+            self.hovered_tab = None;
+        }
+    }
+
+    /// Terminates the detached persistent hosts of saved tabs. Ids still referenced
+    /// by a live pane or another retained saved tab belong to those and are skipped.
+    fn terminate_saved_tabs(&self, tabs: &[crate::workspace::SavedTab]) {
+        let mut referenced = std::collections::HashSet::new();
+        for pane in &self.panes {
+            if let Some(id) = pane.session.persistent_id() {
+                referenced.insert(id.to_owned());
+            }
+        }
+        for tabs in self.saved_sessions.values() {
+            for tab in tabs {
+                for pane in &tab.panes {
+                    if let Some(id) = pane.session_id.as_deref() {
+                        referenced.insert(id.to_owned());
+                    }
+                }
+            }
+        }
+        let mut closed = std::collections::HashSet::new();
+        for tab in tabs {
+            for pane in &tab.panes {
+                let Some(id) = pane.session_id.as_deref() else {
+                    continue;
+                };
+                if !crate::persistence::valid_id(id)
+                    || referenced.contains(id)
+                    || !closed.insert(id.to_owned())
+                {
+                    continue;
+                }
+                crate::persistence::remove_spec(id);
+                if let Some(waker) = self.waker.clone() {
+                    crate::persistence::client::connect_async(id.to_owned(), None, waker)
+                        .signal_close();
+                }
+            }
+        }
     }
 
     /// Detaches the pane's persistent session: the pane closes, the shell keeps running in
@@ -2655,6 +2981,21 @@ impl State {
                 continue;
             }
             for tab in tabs {
+                // Live hosts keep the saved working directories in sync: shell
+                // integration often reports only OSC 7, never a title.
+                for pane in &mut tab.panes {
+                    if let Some(cwd) = pane
+                        .session_id
+                        .as_deref()
+                        .and_then(|id| by_id.get(id))
+                        .and_then(|info| info.cwd.as_deref())
+                        .filter(|cwd| !cwd.is_empty())
+                        && pane.cwd.as_deref() != Some(cwd)
+                    {
+                        pane.cwd = Some(cwd.to_string());
+                        changed = true;
+                    }
+                }
                 let ids = tab
                     .panes
                     .iter()
@@ -2676,13 +3017,15 @@ impl State {
                     changed = true;
                 }
                 if let Some(info) = hosts.next() {
+                    // Empty or generic host titles clear the hint instead of freezing
+                    // the last program's title forever; the cwd fallback takes over.
+                    // Compare the raw title: a real path ending in /kern is not generic.
                     let title = crate::ui::tab_bar::compact_tab_title(&info.title);
-                    if !title.is_empty() && title != "kern" && title != "shell" {
-                        let title: String = title.chars().take(256).collect();
-                        if tab.title.as_deref() != Some(title.as_str()) {
-                            tab.title = Some(title);
-                            changed = true;
-                        }
+                    let title = (!matches!(info.title.trim(), "" | "kern" | "shell"))
+                        .then(|| title.chars().take(256).collect::<String>());
+                    if tab.title != title {
+                        tab.title = title;
+                        changed = true;
                     }
                 }
             }
@@ -2782,10 +3125,74 @@ impl State {
     }
 
     /// Closes the pane the confirmation was about.
-    pub(crate) fn confirm_close_pane(&mut self) {
-        if let Some(index) = self.confirm_close.take() {
-            self.focus(index);
-            self.close_pane();
+    /// Confirms the pending close, revalidating the target before acting. A target
+    /// that disappeared or changed since the dialog opened is reported, never closed.
+    pub(crate) fn confirm_close_target(&mut self, tx: &mut Tx) {
+        if let Some(target) = self.confirm_close.take()
+            && let Err(err) = self.finish_close(target)
+        {
+            self.notify_error(err, tx);
+        }
+    }
+
+    /// Executes a close after any confirmation, revalidating guards and identities.
+    pub(crate) fn finish_close(&mut self, target: CloseTarget) -> Result<(), String> {
+        match target {
+            CloseTarget::Pane(motion_id) => {
+                let Some(index) = self
+                    .panes
+                    .iter()
+                    .position(|pane| pane.motion_id == motion_id)
+                else {
+                    return Err(String::from("pane no longer exists"));
+                };
+                if !self.can_close_pane() {
+                    return Err(String::from("cannot close the last tab"));
+                }
+                self.focus(index);
+                self.close_focused_pane()
+            }
+            CloseTarget::Tab { group, panes } => {
+                let current: Vec<u64> = self
+                    .panes
+                    .iter()
+                    .filter(|pane| pane.group == group)
+                    .map(|pane| pane.motion_id)
+                    .collect();
+                if current.is_empty() {
+                    return Err(String::from("tab no longer exists"));
+                }
+                if current != panes {
+                    return Err(String::from("tab changed since the confirmation"));
+                }
+                self.close_live_tab(group)
+            }
+            CloseTarget::Saved {
+                name,
+                group,
+                panes,
+            } => {
+                if name == self.session_name {
+                    return Err(String::from("session is now active"));
+                }
+                let expected: Vec<Option<String>> = self
+                    .saved_sessions
+                    .get(&name)
+                    .and_then(|tabs| {
+                        group.and_then(|id| tabs.iter().find(|tab| tab.id == id))
+                    })
+                    .map(|tab| {
+                        tab.panes
+                            .iter()
+                            .map(|pane| pane.session_id.clone())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if expected != panes {
+                    return Err(String::from("tab changed since the confirmation"));
+                }
+                self.close_saved_tab(&name, group, &panes)
+            }
         }
     }
 

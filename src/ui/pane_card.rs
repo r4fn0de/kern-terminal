@@ -150,8 +150,15 @@ fn pane_header(s: &State, index: usize, dark: bool, header_pal: ChromePalette) -
     let pane = &s.panes[index];
     let active = index == s.active;
     let first_in_group = pane.slot == 0;
-    let compact_title = compact_tab_title(&pane.title);
-    let mut name = if first_in_group {
+    let compact_title = compact_tab_title(pane.live_title());
+    // The first slot speaks for the tab only while it is the focused split — otherwise
+    // its header keeps its own live title; a user rename always speaks for the tab.
+    let mut name = if first_in_group
+        && (active
+            || s.tabs
+                .get(&pane.group)
+                .is_some_and(|meta| meta.custom_name.is_some()))
+    {
         s.tab_display_title(pane.group)
     } else {
         compact_title.to_owned()
@@ -211,7 +218,11 @@ fn pane_header(s: &State, index: usize, dark: bool, header_pal: ChromePalette) -
                 .key(format!("pane-cwd-{index}"))
                 .help(cwd.to_string()),
         );
-    } else if !pane.title.trim().is_empty() && compact_title != name && show_cwd {
+    } else if pane.live_title() == pane.title
+        && !pane.title.trim().is_empty()
+        && compact_title != name
+        && show_cwd
+    {
         title = title.child(
             header_subtitle(pane.title.clone(), &header_pal).key(format!("pane-cwd-{index}")),
         );
@@ -321,7 +332,12 @@ pub(crate) fn pane_actions(
         "Close pane (⌘W)",
         close_icon(10.0, ink),
         pal,
-        focus_then(index, State::close_pane_or_confirm),
+        move |s: &mut State, tx: &mut Tx| {
+            if index < s.panes.len() {
+                s.focus(index);
+                s.close_pane_or_confirm(tx);
+            }
+        },
     ));
     buttons
 }

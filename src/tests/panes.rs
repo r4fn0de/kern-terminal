@@ -1267,3 +1267,59 @@ fn legacy_weights_and_invalid_layouts_restore_through_legacy_conversion() {
             .is_some_and(|layout| layout.valid(3))
     );
 }
+
+/// The tab title follows the focused split's live title while the sibling header keeps
+/// its own — and a user rename still wins over both.
+#[test]
+fn live_tab_title_tracks_focused_split_without_overwriting_sibling() {
+    let header_has = |rt: &rune::Runtime<State>, key: &str, text: &str| {
+        rt.elements().iter().any(|e| {
+            !e.exiting
+                && e.key.as_deref() == Some(key)
+                && e.label.as_deref().is_some_and(|name| name.ends_with(text))
+        })
+    };
+    let mut rt = configured_runtime();
+    rt.state.config.cursor_blink = false;
+    settle_panes(&mut rt);
+    rt.state.pane_mut().session.feed(b"\x1b]2;LeftOnly\x07");
+    rt.state.pane_mut().session.flush_events_for_test();
+    rt.frame(1.0 / 60.0);
+
+    rt.update(|s, _| s.split());
+    settle_panes(&mut rt);
+    assert_eq!(rt.state.active, 1, "the new split takes focus");
+    rt.state.pane_mut().session.feed(b"\x1b]2;RightNow\x07");
+    rt.state.pane_mut().session.flush_events_for_test();
+    // No manual publishing: the regular frame poll must carry the title everywhere.
+    rt.frame(1.0 / 60.0);
+    settle_panes(&mut rt);
+
+    let group = rt.state.panes[1].group;
+    assert_eq!(
+        rt.state.tab_display_title(group),
+        "RightNow",
+        "the tab title follows the focused split"
+    );
+    assert!(
+        header_has(&rt, "pane-title-0", "LeftOnly"),
+        "the unfocused sibling keeps its own live title"
+    );
+    assert!(
+        header_has(&rt, "pane-title-1", "RightNow"),
+        "the focused split header shows its title"
+    );
+
+    rt.update(|s, _| {
+        s.tab_meta_mut(group).custom_name = Some(String::from("Mine"));
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(
+        header_has(&rt, "pane-title-0", "Mine"),
+        "a rename still wins on the tab header"
+    );
+    assert!(
+        header_has(&rt, "pane-title-1", "RightNow"),
+        "the sibling header is not overwritten by the rename of the tab"
+    );
+}

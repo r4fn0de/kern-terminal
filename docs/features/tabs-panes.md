@@ -33,9 +33,20 @@ tabs it saved — pinned tabs first, exactly like the live ones. Click a tab to
 switch directly into its session with that tab focused (split-aware, so the
 right pane is active). Icons reflect live host reports, not saved resume
 commands. On macOS, Kern checks the terminal's foreground process when an
-older host doesn't report an icon. Session headers collapse and expand their
-group, and the hover
-`+` opens a new tab in that session.
+older host doesn't report an icon. Titles update the instant output or a
+foreground change arrives; without an explicit title the tab follows the live
+process and then the OSC 7 working directory. Inactive sessions are resampled
+in the background every half second. Session headers collapse and expand
+their group, and the hover `+` opens a new tab in that session.
+
+Hovering any tab row — live or saved, in either tab layout — reveals a close
+`×`. Closing a saved tab rewrites that session's workspace file in place and
+ends any persistent hosts the tab still owns; closing a session's last tab
+removes the newly empty session with it. One tab always survives globally, so
+the last tab shows no `×` and cannot be closed. Unlike `⌘W`, which closes the
+focused pane and only cascades to the session when it was the sole pane, the
+`×` always closes the whole tab — every pane in it — asking once first when a
+command is still running.
 
 ## Splitting
 
