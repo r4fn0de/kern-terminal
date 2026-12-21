@@ -2248,13 +2248,29 @@ impl State {
 
     /// Creates a fresh session with a generated name and switches to it.
     pub(crate) fn new_session_auto(&mut self) -> Result<String, String> {
-        let mut n = 1;
+        let existing = self.session_names();
+        let mut n = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0)
+            ^ (std::process::id() as u64).rotate_left(17);
         let name = loop {
-            let candidate = format!("session-{n}");
-            if !self.session_names().contains(&candidate) {
+            let mut value = n;
+            let mut suffix = String::new();
+            for _ in 0..5 {
+                let digit = (value % 36) as u8;
+                suffix.push(if digit < 10 {
+                    (b'0' + digit) as char
+                } else {
+                    (b'a' + digit - 10) as char
+                });
+                value /= 36;
+            }
+            let candidate = format!("session-{suffix}");
+            if !existing.contains(&candidate) {
                 break candidate;
             }
-            n += 1;
+            n = n.wrapping_add(1);
         };
         self.new_session(&name)?;
         Ok(name)

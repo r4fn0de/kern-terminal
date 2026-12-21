@@ -526,7 +526,12 @@ fn session_row(s: &State, group: usize, k: &Kit, pal: &ChromePalette) -> El {
         .matched(format!("sidebar-session-{}-{group}", s.session_name))
         .matched_crop()
         .motion(rune::tok::motion::SNAPPY)
-        .transition(rune::Transition::none())
+        .transition(
+            rune::Transition::opacity()
+                .combined(rune::Transition::offset(0.0, -6.0))
+                .hold_layout()
+                .springs(rune::tok::motion::pair::SNAP),
+        )
         .on_press(move |s: &mut State, _tx: &mut rune::Tx| s.select_group(group))
         .on_hover_change(move |s: &mut State, inside, _tx: &mut rune::Tx| {
             if s.session_drag.is_some() {
@@ -637,6 +642,13 @@ fn tab_close_button(
         .center()
         .radius(4.0)
         .hover(pal.row_press)
+        .motion(rune::tok::motion::SNAPPY)
+        .transition(
+            rune::Transition::opacity()
+                .combined(rune::Transition::scale(0.85))
+                .allow_small_scale()
+                .springs(rune::tok::motion::pair::SNAP),
+        )
         .role("button")
         .label(label)
         .help("Close tab")
@@ -736,6 +748,13 @@ fn saved_tab_row(
     }
     tab_surface(k, pal, false, a11y.clone())
         .key(format!("sidebar-saved-tab-{session}-{key}"))
+        .motion(rune::tok::motion::SNAPPY)
+        .transition(
+            rune::Transition::opacity()
+                .combined(rune::Transition::offset(0.0, -6.0))
+                .hold_layout()
+                .springs(rune::tok::motion::pair::SNAP),
+        )
         .help(format!("{session} — {a11y}"))
         .on_press(move |s: &mut State, tx: &mut rune::Tx| {
             if let Err(err) = s.switch_session_tab(&session_name, group) {
@@ -777,7 +796,12 @@ fn session_rows(s: &State, k: &Kit, pal: &ChromePalette, name: &str) -> El {
     let mut rows = col()
         .key(format!("sidebar-session-rows-{name}"))
         .w_full()
-        .transition(rune::Transition::opacity().springs(rune::tok::motion::pair::SNAP));
+        .transition(
+            rune::Transition::opacity()
+                .combined(rune::Transition::offset(0.0, -4.0))
+                .hold_layout()
+                .springs(rune::tok::motion::pair::SNAP),
+        );
     if *name == s.session_name {
         let groups = s.groups();
         let (pinned, unpinned) = groups.split_at(groups.partition_point(|&id| s.group_pinned(id)));
@@ -969,6 +993,13 @@ fn sessions_section(s: &State, k: &Kit, pal: &ChromePalette, names: &[String]) -
             .w_full()
             .pb(SESSION_GAP)
             .clip_y()
+            .motion(rune::tok::motion::SNAPPY)
+            .transition(
+                rune::Transition::opacity()
+                    .combined(rune::Transition::offset(0.0, -6.0))
+                    .hold_layout()
+                    .springs(rune::tok::motion::pair::SNAP),
+            )
             .child(header.mb(SESSION_HEADER_GAP));
         if dragging {
             section = section
@@ -1074,6 +1105,26 @@ pub(crate) fn sidebar(s: &State, k: &Kit, pal: ChromePalette, inset: f32) -> El 
                     })
                     .font(TextStyle::new(11.0, 430.0))
                     .color(pal.text_faint),
+                )
+                .child(row().grow(1.0))
+                .child(
+                    row()
+                        .key("sidebar-new-session")
+                        .w(24.0)
+                        .h(24.0)
+                        .center()
+                        .radius(6.0)
+                        .hover(pal.row_hover)
+                        .press(pal.row_press)
+                        .help("New session")
+                        .label("New session")
+                        .on_press(
+                            |s: &mut State, tx: &mut rune::Tx| match s.new_session_auto() {
+                                Ok(_) => {}
+                                Err(err) => s.notify_error(err, tx),
+                            },
+                        )
+                        .child(plus_icon(13.0, pal.text_muted)),
                 ),
         )
 }

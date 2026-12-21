@@ -476,12 +476,15 @@ fn pin_row_motion_honors_reduced_motion() {
     motion_frame(&mut rt);
     let (rect, target, opacity, scale, exiting) = element_motion(&rt, "sidebar-tab-1");
     assert!(!exiting);
-    assert_eq!(opacity, 1.0);
+    assert!(opacity > 0.0, "reduced motion fades the remounted row in");
     assert_eq!(scale, 1.0);
     assert_eq!(
         rect, target,
         "reduced motion places the pinned row at its target immediately"
     );
+    settle_motion(&mut rt);
+    let (_, _, opacity, _, _) = element_motion(&rt, "sidebar-tab-1");
+    assert_eq!(opacity, 1.0);
     assert!(
         rt.matched_handovers().is_empty(),
         "reduced motion skips the matched cross-section flight"

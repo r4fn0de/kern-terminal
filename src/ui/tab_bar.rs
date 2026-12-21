@@ -192,6 +192,13 @@ fn horizontal_tab(s: &State, group: usize, k: &Kit, pal: ChromePalette, width: f
                     .center()
                     .radius(4.0)
                     .hover(pal.row_press)
+                    .motion(rune::tok::motion::SNAPPY)
+                    .transition(
+                        rune::Transition::opacity()
+                            .combined(rune::Transition::scale(0.85))
+                            .allow_small_scale()
+                            .springs(rune::tok::motion::pair::SNAP),
+                    )
                     .role("button")
                     .label(format!("Close tab {display_title} in {}", s.session_name))
                     .on_press(move |s: &mut State, tx: &mut rune::Tx| {
@@ -212,6 +219,13 @@ fn horizontal_tab(s: &State, group: usize, k: &Kit, pal: ChromePalette, width: f
         .h(30.0)
         .px(if width < 72.0 { 4.0 } else { 8.0 })
         .radius(8.0)
+        .motion(rune::tok::motion::SNAPPY)
+        .transition(
+            rune::Transition::opacity()
+                .combined(rune::Transition::offset(0.0, -6.0))
+                .hold_layout()
+                .springs(rune::tok::motion::pair::SNAP),
+        )
         .gap(if width < 72.0 {
             3.0
         } else if width < 100.0 {
