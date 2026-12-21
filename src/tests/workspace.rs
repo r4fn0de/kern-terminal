@@ -1,5 +1,12 @@
 use super::*;
 
+fn click_tab_close(rt: &mut rune::Runtime<State>, key: &str) {
+    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("close button {key}"));
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+}
+
 #[test]
 fn workspace_saves_and_restores_layout() {
     let mut state = State::new();
@@ -818,18 +825,12 @@ fn session_picker_field_types_filters_and_edits() {
         "caret starts at the end"
     );
 
-    // Typing reaches the field exactly once per keypress and filters the list.
-    for ch in "de".chars() {
-        rt.key(text_key(&ch.to_string()));
-    }
-    rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.session_edit.text, "de");
-    assert_eq!(rt.state.sessions.as_ref().unwrap().selected, 0);
-
-    // Plain arrows navigate the list; modified arrows never do.
+    // Plain arrows navigate the unfiltered list; modified arrows never do.
     rt.key(bare_key(Key::Down));
+    rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.sessions.as_ref().unwrap().selected, 1);
     rt.key(bare_key(Key::Up));
+    rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.sessions.as_ref().unwrap().selected, 0);
     rt.key(KeyEvent {
         key: Key::Down,
@@ -838,10 +839,26 @@ fn session_picker_field_types_filters_and_edits() {
             ..Mods::default()
         },
     });
+    rt.frame(1.0 / 60.0);
     assert_eq!(
         rt.state.sessions.as_ref().unwrap().selected,
         0,
         "modified arrows are the field's, not the list's"
+    );
+
+    // Typing reaches the field exactly once per keypress, filters the list and
+    // resets the highlight.
+    rt.key(bare_key(Key::Down));
+    rt.frame(1.0 / 60.0);
+    for ch in "de".chars() {
+        rt.key(text_key(&ch.to_string()));
+        rt.frame(1.0 / 60.0);
+    }
+    assert_eq!(rt.state.session_edit.text, "de");
+    assert_eq!(
+        rt.state.sessions.as_ref().unwrap().selected,
+        0,
+        "typing resets the highlight"
     );
 
     // Cmd+A then paste replaces the whole draft through the real editing path.
@@ -873,35 +890,79 @@ fn session_picker_field_types_filters_and_edits() {
     assert!(rt.state.sessions.is_none(), "Escape closes the picker");
 }
 
-#[test]
-fn session_picker_caret_blinks_with_window_focus() {
-    let mut rt = configured_runtime();
-    rt.frame(0.0);
-    open_session_picker(&mut rt);
-    rt.window_focus(true);
-    rt.set_system_caret_blink(Some((0.5, 0.5)));
-    rt.frame(0.0);
+fn opaque_caret_quads(rt: &rune::Runtime<State>, caret: [f32; 4]) -> usize {
+    // The blink hides the caret as a transparent quad rather than dropping it.
+    rt.instances
+        .iter()
+        .filter(|quad| {
+            quad.fill[3] > 0.01
+                && quad.rect[2] <= 3.0
+                && quad.rect[0] >= caret[0] - 1.0
+                && quad.rect[0] + quad.rect[2] <= caret[0] + caret[2] + 1.0
+                && quad.rect[1] >= caret[1] - 1.0
+                && quad.rect[1] + quad.rect[3] <= caret[1] + caret[3] + 1.0
+        })
+        .count()
+}
 
-    let caret = focused_element_info(&rt)
-        .caret
-        .expect("focused field reports a caret line");
-    let caret_quads = |rt: &rune::Runtime<State>| {
-        rt.instances
-            .iter()
-            .filter(|quad| {
-                quad.rect[2] <= 3.0
-                    && quad.rect[0] >= caret[0] - 1.0
-                    && quad.rect[0] + quad.rect[2] <= caret[0] + caret[2] + 1.0
-                    && quad.rect[1] >= caret[1] - 1.0
-                    && quad.rect[1] + quad.rect[3] <= caret[1] + caret[3] + 1.0
-            })
-            .count()
-    };
-    assert!(caret_quads(&rt) >= 1, "caret visible at t = 0");
-    rt.frame(0.51);
-    assert_eq!(caret_quads(&rt), 0, "caret hidden after the on period");
-    rt.frame(0.5);
-    assert!(caret_quads(&rt) >= 1, "caret visible again after a full cycle");
+#[test]
+fn rename_caret_blinks_in_sessions_and_both_tab_layouts() {
+    for layout in [
+        None,
+        Some(crate::config::TabLayout::Sidebar),
+        Some(crate::config::TabLayout::Horizontal),
+    ] {
+        let mut rt = configured_runtime();
+        rt.update(move |s, _| {
+            if let Some(layout) = layout {
+                s.config.tab_layout = layout;
+                s.scene_tab_layout = None;
+            }
+        });
+        // Settle the layout switch before the rename starts so the field does not
+        // move mid-measurement and the blink clock anchors at focus time.
+        settle_panes(&mut rt);
+        rt.update(move |s, _| {
+            if layout.is_some() {
+                s.begin_rename_group(0);
+            } else {
+                s.open_rename_session(None);
+            }
+        });
+        rt.window_focus(true);
+        rt.set_system_caret_blink(Some((0.5, 0.5)));
+        rt.frame(0.0);
+
+        let info = focused_element_info(&rt);
+        let want = if layout.is_some() {
+            "sidebar-rename-input"
+        } else {
+            "session-picker-input"
+        };
+        assert!(
+            info.path.contains(want),
+            "focused path {} should contain {want}",
+            info.path
+        );
+        let caret = info
+            .caret
+            .expect("focused rename field reports a caret line");
+        assert!(
+            opaque_caret_quads(&rt, caret) >= 1,
+            "caret visible at t = 0 ({want})"
+        );
+        rt.frame(0.51);
+        assert_eq!(
+            opaque_caret_quads(&rt, caret),
+            0,
+            "caret hidden after the on period ({want})"
+        );
+        rt.frame(0.5);
+        assert!(
+            opaque_caret_quads(&rt, caret) >= 1,
+            "caret visible again after a full cycle ({want})"
+        );
+    }
 }
 
 #[test]
@@ -953,10 +1014,13 @@ fn session_rename_field_selects_edits_and_commits() {
     // A click inside the field neither closes the picker nor blurs the field.
     let rect = focused_element_info(&rt).rect;
     let cy = rect[1] + rect[3] / 2.0;
-    rt.pointer_down(rect[0] + 2.0, cy);
-    rt.pointer_up(rect[0] + 2.0, cy);
+    rt.pointer_down(rect[0] + rect[2] - 4.0, cy);
+    rt.pointer_up(rect[0] + rect[2] - 4.0, cy);
     rt.frame(1.0 / 60.0);
-    assert!(rt.state.sessions.is_some(), "clicking the field keeps the picker");
+    assert!(
+        rt.state.sessions.is_some(),
+        "clicking the field keeps the picker"
+    );
     assert!(rt.state.session_edit.focused, "field stays focused");
 
     // Dragging across a few glyphs selects a partial nonzero subrange.
@@ -979,12 +1043,9 @@ fn session_rename_field_selects_edits_and_commits() {
     // Typing replaces just the selection.
     rt.key(text_key("Z"));
     rt.frame(1.0 / 60.0);
-    let after = rt.state.session_edit.text.clone();
-    assert_eq!(
-        after.len(),
-        target.len() - (range.end - range.start) + 1,
-        "the selection is replaced by the typed glyph"
-    );
+    let mut expected = target.clone();
+    expected.replace_range(range, "Z");
+    assert_eq!(rt.state.session_edit.text, expected);
 
     // Cmd+A, paste a valid name, Enter commits and closes.
     rt.key(command_key(Key::Command('a')));
@@ -1001,10 +1062,7 @@ fn session_rename_field_selects_edits_and_commits() {
 
     // Reopening and committing the unchanged name dismisses without touching disk:
     // rename_named_session returns before any write when old == new.
-    rt.update(|s, tx| {
-        let _ = tx;
-        s.open_rename_session(Some(String::from("renamed1")));
-    });
+    rt.update(|s, _| s.open_rename_session(Some(String::from("renamed1"))));
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.session_edit.text, "renamed1");
     rt.key(bare_key(Key::Enter));
@@ -1012,17 +1070,18 @@ fn session_rename_field_selects_edits_and_commits() {
     assert!(rt.state.sessions.is_none(), "unchanged rename dismisses");
 
     // An invalid name keeps the draft, the target and the focus.
-    rt.update(|s, tx| {
-        let _ = tx;
-        s.open_rename_session(Some(String::from("renamed1")));
-    });
+    rt.update(|s, _| s.open_rename_session(Some(String::from("renamed1"))));
     rt.frame(1.0 / 60.0);
     rt.key(command_key(Key::Command('a')));
     rt.paste("bad name");
     rt.frame(1.0 / 60.0);
     rt.key(bare_key(Key::Enter));
     rt.frame(1.0 / 60.0);
-    let picker = rt.state.sessions.as_ref().expect("invalid rename keeps the picker");
+    let picker = rt
+        .state
+        .sessions
+        .as_ref()
+        .expect("invalid rename keeps the picker");
     assert!(picker.rename);
     assert_eq!(
         rt.state.session_edit.text, "bad name",
@@ -1031,4 +1090,435 @@ fn session_rename_field_selects_edits_and_commits() {
     assert!(rt.state.session_edit.focused, "field stays focused");
     rt.key(bare_key(Key::Escape));
     rt.frame(1.0 / 60.0);
+}
+
+/// Hovering a saved row reveals its own close button only, and closing saved tabs
+/// rewrites the file in place — never switching sessions — until the last one takes
+/// the newly empty session with it. Isolated: named workspaces must never touch the
+/// user's real sessions.
+#[test]
+fn sidebar_saved_tab_close_removes_tabs_files_and_sessions() {
+    if std::env::var_os("KERN_TEST_SAVED_CLOSE").is_none() {
+        let isolated = tempfile::tempdir().unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "tests::workspace::sidebar_saved_tab_close_removes_tabs_files_and_sessions",
+                "--nocapture",
+            ])
+            .env("KERN_TEST_SAVED_CLOSE", "1")
+            .env("XDG_CONFIG_HOME", isolated.path())
+            .env_remove("KERN_SOCKET")
+            .env_remove("KERN_SESSION_ID")
+            .env_remove("KERN_PANE")
+            .status()
+            .unwrap();
+        assert!(status.success(), "isolated child failed");
+        return;
+    }
+
+    use crate::config::TabLayout;
+    use crate::workspace::{SavedPane, SavedTab, Workspace};
+
+    let shell_pane = |cwd: &str| SavedPane {
+        cwd: Some(cwd.to_string()),
+        ..SavedPane::default()
+    };
+    let beta = Workspace {
+        tabs: vec![
+            SavedTab {
+                id: 0,
+                pinned: true,
+                panes: vec![shell_pane("/tmp/b0a"), shell_pane("/tmp/b0b")],
+                ..Default::default()
+            },
+            SavedTab {
+                id: 1,
+                panes: vec![shell_pane("/tmp/b1")],
+                ..Default::default()
+            },
+        ],
+        active_pane: 2,
+        ..Default::default()
+    };
+    beta.save_named("beta").unwrap();
+    let gamma = Workspace {
+        tabs: vec![SavedTab {
+            id: 0,
+            panes: vec![SavedPane {
+                cwd: Some(String::from("/tmp/g0")),
+                session_id: Some(String::from("abababababababababababab")),
+                ..SavedPane::default()
+            }],
+            ..Default::default()
+        }],
+        active_pane: 0,
+        ..Default::default()
+    };
+    gamma.save_named("gamma").unwrap();
+
+    let mut rt = configured_runtime();
+    rt.update(|s, _| {
+        s.config.tab_layout = TabLayout::Sidebar;
+        s.new_tab();
+        s.session_order = vec![
+            String::from("beta"),
+            String::from("default"),
+            String::from("gamma"),
+        ];
+        s.load_session_catalog();
+        // A transient icon on beta's surviving tab: never written to disk, so only an
+        // in-place cache update can keep it across the close.
+        s.saved_sessions.get_mut("beta").unwrap()[1].icon = Some(crate::ui::app_icon::AppKind::Pi);
+    });
+    settle_motion(&mut rt);
+
+    // Only the hovered row gets a close button: not its sibling, not the live rows.
+    let (x, y) = rt.find("sidebar-saved-tab-beta-0").expect("beta-0 row");
+    rt.pointer_move(x, y);
+    rt.frame(0.0);
+    assert!(rt.find("sidebar-saved-tab-close-beta-0").is_some());
+    assert!(rt.find("sidebar-saved-tab-close-beta-1").is_none());
+    assert!(rt.find("sidebar-saved-tab-close-gamma-0").is_none());
+    assert!(rt.find("sidebar-tab-close-0").is_none());
+
+    // Closing the pinned split tab: no confirmation without persistent ids, no
+    // session switch, and the file is rewritten in place.
+    click_tab_close(&mut rt, "sidebar-saved-tab-close-beta-0");
+    settle_motion(&mut rt);
+    assert_eq!(
+        rt.state.session_name, "default",
+        "saved close never switches"
+    );
+    assert!(rt.state.confirm_close.is_none());
+    assert!(rt.find("sidebar-saved-tab-beta-0").is_none());
+    assert!(rt.find("sidebar-saved-tab-beta-1").is_some());
+    let cached = &rt.state.saved_sessions["beta"];
+    assert_eq!(cached.len(), 1);
+    assert_eq!(cached[0].id, 1);
+    assert_eq!(
+        cached[0].icon,
+        Some(crate::ui::app_icon::AppKind::Pi),
+        "surviving tab keeps its transient icon"
+    );
+    let disk = Workspace::load_named("beta").unwrap();
+    assert_eq!(disk.tabs.len(), 1);
+    assert_eq!(disk.tabs[0].id, 1);
+    assert_eq!(disk.tabs[0].panes.len(), 1);
+    assert_eq!(
+        disk.active_pane, 0,
+        "flattened active pane shifts below the gap"
+    );
+
+    // Closing beta's last tab removes the newly empty session with it.
+    let (x, y) = rt.find("sidebar-saved-tab-beta-1").expect("beta-1 row");
+    rt.pointer_move(x, y);
+    rt.frame(0.0);
+    click_tab_close(&mut rt, "sidebar-saved-tab-close-beta-1");
+    settle_motion(&mut rt);
+    assert!(
+        Workspace::load_named("beta").is_err(),
+        "the empty session's file is gone"
+    );
+    assert!(!rt.state.saved_sessions.contains_key("beta"));
+    assert!(rt.find("sidebar-session-section-beta").is_none());
+    assert!(
+        !rt.state.session_order.iter().any(|n| n == "beta"),
+        "ordering state drops the session"
+    );
+
+    // A persistent saved tab asks first. Escape cancels without touching anything.
+    let (x, y) = rt.find("sidebar-saved-tab-gamma-0").expect("gamma row");
+    rt.pointer_move(x, y);
+    rt.frame(0.0);
+    click_tab_close(&mut rt, "sidebar-saved-tab-close-gamma-0");
+    rt.frame(0.0);
+    assert!(
+        matches!(
+            rt.state.confirm_close,
+            Some(crate::state::CloseTarget::Saved { .. })
+        ),
+        "persistent ids confirm first"
+    );
+    // The modal makes the background inert: clicking a live row behind it never
+    // changes the active group.
+    let before = rt.state.active_group();
+    let (x, y) = rt.find("sidebar-tab-0").expect("live row behind modal");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.0);
+    assert_eq!(
+        rt.state.active_group(),
+        before,
+        "modal blocks clicks on the rows behind it"
+    );
+    rt.key(KeyEvent {
+        key: Key::Escape,
+        mods: Mods::default(),
+    });
+    rt.frame(0.0);
+    assert!(rt.state.confirm_close.is_none(), "escape cancels");
+    assert!(Workspace::load_named("gamma").is_ok());
+    assert!(rt.state.saved_sessions.contains_key("gamma"));
+
+    // Reopening the confirmation, then mutating the target on disk underneath it:
+    // the stale dialog must close nothing.
+    let (x, y) = rt
+        .find("sidebar-saved-tab-gamma-0")
+        .expect("gamma row again");
+    rt.pointer_move(x, y);
+    rt.frame(0.0);
+    click_tab_close(&mut rt, "sidebar-saved-tab-close-gamma-0");
+    rt.frame(0.0);
+    assert!(rt.state.confirm_close.is_some());
+    let mut mutated = Workspace::load_named("gamma").unwrap();
+    mutated.tabs[0].panes[0].session_id = Some(String::from("cdcdcdcdcdcdcdcdcdcdcdcd"));
+    mutated.save_named("gamma").unwrap();
+    rt.key(KeyEvent {
+        key: Key::Enter,
+        mods: Mods::default(),
+    });
+    settle_motion(&mut rt);
+    assert!(
+        Workspace::load_named("gamma").is_ok(),
+        "a stale confirmation never rewrites the file"
+    );
+    assert!(rt.state.saved_sessions.contains_key("gamma"));
+    assert_eq!(rt.state.session_name, "default");
+    assert!(
+        rt.find("sidebar-saved-tab-gamma-0").is_some(),
+        "the row survives the stale confirmation"
+    );
+
+    // With the fixture restored the same flow closes exactly that tab: gamma had
+    // only one, so the session goes with it.
+    gamma.save_named("gamma").unwrap();
+    let (x, y) = rt
+        .find("sidebar-saved-tab-gamma-0")
+        .expect("gamma row restored");
+    rt.pointer_move(x, y);
+    rt.frame(0.0);
+    click_tab_close(&mut rt, "sidebar-saved-tab-close-gamma-0");
+    rt.frame(0.0);
+    assert!(rt.state.confirm_close.is_some());
+    rt.key(KeyEvent {
+        key: Key::Enter,
+        mods: Mods::default(),
+    });
+    settle_motion(&mut rt);
+    assert!(Workspace::load_named("gamma").is_err());
+    assert!(!rt.state.saved_sessions.contains_key("gamma"));
+    assert_eq!(rt.state.session_name, "default");
+}
+
+/// A live split tab confirms once for all of its panes; a confirmation taken out
+/// from under a changed group closes nothing.
+#[test]
+fn split_tab_close_confirmation_revalidates_membership() {
+    let mut rt = configured_runtime();
+    rt.update(|s, _| {
+        s.new_tab();
+        s.split();
+        let second = s.group_local_indexes(1)[1];
+        s.panes[second]
+            .session
+            .enable_persistence(Some("abababababababababababab"));
+    });
+    rt.frame(0.0);
+    let before = rt.state.panes.len();
+    assert_eq!(before, 3);
+
+    rt.update(|s, tx| s.close_group_or_confirm(1, tx));
+    assert!(
+        matches!(
+            rt.state.confirm_close,
+            Some(crate::state::CloseTarget::Tab { group: 1, .. })
+        ),
+        "a persistent pane in the split confirms the whole tab"
+    );
+    assert_eq!(
+        rt.state.panes.len(),
+        before,
+        "nothing closes before confirming"
+    );
+
+    // The group gains a pane underneath the dialog: the snapshot no longer matches.
+    rt.update(|s, _| {
+        s.select_group(1);
+        s.split();
+    });
+    rt.update(|s, tx| s.confirm_close_target(tx));
+    assert!(rt.state.confirm_close.is_none());
+    assert_eq!(
+        rt.state.panes.len(),
+        before + 1,
+        "every pane survives the stale confirmation"
+    );
+    assert_eq!(
+        rt.state.panes.iter().filter(|pane| pane.group == 1).count(),
+        3,
+        "the split tab is intact"
+    );
+}
+
+/// The close button on live tabs: closing the session's last tab switches into the
+/// neighbor session and removes the empty one, a background split group closes
+/// without disturbing focus, cmd-W cascades sole panes across sessions, and the last
+/// tab globally can never close. Isolated like the other workspace tests.
+#[test]
+fn live_tab_close_switches_sessions_and_protects_the_last_tab() {
+    if std::env::var_os("KERN_TEST_LIVE_CLOSE").is_none() {
+        let isolated = tempfile::tempdir().unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "tests::workspace::live_tab_close_switches_sessions_and_protects_the_last_tab",
+                "--nocapture",
+            ])
+            .env("KERN_TEST_LIVE_CLOSE", "1")
+            .env("XDG_CONFIG_HOME", isolated.path())
+            .env_remove("KERN_SOCKET")
+            .env_remove("KERN_SESSION_ID")
+            .env_remove("KERN_PANE")
+            .status()
+            .unwrap();
+        assert!(status.success(), "isolated child failed");
+        return;
+    }
+
+    use crate::config::TabLayout;
+    use crate::workspace::{SavedPane, SavedTab, Workspace};
+
+    let shell_pane = |cwd: &str| SavedPane {
+        cwd: Some(cwd.to_string()),
+        ..SavedPane::default()
+    };
+    // beta's only tab is a split: the last global tab can be a split too.
+    let beta = Workspace {
+        tabs: vec![SavedTab {
+            id: 0,
+            panes: vec![shell_pane("/tmp/b0a"), shell_pane("/tmp/b0b")],
+            ..Default::default()
+        }],
+        active_pane: 0,
+        ..Default::default()
+    };
+    beta.save_named("beta").unwrap();
+
+    let mut rt = configured_runtime();
+    rt.update(|s, _| {
+        s.config.tab_layout = TabLayout::Sidebar;
+        s.new_tab();
+        s.split();
+        s.new_tab();
+        s.session_order = vec![String::from("beta"), String::from("default")];
+        s.load_session_catalog();
+        s.collapsed_sessions.insert(String::from("beta"));
+    });
+    settle_motion(&mut rt);
+    // Groups: 0 (one pane), 1 (split, two panes), 2 (one pane); focus is on group 2.
+    assert_eq!(rt.state.panes.len(), 4);
+    assert_eq!(rt.state.active_group(), 2);
+    let focus_id = rt.state.panes[rt.state.active].motion_id;
+
+    // Closing the background split group by hover X keeps focus exactly where it was.
+    let (x, y) = rt.find("sidebar-tab-1").expect("group 1 row");
+    rt.pointer_move(x, y);
+    rt.frame(0.0);
+    click_tab_close(&mut rt, "sidebar-tab-close-1");
+    settle_motion(&mut rt);
+    assert_eq!(rt.state.panes.len(), 2, "the whole split group closed");
+    assert!(rt.state.panes.iter().all(|pane| pane.group != 1));
+    assert_eq!(rt.state.active_group(), 2, "focus never left its group");
+    assert_eq!(rt.state.panes[rt.state.active].motion_id, focus_id);
+
+    // A destination that fails to load aborts the close before anything destructive.
+    let beta_path = Workspace::named_path("beta").unwrap();
+    std::fs::write(&beta_path, "not json").unwrap();
+    rt.update(|s, tx| {
+        s.close_group_or_confirm(0, tx);
+        s.close_group_or_confirm(2, tx);
+    });
+    settle_motion(&mut rt);
+    assert_eq!(rt.state.tab_order.len(), 1, "one live tab left");
+    let (x, y) = rt.find("sidebar-tab-2").expect("last live row");
+    rt.pointer_move(x, y);
+    rt.frame(0.0);
+    assert!(
+        rt.find("sidebar-tab-close-2").is_some(),
+        "the last tab of the session still shows X"
+    );
+    click_tab_close(&mut rt, "sidebar-tab-close-2");
+    settle_motion(&mut rt);
+    assert_eq!(
+        rt.state.session_name, "default",
+        "failed load never switches"
+    );
+    assert_eq!(rt.state.panes.len(), 1, "live panes survive a failed close");
+    assert!(Workspace::load_named("beta").is_err());
+
+    // A healthy destination: the click switches into it and removes the old session.
+    beta.save_named("beta").unwrap();
+    rt.update(|s, _| s.load_session_catalog());
+    settle_motion(&mut rt);
+    click_tab_close(&mut rt, "sidebar-tab-close-2");
+    settle_motion(&mut rt);
+    assert_eq!(rt.state.session_name, "beta");
+    assert_eq!(rt.state.panes.len(), 2, "beta's split restored");
+    assert!(!rt.state.session_names().iter().any(|n| n == "default"));
+
+    // The last global tab — even a split — shows no X. A stale cache entry for the
+    // current session must not count as another session either.
+    rt.update(|s, _| {
+        let tabs = vec![SavedTab {
+            id: 0,
+            panes: vec![shell_pane("/tmp/stale")],
+            ..Default::default()
+        }];
+        s.cache_session("beta", tabs);
+    });
+    settle_motion(&mut rt);
+    let (x, y) = rt.find("sidebar-tab-0").expect("beta live row");
+    rt.pointer_move(x, y);
+    rt.frame(0.0);
+    assert!(
+        rt.find("sidebar-tab-close-0").is_none(),
+        "no X on the last global tab, stale cache or not"
+    );
+
+    // cmd-W inside the split still closes just the one pane.
+    rt.key(command_key(Key::Command('w')));
+    settle_motion(&mut rt);
+    assert_eq!(rt.state.panes.len(), 1, "cmd-W closes one pane");
+    assert_eq!(rt.state.session_name, "beta");
+
+    // cmd-W on the sole pane refuses while it is the last tab globally …
+    rt.key(command_key(Key::Command('w')));
+    settle_motion(&mut rt);
+    assert_eq!(rt.state.panes.len(), 1, "last global pane survives cmd-W");
+    assert_eq!(rt.state.session_name, "beta");
+
+    // … and cascades into closing the session once another one exists.
+    let alpha = Workspace {
+        tabs: vec![SavedTab {
+            id: 0,
+            panes: vec![shell_pane("/tmp/a0")],
+            ..Default::default()
+        }],
+        active_pane: 0,
+        ..Default::default()
+    };
+    alpha.save_named("alpha").unwrap();
+    rt.update(|s, _| {
+        s.session_order.push(String::from("alpha"));
+        s.load_session_catalog();
+    });
+    settle_motion(&mut rt);
+    rt.key(command_key(Key::Command('w')));
+    settle_motion(&mut rt);
+    assert_eq!(
+        rt.state.session_name, "alpha",
+        "cmd-W on the sole pane closes the session across sessions"
+    );
+    assert!(!rt.state.session_names().iter().any(|n| n == "beta"));
 }

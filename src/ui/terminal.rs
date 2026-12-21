@@ -319,8 +319,28 @@ pub(crate) fn background_shape(s: &State, index: usize, c: Colors, line_h: f32) 
     let pane = &s.panes[index];
     let cw = s.cell[0].max(1.0);
     let mut shape = Shape::new();
+    let cwd = pane.session.cwd();
     for (y, line) in pane.screen.lines.iter().enumerate() {
         shape = underline_shape(shape, line, y, index, s, c, cw, line_h);
+        if let Some((hover_pane, hover_col, hover_row)) = s.hover_cell
+            && hover_pane == index
+            && hover_row as usize == y
+        {
+            let thickness = (line_h * 0.07).clamp(1.0, 2.0);
+            for (from, to) in pane.screen.clickable_cols(y as u16, cwd) {
+                if hover_col >= from && hover_col < to {
+                    shape = shape.rect(
+                        [
+                            from as f32 * cw,
+                            y as f32 * line_h + line_h - 2.0,
+                            (to.saturating_sub(from) as f32 * cw).max(1.0),
+                            thickness,
+                        ],
+                        c.fg,
+                    );
+                }
+            }
+        }
         let mut open: Option<(Color, u16, u16)> = None;
         let cols = line.offsets.len().saturating_sub(1);
         for col in 0..cols {
@@ -589,6 +609,10 @@ pub(crate) fn pane_grid(s: &State, index: usize, k: &Kit, colors: Colors) -> El 
         .on_middle_press(move |s: &mut State, tx: &mut Tx| s.on_press_up(index, tx))
         .on_hover_change(move |s: &mut State, inside, tx| {
             if !inside {
+                if s.hover_cell.is_some_and(|(pane, _, _)| pane == index) {
+                    s.hover_cell = None;
+                    tx.live_only();
+                }
                 if let Some(pane) = s.panes.get_mut(index) {
                     if pane.hovered_prompt.take().is_none() {
                         tx.live_only();

@@ -39,14 +39,11 @@ process and then the OSC 7 working directory. Inactive sessions are resampled
 in the background every half second. Session headers collapse and expand
 their group, and the hover `+` opens a new tab in that session.
 
-Hovering any tab row — live or saved, in either tab layout — reveals a close
-`×`. Closing a saved tab rewrites that session's workspace file in place and
-ends any persistent hosts the tab still owns; closing a session's last tab
-removes the newly empty session with it. One tab always survives globally, so
-the last tab shows no `×` and cannot be closed. Unlike `⌘W`, which closes the
-focused pane and only cascades to the session when it was the sole pane, the
-`×` always closes the whole tab — every pane in it — asking once first when a
-command is still running.
+Hover over a tab in any session and click its `×` to close the whole tab,
+including all splits. Closing a background tab leaves focus where it is. Kern
+asks first if a command is running or the tab belongs to a detached persistent
+session. Closing the last tab in a session removes that session. The last tab
+across all sessions has no `×` and cannot be closed.
 
 ## Splitting
 

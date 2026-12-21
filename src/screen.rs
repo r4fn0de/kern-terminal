@@ -222,35 +222,177 @@ pub fn parse_file_link(token: &str, cwd: Option<&str>) -> Option<FileLink> {
     path.is_file().then_some(FileLink { path, line, col })
 }
 
+/// What a clickable terminal cell opens.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ClickTarget {
+    /// An OSC 8 URI, opened by the shell handler (web or local file).
+    Uri(String),
+    /// A web URL.
+    Url(String),
+    /// A file, optionally at a line and column.
+    File {
+        path: std::path::PathBuf,
+        line: u32,
+        col: Option<u32>,
+    },
+    /// A directory.
+    Dir(std::path::PathBuf),
+}
+
+/// Strips punctuation that commonly wraps a link in prose.
+fn trim_link_punctuation(token: &str) -> &str {
+    token
+        .trim_start_matches(|c: char| "()[]{}<>,;'\"".contains(c))
+        .trim_end_matches(|c: char| "()[]{}<>,;.'\"!".contains(c))
+}
+
+fn web_url(token: &str) -> Option<String> {
+    let url = trim_link_punctuation(token);
+    let rest = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))?;
+    let host = rest.split(['/', ':', '?', '#']).next().unwrap_or("");
+    (!host.is_empty()
+        && (host.contains('.')
+            || host == "localhost"
+            || host.starts_with("127.")
+            || host.starts_with("[::1]")))
+    .then(|| url.to_string())
+}
+
+fn resolve_path_token(token: &str, cwd: Option<&str>) -> Option<std::path::PathBuf> {
+    let token = trim_link_punctuation(token);
+    if token.is_empty() {
+        return None;
+    }
+    let expanded;
+    let path = if let Some(rest) = token.strip_prefix("~/") {
+        expanded = std::path::PathBuf::from(std::env::var("HOME").ok()?).join(rest);
+        expanded.as_path()
+    } else {
+        std::path::Path::new(token)
+    };
+    let resolved = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::path::Path::new(cwd?).join(path)
+    };
+    resolved.exists().then_some(resolved)
+}
+
 impl Screen {
-    /// The link at `cell`, when the token there is an http(s) URL.
-    pub fn url_at(&self, cell: (u16, u16)) -> Option<String> {
+    /// The clickable target at `cell`: OSC 8 link, URL, file:line, or an existing file/dir.
+    pub fn click_target_at(&self, cell: (u16, u16), cwd: Option<&str>) -> Option<ClickTarget> {
         let line = self.lines.get(cell.1 as usize)?;
+        if let Some(uri) = line.link_at(cell.0) {
+            return Some(ClickTarget::Uri(uri.to_string()));
+        }
         let (from, to) = line.token_at(cell.0)?;
         let token = line.cells_text(from, to);
-        let url = token.trim_matches(|c: char| "()[]{}<>,;'\"".contains(c));
-        let rest = url
-            .strip_prefix("https://")
-            .or_else(|| url.strip_prefix("http://"))?;
-        rest.contains('.').then(|| url.to_string())
+        if let Some(url) = web_url(token) {
+            return Some(ClickTarget::Url(url));
+        }
+        if let Some(link) = parse_file_link(token, cwd) {
+            return Some(ClickTarget::File {
+                path: link.path,
+                line: link.line,
+                col: link.col,
+            });
+        }
+        let path = resolve_path_token(token, cwd)?;
+        if path.is_dir() {
+            Some(ClickTarget::Dir(path))
+        } else if path.is_file() {
+            Some(ClickTarget::File {
+                path,
+                line: 1,
+                col: None,
+            })
+        } else {
+            None
+        }
     }
 
-    /// The OSC 8 hyperlink at `cell`, if any.
-    pub fn link_at(&self, cell: (u16, u16)) -> Option<&str> {
-        self.lines.get(cell.1 as usize)?.link_at(cell.0)
-    }
-
-    /// A `path:line[:col]` reference at `cell`, resolved against `cwd`.
-    pub fn file_link_at(&self, cell: (u16, u16), cwd: Option<&str>) -> Option<FileLink> {
-        let line = self.lines.get(cell.1 as usize)?;
-        let (from, to) = line.token_at(cell.0)?;
-        parse_file_link(line.cells_text(from, to), cwd)
+    /// Column spans on `row` that can be opened, for the Command-held underline hint.
+    pub fn clickable_cols(&self, row: u16, cwd: Option<&str>) -> Vec<(u16, u16)> {
+        let Some(line) = self.lines.get(row as usize) else {
+            return Vec::new();
+        };
+        let mut spans: Vec<(u16, u16)> = line.links.iter().map(|(a, b, _)| (*a, *b)).collect();
+        let text = line.text.as_str();
+        let mut start = 0usize;
+        for piece in text.split_whitespace() {
+            let Some(offset) = text[start..].find(piece) else {
+                break;
+            };
+            let from = start + offset;
+            let to = from + piece.len();
+            start = to;
+            let trimmed = trim_link_punctuation(piece);
+            if trimmed.is_empty() {
+                continue;
+            }
+            let leading = piece.find(trimmed).unwrap_or(0);
+            let trailing = piece.len() - leading - trimmed.len();
+            let (a, b) = (from + leading, to.saturating_sub(trailing));
+            let clickable = web_url(piece).is_some()
+                || parse_file_link(piece, cwd).is_some()
+                || resolve_path_token(piece, cwd).is_some();
+            if clickable && b > a {
+                spans.push(line.cols_for(a, b));
+            }
+        }
+        spans.sort_unstable();
+        spans
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::parse_file_link;
+    use super::{ClickTarget, Line, Screen, parse_file_link};
+
+    fn url_at(s: &Screen, cell: (u16, u16)) -> Option<String> {
+        match s.click_target_at(cell, None)? {
+            ClickTarget::Url(url) => Some(url),
+            _ => None,
+        }
+    }
+
+    fn screen_with_line(text: &str) -> Screen {
+        let offsets: Vec<u32> = (0..=text.chars().count() as u32).collect();
+        let col_starts: Vec<u16> = (0..=text.chars().count() as u16).collect();
+        Screen {
+            lines: vec![Line {
+                text: text.to_string(),
+                offsets,
+                col_starts,
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn detects_localhost_and_web_urls() {
+        let s = screen_with_line("http://localhost:4321/");
+        assert_eq!(
+            url_at(&s, (0, 0)).as_deref(),
+            Some("http://localhost:4321/")
+        );
+        let s = screen_with_line("see (https://example.com/a).");
+        assert_eq!(url_at(&s, (6, 0)).as_deref(), Some("https://example.com/a"));
+        assert!(url_at(&screen_with_line("http://not-a-url"), (0, 0)).is_none());
+    }
+
+    #[test]
+    fn clickable_cols_include_urls_paths_and_dirs() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let cwd = dir.path().to_str();
+        let s = screen_with_line("open http://localhost:3000 and src/file.rs");
+        let spans = s.clickable_cols(0, cwd);
+        assert!(spans.iter().any(|(a, b)| *a == 5 && *b == 26), "{spans:?}");
+        let _ = spans;
+    }
 
     #[test]
     fn parses_file_line_column_and_requires_existing_file() {

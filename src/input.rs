@@ -376,9 +376,8 @@ fn agent_center_key(s: &mut State, ev: &KeyEvent, _tx: &mut Tx) -> bool {
 }
 
 /// Keyboard routing while the session switcher is open. Returns true when consumed.
-fn session_picker_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+fn session_picker_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) {
     let rename = s.sessions.as_ref().is_some_and(|p| p.rename);
-    let choices = s.session_choices();
     let selected = s.sessions.as_ref().map(|p| p.selected).unwrap_or(0);
     match &ev.key {
         Key::Escape => s.sessions = None,
@@ -402,6 +401,7 @@ fn session_picker_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
                     Err(err) => s.notify_error(err, tx),
                 }
             } else {
+                let choices = s.session_choices();
                 let choice = choices.get(selected).map(|choice| match choice {
                     crate::state::SessionChoice::Session(name) => (0, name.clone()),
                     crate::state::SessionChoice::New => (1, String::new()),
@@ -421,21 +421,21 @@ fn session_picker_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 }
             }
         }
-        Key::Up if ev.mods == Mods::default() => {
+        Key::Up if !rename && ev.mods == Mods::default() => {
             if let Some(picker) = &mut s.sessions {
                 picker.selected = picker.selected.saturating_sub(1);
                 picker.mouse_active = false;
             }
         }
-        Key::Down if ev.mods == Mods::default() => {
+        Key::Down if !rename && ev.mods == Mods::default() => {
+            let choices = s.session_choices();
             if let Some(picker) = &mut s.sessions {
                 picker.selected = (picker.selected + 1).min(choices.len().saturating_sub(1));
                 picker.mouse_active = false;
             }
         }
-        _ => return false,
+        _ => {}
     }
-    true
 }
 
 /// Keyboard routing while the Command Palette is open. Returns true when consumed.
@@ -573,6 +573,11 @@ fn command_text(ev: &KeyEvent, c: char) -> bool {
         || matches!(&ev.key, Key::Text(text) if text.eq_ignore_ascii_case(&c.to_string()))
 }
 
+/// The plain ⌘N new-session chord, in either real or synthetic key form.
+fn new_session_shortcut(ev: &KeyEvent) -> bool {
+    ev.mods.cmd && !ev.mods.shift && !ev.mods.alt && !ev.mods.ctrl && command_text(ev, 'n')
+}
+
 fn write_active(s: &mut State, bytes: &[u8]) {
     let session = &mut s.pane_mut().session;
     session.acknowledge_program_status();
@@ -602,17 +607,13 @@ pub(crate) fn on_key_capture(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool 
     // While the session switcher is open its real input field edits first: only the
     // picker's own navigation, toggle and dismiss keys are settled here in capture.
     if let Some(picker) = &s.sessions {
-        if ev.key == Key::Tab {
-            return true;
-        }
-        if matches!(ev.key, Key::Enter | Key::Escape)
-            || (!picker.rename
-                && matches!(ev.key, Key::Up | Key::Down)
-                && ev.mods == Mods::default())
+        let list_navigation =
+            !picker.rename && matches!(ev.key, Key::Up | Key::Down) && ev.mods == Mods::default();
+        if !matches!(ev.key, Key::Enter | Key::Escape | Key::Tab)
+            && !list_navigation
+            && !command_shift(ev, 's')
+            && (picker.rename || !new_session_shortcut(ev))
         {
-            return session_picker_key(s, ev, tx);
-        }
-        if !command_shift(ev, 's') && (picker.rename || !ev.is_command('n')) {
             return false;
         }
     }
@@ -622,6 +623,18 @@ pub(crate) fn on_key_capture(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool 
 pub(crate) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if matches!(&ev.key, Key::Modifier { .. }) {
         return false;
+    }
+    // A pending close confirmation settles before any competing overlay shortcut.
+    // Tab falls through to Rune so keyboard navigation inside the dialog works.
+    if s.confirm_close.is_some() {
+        match &ev.key {
+            Key::Escape => s.confirm_close = None,
+            Key::Enter => s.confirm_close_target(tx),
+            Key::Tab => return false,
+            _ if ev.is_command('w') => s.confirm_close_target(tx),
+            _ => {}
+        }
+        return true;
     }
     if ev.is_command(',') {
         s.open_settings(tx);
@@ -643,16 +656,27 @@ pub(crate) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             _ => return false,
         }
     }
+    if command_shift(ev, 's') {
+        if s.sessions.is_some() {
+            s.sessions = None;
+        } else {
+            s.open_sessions();
+        }
+        return true;
+    }
+    if new_session_shortcut(ev) && !s.sessions.as_ref().is_some_and(|p| p.rename) {
+        match s.new_session_auto() {
+            Ok(name) => s.notify_action(format!("Session “{name}”"), tx),
+            Err(err) => s.notify_error(err, tx),
+        }
+        return true;
+    }
     // Anything the switcher's field did not take stays in the overlay: shortcuts
     // other than its own toggle (⌘⇧S) and ⌘N never open competing overlays over it,
     // and nothing falls through to the terminal. Capture already settled its keys.
-    if let Some(picker) = &s.sessions {
-        let toggle = command_shift(ev, 's');
-        let new_session = !picker.rename && ev.is_command('n');
-        if !toggle && !new_session {
-            session_picker_key(s, ev, tx);
-            return true;
-        }
+    if s.sessions.is_some() {
+        session_picker_key(s, ev, tx);
+        return true;
     }
     // ⌘⇧P toggles the Command Palette.
     if command_shift(ev, 'p') {
@@ -687,21 +711,6 @@ pub(crate) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         s.focus_next_attention();
         return true;
     }
-    if command_shift(ev, 's') {
-        if s.sessions.is_some() {
-            s.sessions = None;
-        } else {
-            s.open_sessions();
-        }
-        return true;
-    }
-    if ev.mods.cmd && !ev.mods.shift && !ev.mods.alt && !ev.mods.ctrl && command_text(ev, 'n') {
-        match s.new_session_auto() {
-            Ok(name) => s.notify_action(format!("Session “{name}”"), tx),
-            Err(err) => s.notify_error(err, tx),
-        }
-        return true;
-    }
     if s.palette.is_some() {
         palette_key(s, ev, tx);
         return true;
@@ -716,15 +725,6 @@ pub(crate) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if s.plugin_modal.is_some() {
         plugin_modal_key(s, ev, tx);
-        return true;
-    }
-    if s.confirm_close.is_some() {
-        match &ev.key {
-            Key::Escape => s.confirm_close = None,
-            Key::Enter => s.confirm_close_target(tx),
-            _ if ev.is_command('w') => s.confirm_close_target(tx),
-            _ => {}
-        }
         return true;
     }
     if s.search.is_some() && !ev.mods.cmd {

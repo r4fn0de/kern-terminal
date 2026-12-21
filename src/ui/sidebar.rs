@@ -552,22 +552,21 @@ fn session_row(s: &State, group: usize, k: &Kit, pal: &ChromePalette) -> El {
                     .key(format!("sidebar-pin-{group}")),
             );
         }
-        let trailing = if s.hovered_tab == Some(crate::state::HoveredTab::Live(group))
-            && s.can_close_tab()
-        {
-            Some(tab_close_button(
-                format!("sidebar-tab-close-{group}"),
-                format!("Close tab {title} in {}", s.session_name),
-                pal,
-                move |s: &mut State, tx: &mut rune::Tx| {
-                    s.close_group_or_confirm(group, tx);
-                },
-            ))
-        } else if let Some(status) = &program {
-            program_status_icon(status, pal)
-        } else {
-            status_icon(bell, working, unread, pal)
-        };
+        let trailing =
+            if s.hovered_tab == Some(crate::state::HoveredTab::Live(group)) && s.can_close_tab() {
+                Some(tab_close_button(
+                    format!("sidebar-tab-close-{group}"),
+                    format!("Close tab {title} in {}", s.session_name),
+                    pal,
+                    move |s: &mut State, tx: &mut rune::Tx| {
+                        s.close_group_or_confirm(group, tx);
+                    },
+                ))
+            } else if let Some(status) = &program {
+                program_status_icon(status, pal)
+            } else {
+                status_icon(bell, working, unread, pal)
+            };
         if let Some(trailing) = trailing {
             content_row = content_row.child(trailing);
         }

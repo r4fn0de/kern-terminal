@@ -1123,13 +1123,9 @@ fn tab_rename_drag_selects(horizontal: bool) {
 
     rt.key(text_key("Z"));
     rt.frame(1.0 / 60.0);
-    let edited = rt.state.rename_edit.text.clone();
-    assert_eq!(
-        edited.len(),
-        9 - (range.end - range.start) + 1,
-        "typing replaces just the selection"
-    );
-    assert!(edited.contains('Z'));
+    let mut expected = String::from("abcdefghi");
+    expected.replace_range(range, "Z");
+    assert_eq!(rt.state.rename_edit.text, expected);
 
     // Escape restores the original title without committing.
     rt.key(bare_key(Key::Escape));

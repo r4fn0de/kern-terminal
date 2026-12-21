@@ -80,10 +80,10 @@ pub(super) fn tab_menu(
         .item(PopupItem::new("split-below", "Split Below"))
         .separator()
         .item(PopupItem::new("close", close_title).enabled(if multi {
-                s.can_close_pane()
-            } else {
-                s.can_close_tab()
-            }));
+            s.can_close_pane()
+        } else {
+            s.can_close_tab()
+        }));
     tx.popup_menu(menu, anchor, move |s: &mut State, picked, tx| {
         let Some(picked) = picked else { return };
         if !s.panes.iter().any(|pane| pane.group == group) {
@@ -164,32 +164,31 @@ fn horizontal_tab(s: &State, group: usize, k: &Kit, pal: ChromePalette, width: f
             matches!(status.state, ProgramState::Blocked | ProgramState::Error)
         });
 
-    let trailing = if s.hovered_tab == Some(crate::state::HoveredTab::Live(group))
-        && s.can_close_tab()
-    {
-        Some(
-            row()
-                .key(format!("tab-close-{group}"))
-                .w(16.0)
-                .h(16.0)
-                .center()
-                .radius(4.0)
-                .hover(pal.row_press)
-                .role("button")
-                .label(format!("Close tab {display_title} in {}", s.session_name))
-                .on_press(move |s: &mut State, tx: &mut rune::Tx| {
-                    s.close_group_or_confirm(group, tx);
-                })
-                .help("Close tab")
-                .child(close_icon(11.0, pal.text_muted)),
-        )
-    } else if let Some((state, percent)) = group_osc_progress(s, group) {
-        osc_progress_icon(state, percent, &pal)
-    } else if let Some(status) = &program {
-        program_status_icon(status, &pal)
-    } else {
-        status_icon(bell, working, unread, &pal)
-    };
+    let trailing =
+        if s.hovered_tab == Some(crate::state::HoveredTab::Live(group)) && s.can_close_tab() {
+            Some(
+                row()
+                    .key(format!("tab-close-{group}"))
+                    .w(16.0)
+                    .h(16.0)
+                    .center()
+                    .radius(4.0)
+                    .hover(pal.row_press)
+                    .role("button")
+                    .label(format!("Close tab {display_title} in {}", s.session_name))
+                    .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+                        s.close_group_or_confirm(group, tx);
+                    })
+                    .help("Close tab")
+                    .child(close_icon(11.0, pal.text_muted)),
+            )
+        } else if let Some((state, percent)) = group_osc_progress(s, group) {
+            osc_progress_icon(state, percent, &pal)
+        } else if let Some(status) = &program {
+            program_status_icon(status, &pal)
+        } else {
+            status_icon(bell, working, unread, &pal)
+        };
 
     let mut tab = row()
         .key(format!("tab-{group}"))

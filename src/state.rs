@@ -291,6 +291,8 @@ pub struct State {
     pub(crate) session_edit: TextEdit,
     /// The open Command Palette (⌘⇧P), if any.
     pub(crate) palette: Option<CommandPaletteState>,
+    /// Pointer cell (pane, col, row) for the hovered-link underline hint.
+    pub(crate) hover_cell: Option<(usize, u16, u16)>,
     /// The open command history search (⌘⇧H), if any.
     pub(crate) history_search: Option<HistorySearch>,
     /// The open Agent Center (⌘⇧A), if any.
@@ -519,6 +521,7 @@ impl State {
             sessions: None,
             session_edit: TextEdit::default(),
             palette: None,
+            hover_cell: None,
             history_search: None,
             agent_center: None,
             plugin_modal: None,
@@ -2168,8 +2171,6 @@ impl State {
         self.save_named_workspace(name)
     }
 
-    /// Closes a session, terminating its shells and deleting its saved workspace. Closing
-    /// the current session switches to a remaining one or creates a fresh `default`.
     /// Closes a session and its workspace file. The last session is refused — one tab
     /// must survive globally — and nothing destructive happens before the destination
     /// workspace is loaded and the file delete has succeeded: a failed load or delete
@@ -2203,10 +2204,7 @@ impl State {
             self.save_workspace();
         } else {
             let workspace = crate::workspace::Workspace::load_named(name)?;
-            crate::workspace::Workspace::delete_named(name)?;
-            self.forget_session(name);
-            self.terminate_saved_tabs(&workspace.tabs);
-            self.save_workspace();
+            self.delete_saved_session(name, &workspace)?;
         }
         Ok(())
     }
@@ -2553,11 +2551,21 @@ impl State {
         if self.panes.len() == 1 {
             return;
         }
+        // A pane closing with its tab shares the whole-group cleanup.
+        let closed_group = self.active_group();
+        if !self
+            .panes
+            .iter()
+            .enumerate()
+            .any(|(index, pane)| index != self.active && pane.group == closed_group)
+        {
+            self.remove_group_panes(closed_group, terminate);
+            return;
+        }
         let closed_index = self.active;
         if terminate {
             self.panes[closed_index].session.terminate_persistent();
         }
-        let closed_group = self.panes[closed_index].group;
         let closed_ordinal = self.group_ordinal(closed_index).unwrap_or(0);
         if let Some(layout) = self.layouts.get_mut(&closed_group) {
             layout.remove(closed_ordinal);
@@ -2569,56 +2577,12 @@ impl State {
             }
         }
         self.reindex_pending_shells();
-        let group_indexes = self.group_local_indexes(closed_group);
-        if group_indexes.is_empty() {
-            self.layouts.remove(&closed_group);
-            self.pending_plugin_events.push((
-                String::from("tab_close"),
-                serde_json::json!({ "id": closed_group }),
-            ));
-        }
         self.hovered_tab = None;
         self.zoomed = None;
-        if group_indexes.is_empty() {
-            // The neighbor in visible order at the closed tab's former position — never an
-            // arbitrary physical pane.
-            let visible = self.groups();
-            let neighbor = visible
-                .iter()
-                .position(|id| *id == closed_group)
-                .and_then(|at| {
-                    visible
-                        .get(at + 1)
-                        .or_else(|| at.checked_sub(1).and_then(|i| visible.get(i)))
-                })
-                .copied();
-            self.tab_order.retain(|group| *group != closed_group);
-            if let Some(group) = neighbor
-                && let Some(index) = self.first_in_group(group)
-            {
-                self.active = index;
-            }
-        }
-        let live: std::collections::HashSet<usize> =
-            self.panes.iter().map(|pane| pane.group).collect();
-        self.tabs.retain(|group, _| live.contains(group));
-        self.layouts.retain(|group, _| live.contains(group));
-        if self
-            .renaming_group
-            .is_some_and(|group| !live.contains(&group))
-        {
-            self.cancel_rename();
-        }
-        if group_indexes.is_empty() {
-            self.pane_motion_instant.set(true);
-            if self.active >= self.panes.len() {
-                self.active = self.panes.len() - 1;
-            }
-        } else {
-            self.balance_group(closed_group);
-            let ordinal = closed_ordinal.min(group_indexes.len() - 1);
-            self.active = group_indexes[ordinal];
-        }
+        self.balance_group(closed_group);
+        let group_indexes = self.group_local_indexes(closed_group);
+        let ordinal = closed_ordinal.min(group_indexes.len() - 1);
+        self.active = group_indexes[ordinal];
         if self.window_focused {
             self.panes[self.active].session.send_focus(true);
         }
@@ -2648,18 +2612,12 @@ impl State {
     }
 
     /// Closes the focused pane without a confirmation. A sole pane empties its
-    /// session, so the whole session closes instead when another one exists.
+    /// session, so the close cascades to it — closing the session or, when it is
+    /// the only one, failing there.
     fn close_focused_pane(&mut self) -> Result<(), String> {
         if self.panes.len() == 1 {
-            if self
-                .saved_sessions
-                .keys()
-                .any(|name| name != &self.session_name)
-            {
-                let name = self.session_name.clone();
-                return self.close_session(&name);
-            }
-            return Err(String::from("cannot close the last tab"));
+            let name = self.session_name.clone();
+            return self.close_session(&name);
         }
         self.close_pane();
         Ok(())
@@ -2725,7 +2683,7 @@ impl State {
     /// the focus and zoom exactly where they were; closing the active one moves focus
     /// to the neighbor in visible order, like removing its panes one by one would.
     fn remove_group_panes(&mut self, group: usize, terminate: bool) {
-        if !self.panes.iter().any(|pane| pane.group == group) {
+        if self.tab_order.len() < 2 || !self.panes.iter().any(|pane| pane.group == group) {
             return;
         }
         let active_id = self.panes[self.active].motion_id;
@@ -2750,10 +2708,7 @@ impl State {
             String::from("tab_close"),
             serde_json::json!({ "id": group }),
         ));
-        if self
-            .renaming_group
-            .is_some_and(|renaming| renaming == group)
-        {
+        if self.renaming_group == Some(group) {
             self.cancel_rename();
         }
         self.reindex_pending_shells();
@@ -2786,14 +2741,31 @@ impl State {
             {
                 self.active = index;
             }
-            if let Some(index) = zoomed_id.and_then(|id| {
-                self.panes.iter().position(|pane| pane.motion_id == id)
-            }) {
+            if let Some(index) =
+                zoomed_id.and_then(|id| self.panes.iter().position(|pane| pane.motion_id == id))
+            {
                 self.zoomed = Some(index);
             }
         }
         self.fit_all();
         self.refresh();
+    }
+
+    /// The persistent ids of a saved close target, for both the request and the
+    /// confirmation revalidation: `None` when the session or tab is missing or the
+    /// fallback row does not apply, `Some` with the pane ids — empty for the
+    /// plain-shell fallback — when the target is valid.
+    fn saved_close_ids(&self, name: &str, group: Option<usize>) -> Option<Vec<Option<String>>> {
+        let tabs = self.saved_sessions.get(name)?;
+        match group {
+            Some(id) => tabs.iter().find(|tab| tab.id == id).map(|tab| {
+                tab.panes
+                    .iter()
+                    .map(|pane| pane.session_id.clone())
+                    .collect()
+            }),
+            None => tabs.is_empty().then(Vec::new),
+        }
     }
 
     /// Closes a saved tab of another session — on hover the button only shows for a
@@ -2805,17 +2777,12 @@ impl State {
         group: Option<usize>,
         tx: &mut Tx,
     ) {
-        let ids: Vec<Option<String>> = self
-            .saved_sessions
-            .get(name)
-            .and_then(|tabs| group.and_then(|id| tabs.iter().find(|tab| tab.id == id)))
-            .map(|tab| {
-                tab.panes
-                    .iter()
-                    .map(|pane| pane.session_id.clone())
-                    .collect()
-            })
-            .unwrap_or_default();
+        if name == self.session_name {
+            return;
+        }
+        let Some(ids) = self.saved_close_ids(name, group) else {
+            return;
+        };
         if ids.iter().any(Option::is_some) {
             self.confirm_close = Some(CloseTarget::Saved {
                 name: name.to_owned(),
@@ -2841,34 +2808,33 @@ impl State {
         if name == self.session_name {
             return Err(String::from("session is active; close its tab directly"));
         }
-        let Some(group) = group else {
-            // The plain-shell fallback row only exists for a session without any
-            // restorable tab: closing it removes the session whole.
-            return self.close_session(name);
-        };
         let mut workspace = crate::workspace::Workspace::load_named(name)?;
         let mut seen = std::collections::HashSet::new();
         workspace
             .tabs
             .retain(|tab| !tab.panes.is_empty() && seen.insert(tab.id));
+        let Some(group) = group else {
+            // The plain-shell fallback row only exists for a session without any
+            // restorable tab — confirm the file agrees before removing it whole.
+            if !workspace.tabs.is_empty() {
+                return Err(String::from("session has restorable tabs"));
+            }
+            return self.delete_saved_session(name, &workspace);
+        };
         let Some(position) = workspace.tabs.iter().position(|tab| tab.id == group) else {
             return Err(String::from("Tab no longer exists"));
         };
-        let disk: Vec<Option<String>> = workspace.tabs[position]
+        if !workspace.tabs[position]
             .panes
             .iter()
-            .map(|pane| pane.session_id.clone())
-            .collect();
-        if disk != expected {
+            .map(|pane| &pane.session_id)
+            .eq(expected.iter())
+        {
             return Err(String::from("tab changed on disk; not closing"));
         }
         if workspace.tabs.len() == 1 {
             // The last tab of the session: the empty session goes away with it.
-            crate::workspace::Workspace::delete_named(name)?;
-            self.forget_session(name);
-            self.terminate_saved_tabs(&workspace.tabs);
-            self.save_workspace();
-            return Ok(());
+            return self.delete_saved_session(name, &workspace);
         }
         let removed = workspace.remove_tab(position);
         workspace.save_named(name)?;
@@ -2880,6 +2846,20 @@ impl State {
         {
             self.hovered_tab = None;
         }
+        self.save_workspace();
+        Ok(())
+    }
+
+    /// Deletes an inactive session's workspace file and every piece of state it left
+    /// behind, terminating the detached hosts its tabs still own.
+    fn delete_saved_session(
+        &mut self,
+        name: &str,
+        workspace: &crate::workspace::Workspace,
+    ) -> Result<(), String> {
+        crate::workspace::Workspace::delete_named(name)?;
+        self.forget_session(name);
+        self.terminate_saved_tabs(&workspace.tabs);
         self.save_workspace();
         Ok(())
     }
@@ -2896,33 +2876,33 @@ impl State {
     }
 
     /// Terminates the detached persistent hosts of saved tabs. Ids still referenced
-    /// by a live pane or another retained saved tab belong to those and are skipped.
+    /// by a live pane or another retained saved tab belong to those and are skipped;
+    /// the current session's cache is stale, so only its live panes count.
     fn terminate_saved_tabs(&self, tabs: &[crate::workspace::SavedTab]) {
         let mut referenced = std::collections::HashSet::new();
         for pane in &self.panes {
             if let Some(id) = pane.session.persistent_id() {
-                referenced.insert(id.to_owned());
+                referenced.insert(id);
             }
         }
-        for tabs in self.saved_sessions.values() {
-            for tab in tabs {
+        for (name, saved) in &self.saved_sessions {
+            if name == &self.session_name {
+                continue;
+            }
+            for tab in saved {
                 for pane in &tab.panes {
                     if let Some(id) = pane.session_id.as_deref() {
-                        referenced.insert(id.to_owned());
+                        referenced.insert(id);
                     }
                 }
             }
         }
-        let mut closed = std::collections::HashSet::new();
         for tab in tabs {
             for pane in &tab.panes {
                 let Some(id) = pane.session_id.as_deref() else {
                     continue;
                 };
-                if !crate::persistence::valid_id(id)
-                    || referenced.contains(id)
-                    || !closed.insert(id.to_owned())
-                {
+                if !crate::persistence::valid_id(id) || !referenced.insert(id) {
                     continue;
                 }
                 crate::persistence::remove_spec(id);
@@ -3124,7 +3104,6 @@ impl State {
         Ok(index)
     }
 
-    /// Closes the pane the confirmation was about.
     /// Confirms the pending close, revalidating the target before acting. A target
     /// that disappeared or changed since the dialog opened is reported, never closed.
     pub(crate) fn confirm_close_target(&mut self, tx: &mut Tx) {
@@ -3136,7 +3115,7 @@ impl State {
     }
 
     /// Executes a close after any confirmation, revalidating guards and identities.
-    pub(crate) fn finish_close(&mut self, target: CloseTarget) -> Result<(), String> {
+    fn finish_close(&mut self, target: CloseTarget) -> Result<(), String> {
         match target {
             CloseTarget::Pane(motion_id) => {
                 let Some(index) = self
@@ -3167,27 +3146,13 @@ impl State {
                 }
                 self.close_live_tab(group)
             }
-            CloseTarget::Saved {
-                name,
-                group,
-                panes,
-            } => {
+            CloseTarget::Saved { name, group, panes } => {
                 if name == self.session_name {
                     return Err(String::from("session is now active"));
                 }
-                let expected: Vec<Option<String>> = self
-                    .saved_sessions
-                    .get(&name)
-                    .and_then(|tabs| {
-                        group.and_then(|id| tabs.iter().find(|tab| tab.id == id))
-                    })
-                    .map(|tab| {
-                        tab.panes
-                            .iter()
-                            .map(|pane| pane.session_id.clone())
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                let Some(expected) = self.saved_close_ids(&name, group) else {
+                    return Err(String::from("tab no longer exists"));
+                };
                 if expected != panes {
                     return Err(String::from("tab changed since the confirmation"));
                 }
@@ -3508,10 +3473,34 @@ impl State {
         let raw = uri.strip_prefix("file://").unwrap_or(uri);
         let decoded = percent_decode(raw);
         let path = std::path::Path::new(&decoded);
-        if path.is_file() {
+        if path.is_dir() {
+            crate::platform::open_path(&decoded);
+        } else if path.is_file() {
             let (l, c) = line.unwrap_or((1, None));
             crate::platform::open_editor(path, l, c, self.config.editor.as_deref());
         }
+    }
+
+    fn open_click_target(&self, target: crate::screen::ClickTarget) {
+        use crate::screen::ClickTarget;
+        match target {
+            ClickTarget::Uri(uri) => self.open_link(&uri, None),
+            ClickTarget::Url(url) => open_url(&url),
+            ClickTarget::File { path, line, col } => {
+                crate::platform::open_editor(&path, line, col, self.config.editor.as_deref())
+            }
+            ClickTarget::Dir(path) => crate::platform::open_path(&path.to_string_lossy()),
+        }
+    }
+
+    /// Opens whatever clickable target sits under `cell` (OSC 8, URL, file, directory).
+    fn try_open_link(&mut self, cell: (u16, u16)) -> bool {
+        let cwd = self.pane().session.cwd().map(str::to_string);
+        let Some(target) = self.pane().screen.click_target_at(cell, cwd.as_deref()) else {
+            return false;
+        };
+        self.open_click_target(target);
+        true
     }
 
     pub(crate) fn on_press(
@@ -3542,6 +3531,27 @@ impl State {
         let Some(button) = mouse_button(button) else {
             return;
         };
+        let cmd = tx.mods().cmd;
+        if cmd && button == ghostty_vt::mouse::Button::Left {
+            let line_text = self
+                .pane()
+                .screen
+                .lines
+                .get(cell.1 as usize)
+                .map(|line| line.text.clone())
+                .unwrap_or_default();
+            if self.config.plugins_enabled && !line_text.is_empty() {
+                self.refresh_plugin_snapshot();
+                if self.plugins.click_link(&line_text) {
+                    let effects = self.plugins.take_effects();
+                    self.apply_plugin_effects(effects, tx);
+                    return;
+                }
+            }
+            if self.try_open_link(cell) {
+                return;
+            }
+        }
         let mods = vt_mods(tx.mods());
         if self.panes[index].session.mouse_tracking() {
             let pos = self.mouse_pos(index, ev.window_x, ev.window_y);
@@ -3567,39 +3577,10 @@ impl State {
         self.clicks = if repeat { self.clicks % 3 + 1 } else { 1 };
         self.last_press = cell;
         self.last_click = now;
-        if tx.mods().cmd {
-            let line_text = self
-                .pane()
-                .screen
-                .lines
-                .get(cell.1 as usize)
-                .map(|line| line.text.clone())
-                .unwrap_or_default();
-            if self.config.plugins_enabled && !line_text.is_empty() {
-                self.refresh_plugin_snapshot();
-                if self.plugins.click_link(&line_text) {
-                    let effects = self.plugins.take_effects();
-                    self.apply_plugin_effects(effects, tx);
-                    return;
-                }
-            }
-            if let Some(uri) = self.pane().screen.link_at(cell).map(str::to_string) {
-                self.open_link(&uri, None);
-                return;
-            }
-            let cwd = self.pane().session.cwd().map(str::to_string);
-            if let Some(link) = self.pane().screen.file_link_at(cell, cwd.as_deref()) {
-                crate::platform::open_editor(
-                    &link.path,
-                    link.line,
-                    link.col,
-                    self.config.editor.as_deref(),
-                );
-                return;
-            }
-            if let Some(url) = self.pane().screen.url_at(cell) {
-                open_url(&url);
-            }
+        if cmd {
+            return;
+        }
+        if self.clicks == 1 && self.try_open_link(cell) {
             return;
         }
         match self.clicks {
@@ -3741,6 +3722,12 @@ impl State {
             return;
         }
         let row = (ev.y / self.cell[1].max(1.0)).floor().max(0.0) as u16;
+        let col = (ev.x / self.cell[0].max(1.0)).floor().max(0.0) as u16;
+        let hover_cell = Some((index, col, row));
+        let cell_changed = self.hover_cell != hover_cell;
+        if cell_changed {
+            self.hover_cell = hover_cell;
+        }
         let hovered = crate::ui::command_blocks::prompt_block_at(&self.panes[index], row);
         let hover_changed = self.panes[index].hovered_prompt != hovered;
         if hover_changed {
@@ -3762,7 +3749,7 @@ impl State {
                 mods,
             );
         }
-        if !hover_changed {
+        if !hover_changed && !cell_changed {
             tx.live_only();
         }
     }

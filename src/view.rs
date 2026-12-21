@@ -244,7 +244,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
                     .unwrap_or_default();
                 (
                     format!("Close “{title}”?"),
-                    String::from("A command is still running in this tab."),
+                    "A command is still running in this tab.",
                 )
             }
             crate::state::CloseTarget::Tab { group, panes } => {
@@ -255,30 +255,31 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
                     .then(|| s.tab_display_title(*group))
                     .unwrap_or_default();
                 let body = if panes.len() > 1 {
-                    "Commands are still running in this tab's panes."
+                    "A command is running. All panes in this tab will close."
                 } else {
                     "A command is still running in this tab."
                 };
-                (format!("Close “{title}”?"), String::from(body))
+                (format!("Close “{title}”?"), body)
             }
             crate::state::CloseTarget::Saved { name, group, .. } => {
                 let label = s
                     .saved_sessions
                     .get(name)
-                    .and_then(|tabs| {
-                        group.and_then(|id| tabs.iter().find(|tab| tab.id == id))
-                    })
+                    .and_then(|tabs| group.and_then(|id| tabs.iter().find(|tab| tab.id == id)))
                     .map(|tab| tab.display_label().to_owned())
                     .unwrap_or_else(|| String::from("shell"));
                 (
                     format!("Close “{label}” in “{name}”?"),
-                    String::from("Closing this tab will end its terminal sessions."),
+                    "Closing this tab will end its terminal sessions.",
                 )
             }
         };
         let (width, height) = cx.window_size();
         let dialog = col()
             .key("confirm-close")
+            .role("alertdialog")
+            .label(title.clone())
+            .modal(false, |s: &mut State| s.confirm_close = None)
             .absolute(
                 ((width - 320.0) / 2.0).max(8.0),
                 ((height - 150.0) / 2.0).max(8.0),
@@ -292,7 +293,8 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
             .child(
                 text(title)
                     .font(TextStyle::new(13.0, 600.0))
-                    .color(k.c.text_base),
+                    .color(k.c.text_base)
+                    .truncate(),
             )
             .child(
                 text(body)
