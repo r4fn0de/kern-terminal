@@ -1176,6 +1176,18 @@ impl Session {
         self.fg_command.as_deref()
     }
 
+    /// The command line of the block running right now, as the shell reported it at its
+    /// output start (OSC 133;C). It names the program the user launched even when the
+    /// foreground process hides behind a wrapper, so app identity can trust it.
+    pub(crate) fn running_command(&self) -> Option<&str> {
+        self.current_block
+            .as_ref()?
+            .data
+            .command
+            .as_deref()
+            .filter(|command| !command.trim().is_empty())
+    }
+
     pub(crate) fn set_demo_foreground_command(&mut self, command: Option<&str>) {
         self.fg_command = command.map(str::to_string);
     }
@@ -2365,6 +2377,19 @@ mod tests {
         assert_eq!(blocks[0].command.as_deref(), Some("echo hi"));
         let text = session.block_text(blocks[0].id).unwrap();
         assert_eq!(text, "hi\n");
+    }
+
+    #[test]
+    fn running_command_tracks_the_shells_running_block() {
+        let mut session = Session::new(80, 24).unwrap();
+        session.feed(b"\x1b]133;A\x07$ pi\r\n\x1b]133;C;cmdline_url=pi\x07");
+        assert_eq!(session.running_command(), Some("pi"));
+        session.feed(b"\x1b]133;D;0\x07\x1b]133;A\x07");
+        assert_eq!(
+            session.running_command(),
+            None,
+            "a finished block is history"
+        );
     }
 
     #[test]

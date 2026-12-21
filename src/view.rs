@@ -255,12 +255,11 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 )
             }
             crate::state::CloseTarget::Tab { group, panes } => {
-                let title = s
-                    .panes
-                    .iter()
-                    .any(|pane| pane.group == *group)
-                    .then(|| s.tab_display_title(*group))
-                    .unwrap_or_default();
+                let title = if s.panes.iter().any(|pane| pane.group == *group) {
+                    s.tab_display_title(*group)
+                } else {
+                    String::new()
+                };
                 let body = if panes.len() > 1 {
                     "A command is running. All panes in this tab will close."
                 } else {

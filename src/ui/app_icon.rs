@@ -646,7 +646,7 @@ pub(crate) fn badge_surface(
 pub(crate) fn running_app_kind(session: &crate::session::Session) -> AppKind {
     detect_app(
         session.current_app().as_deref(),
-        session.foreground_command(),
+        session.foreground_command().or(session.running_command()),
         "",
     )
 }
@@ -655,7 +655,9 @@ pub(crate) fn pane_app_kind(pane: &crate::state::Pane) -> AppKind {
     let osc_app = pane.session.current_app();
     detect_app(
         osc_app.as_deref(),
-        pane.session.foreground_command(),
+        pane.session
+            .foreground_command()
+            .or(pane.session.running_command()),
         pane.session.icon_title(&pane.title),
     )
 }
@@ -863,6 +865,7 @@ mod tests {
             ("node /opt/claude-code/cli.js", AppKind::ClaudeCode),
             ("node /Users/me/.codex/bin/cli.js", AppKind::Codex),
             ("node /opt/pi-coding-agent/dist/cli.js", AppKind::Pi),
+            ("pi", AppKind::Pi),
             ("npx @anthropic-ai/claude-code", AppKind::ClaudeCode),
             ("npx @anthropic-ai/claude-code@2.0.14", AppKind::ClaudeCode),
             ("npx @openai/codex", AppKind::Codex),
@@ -1281,6 +1284,7 @@ mod tests {
         assert_eq!(detect_app(None, None, "../codex"), AppKind::Shell);
         assert_eq!(detect_app(None, None, "~/work/grok"), AppKind::Shell);
         assert_eq!(detect_app(None, None, "~/code/pi"), AppKind::Shell);
+        assert_eq!(detect_app(None, None, "π"), AppKind::Pi);
         assert_eq!(
             detect_app(None, None, "user@host:~/code/claude"),
             AppKind::Shell

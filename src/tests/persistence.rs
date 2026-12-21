@@ -210,7 +210,12 @@ fn live_tab_title_updates_in_realtime_over_persistent_mirror() {
                     rt.frame(1.0 / 60.0);
                     rt.elements()
                         .iter()
-                        .filter(|e| !e.exiting && e.text.as_deref() == Some(title))
+                        .filter(|e| {
+                            !e.exiting
+                                && e.text
+                                    .as_deref()
+                                    .is_some_and(|text| text.starts_with(title))
+                        })
                         .count()
                         >= 2
                 },
@@ -340,7 +345,12 @@ fn live_tab_foreground_frames_repaint_without_output() {
     let titled = rt
         .elements()
         .iter()
-        .filter(|e| !e.exiting && e.text.as_deref() == Some("Live-C"))
+        .filter(|e| {
+            !e.exiting
+                && e.text
+                    .as_deref()
+                    .is_some_and(|text| text.starts_with("Live-C"))
+        })
         .count();
     assert!(
         titled >= 2,

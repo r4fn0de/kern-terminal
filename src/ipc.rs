@@ -263,6 +263,7 @@ Control the running Kern terminal:
   detach [pane]              close a pane but keep its session running
   attach <id>                attach a pane to a running session
   skill                      print the agent skill for driving Kern
+  server start|stop|status   manage the local Kern server daemon
 
 Options:
   -p, --pane <n>   target pane (default: $KERN_SESSION_ID, then $KERN_PANE, then focus)
@@ -297,6 +298,7 @@ pub fn maybe_run_cli() -> Option<i32> {
             | "detach"
             | "attach"
             | "workspace"
+            | "server"
             | "help"
     ) {
         return None;
@@ -315,6 +317,9 @@ fn run_cli(command: &str, args: &[String]) -> i32 {
     }
     if command == "workspace" {
         return run_workspace(args);
+    }
+    if command == "server" {
+        return crate::server::cli(args);
     }
     if command == "sessions" {
         let mut json_out = false;

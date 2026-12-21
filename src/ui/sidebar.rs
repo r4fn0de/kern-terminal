@@ -113,6 +113,14 @@ pub(crate) fn group_app_kind(s: &State, group: usize) -> AppKind {
             return kind;
         }
     }
+    // The command the shell says is running names the program even when the
+    // foreground process is an unrecognized wrapper or a shared process group.
+    for pane in s.panes.iter().filter(|pane| pane.group == group) {
+        let kind = detect_app(None, pane.session.running_command(), "");
+        if kind != AppKind::Shell {
+            return kind;
+        }
+    }
     for pane in s.panes.iter().filter(|pane| pane.group == group) {
         let kind = detect_app(None, None, pane.session.icon_title(&pane.title));
         if kind != AppKind::Shell {

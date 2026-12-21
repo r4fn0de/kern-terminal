@@ -481,8 +481,12 @@ fn command_kind(value: &str) -> Option<AppKind> {
 /// Titles are free text, so only an explicit first command token counts — never paths,
 /// host strings, prose, or package operands.
 fn title_kind(title: &str) -> Option<AppKind> {
-    let first = title
-        .trim_start_matches(|c: char| c.is_whitespace() || "✳●◉▶›❯➜*".contains(c))
+    let trimmed = title.trim_start_matches(|c: char| c.is_whitespace() || "✳●◉▶›❯➜*".contains(c));
+    // Pi signs its own title with its letter: "π - project".
+    if trimmed.starts_with('π') {
+        return Some(AppKind::Pi);
+    }
+    let first = trimmed
         .split_whitespace()
         .next()?
         .trim_matches(|c| matches!(c, '[' | ']' | '(' | ')' | '"' | '\''));

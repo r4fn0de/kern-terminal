@@ -19,6 +19,7 @@ mod program_status;
 mod resume;
 mod scenes;
 mod screen;
+mod server;
 mod session;
 mod settings;
 mod shell_integration;
@@ -53,9 +54,25 @@ fn setup(s: &mut State, waker: Waker) {
         return;
     }
     s.waker = Some(waker.clone());
-    match ipc::Server::start(waker.clone()) {
-        Ok(server) => s.ipc = Some(server),
-        Err(err) => eprintln!("kern: control socket unavailable: {err}"),
+    // With persistent sessions the window attaches through the local server: it takes the
+    // interactive lease, binds a private endpoint and checks out the shared workspace.
+    // Without those settings, or when the server is unavailable, the window binds the
+    // public socket itself as before.
+    let mut checkout = None;
+    if s.config.persistent_sessions && s.config.restore_session {
+        match server::connect_desktop(waker.clone()) {
+            Ok((endpoint, workspace)) => {
+                s.ipc = Some(endpoint);
+                checkout = Some(workspace);
+            }
+            Err(err) => eprintln!("kern: local server unavailable: {err}"),
+        }
+    }
+    if s.ipc.is_none() {
+        match ipc::Server::start(waker.clone()) {
+            Ok(server) => s.ipc = Some(server),
+            Err(err) => eprintln!("kern: control socket unavailable: {err}"),
+        }
     }
     // No control socket means another instance likely owns the workspace: loading it here
     // would attach to (and later overwrite) state that is not ours. Stay transient instead.
@@ -67,7 +84,11 @@ fn setup(s: &mut State, waker: Waker) {
         // attach to their resurrected hosts instead of falling back to fresh shells.
         crate::persistence::ensure_sessions();
     }
-    let workspace = if s.config.restore_session && s.ipc.is_some() {
+    let workspace = if !s.config.restore_session {
+        None
+    } else if let Some(workspace) = checkout {
+        workspace
+    } else if s.ipc.is_some() {
         workspace::Workspace::load()
     } else {
         None
@@ -126,6 +147,10 @@ fn main() {
             std::process::exit(1);
         }
         return;
+    }
+    // The local server daemon: one broker owns the public socket and the shared backend.
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--kern-server")) {
+        std::process::exit(server::run());
     }
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--session-supervisor")) {
         loop {

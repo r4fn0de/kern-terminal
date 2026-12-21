@@ -1864,6 +1864,27 @@ fn idle_shell_has_no_activity_marker() {
 }
 
 #[test]
+fn shell_reported_running_command_identifies_the_app_icon() {
+    let mut rt = activity_runtime(crate::config::TabLayout::Sidebar);
+    // No foreground command and a plain prompt title: only the shell's own
+    // OSC 133;C report names the program.
+    rt.update(|s, _| {
+        let pane = s
+            .panes
+            .iter_mut()
+            .find(|pane| pane.group == 0)
+            .expect("group 0 pane");
+        pane.session
+            .feed(b"\x1b]133;A\x07$ pi\r\n\x1b]133;C;cmdline_url=pi\x07");
+    });
+    rt.frame(0.0);
+    assert!(
+        has_key(&rt, "sidebar-app-icon-0-glyph-pi"),
+        "the running command names the agent"
+    );
+}
+
+#[test]
 fn agent_fallback_tracks_output_quiet_expiry_and_finish() {
     use crate::program_status::TabActivity;
     use std::time::{Duration, Instant};

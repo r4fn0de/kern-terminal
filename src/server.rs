@@ -25,8 +25,6 @@ const STARTUP_DEADLINE: Duration = Duration::from_secs(8);
 /// layout command reports back.
 const SETTLE: Duration = Duration::from_millis(1500);
 
-/// Commands answered by the broker itself; they are never forwarded or executed locally.
-const BROKER_COMMANDS: [&str; 3] = ["server_status", "server_stop", "server_checkout"];
 /// Commands that never mutate the layout: no workspace checkpoint is written after them.
 const READ_ONLY: [&str; 6] = [
     "list",
@@ -98,7 +96,10 @@ fn probe() -> Probe {
             return Probe::Stopped;
         }
         Err(err) => {
-            return Probe::Incompatible(format!("peer at {} did not answer: {err}", path.display()));
+            return Probe::Incompatible(format!(
+                "peer at {} did not answer: {err}",
+                path.display()
+            ));
         }
     };
     let Ok(value) = serde_json::from_str::<Value>(&response) else {
@@ -167,9 +168,9 @@ pub(crate) fn connect_desktop(
     // live desktop reads the held lock once at launch and trusts this endpoint.
     ensure_daemon()?;
     let lease = lock_file(&dir, "desktop.lock").map_err(|err| err.to_string())?;
-    lease.try_lock().map_err(|_| {
-        String::from("another Kern window already owns the interactive session")
-    })?;
+    lease
+        .try_lock()
+        .map_err(|_| String::from("another Kern window already owns the interactive session"))?;
     let endpoint = ipc::Server::start_locked(desktop_socket(&dir), waker, lease)
         .map_err(|err| format!("could not bind the desktop endpoint: {err}"))?;
     let checkout = json!({
@@ -182,8 +183,8 @@ pub(crate) fn connect_desktop(
     };
     let response = ipc::exchange(&socket, &checkout, DESKTOP_TIMEOUT)
         .map_err(|err| format!("checkout failed: {err}"))?;
-    let value: Value = serde_json::from_str(&response)
-        .map_err(|err| format!("bad checkout response: {err}"))?;
+    let value: Value =
+        serde_json::from_str(&response).map_err(|err| format!("bad checkout response: {err}"))?;
     if value.get("ok").and_then(Value::as_bool) != Some(true) {
         let err = value
             .get("error")
@@ -279,9 +280,7 @@ kern server <command> [--json]
         "start" => {
             let config = crate::config::Config::load();
             if !config.restore_session || !config.persistent_sessions {
-                eprintln!(
-                    "kern: the server needs restore_session and persistent_sessions enabled"
-                );
+                eprintln!("kern: the server needs restore_session and persistent_sessions enabled");
                 return 1;
             }
             match probe() {
@@ -332,9 +331,7 @@ kern server <command> [--json]
                         Ok(response) => {
                             let ok = serde_json::from_str::<Value>(&response)
                                 .ok()
-                                .and_then(|value| {
-                                    value.get("ok").and_then(Value::as_bool)
-                                })
+                                .and_then(|value| value.get("ok").and_then(Value::as_bool))
                                 .unwrap_or(false);
                             // A clean stop answers then exits; a refused stop is an error.
                             if ok {
@@ -378,7 +375,10 @@ kern server <command> [--json]
 pub(crate) fn run() -> i32 {
     // SAFETY: single-threaded at this point; no threads or fds depend on the old session.
     if unsafe { libc::setsid() } < 0 {
-        eprintln!("kern: server could not detach: {}", io::Error::last_os_error());
+        eprintln!(
+            "kern: server could not detach: {}",
+            io::Error::last_os_error()
+        );
         return 1;
     }
     let config = crate::config::Config::load();
@@ -652,7 +652,7 @@ fn serve(
             while s.restore_next() {}
             settle(s, SETTLE);
         }
-        let pending = backend.as_mut().is_some_and(|s| drain_terminals(s));
+        let pending = backend.as_mut().is_some_and(drain_terminals);
         if pending {
             std::thread::park_timeout(Duration::from_millis(2));
         } else {
@@ -672,7 +672,9 @@ fn checkout(backend: &mut Option<State>, dir: &Path, args: &Value) -> (String, b
     }
     let claimed = args.get("dir").and_then(Value::as_str).unwrap_or_default();
     if claimed != dir.to_string_lossy() {
-        return error(String::from("the desktop belongs to a different config namespace"));
+        return error(String::from(
+            "the desktop belongs to a different config namespace",
+        ));
     }
     if let Some(s) = backend.take() {
         let workspace = s.workspace_snapshot();
@@ -692,12 +694,16 @@ fn checkout(backend: &mut Option<State>, dir: &Path, args: &Value) -> (String, b
     // No live backend: the shared checkpoint on disk is the state of the world. A missing
     // file is a fresh start; a corrupt one is an error, never silently overwritten.
     let Some(path) = Workspace::path() else {
-        return (json!({ "ok": true, "data": { "workspace": null } }).to_string(), true);
+        return (
+            json!({ "ok": true, "data": { "workspace": null } }).to_string(),
+            true,
+        );
     };
     match std::fs::read(&path) {
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {
-            (json!({ "ok": true, "data": { "workspace": null } }).to_string(), true)
-        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => (
+            json!({ "ok": true, "data": { "workspace": null } }).to_string(),
+            true,
+        ),
         Err(err) => error(format!("could not read the workspace: {err}")),
         Ok(bytes) => match serde_json::from_slice::<Workspace>(&bytes) {
             Ok(workspace) => (
