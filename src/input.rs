@@ -375,7 +375,7 @@ fn agent_center_key(s: &mut State, ev: &KeyEvent, _tx: &mut Tx) -> bool {
     true
 }
 
-/// Keyboard routing while the session switcher is open. Returns true when consumed.
+/// Handle session picker navigation and submission; the text field owns editing.
 fn session_picker_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) {
     let rename = s.sessions.as_ref().is_some_and(|p| p.rename);
     let selected = s.sessions.as_ref().map(|p| p.selected).unwrap_or(0);
@@ -600,6 +600,16 @@ pub(crate) fn on_key_capture(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool 
     if matches!(&ev.key, Key::Modifier { .. }) {
         return false;
     }
+    // A pending close confirmation is keyboard-operated through its focused Rune
+    // button: Enter, Space and Tab reach it instead of any shortcut here, so a
+    // focused Cancel can never confirm. on_key keeps Escape, ⌘W and the Enter
+    // fallback for when no button holds focus.
+    if s.confirm_close.is_some() {
+        if matches!(ev.key, Key::Enter | Key::Tab) || matches!(&ev.key, Key::Text(t) if t == " ") {
+            return false;
+        }
+        return on_key(s, ev, tx);
+    }
     if ev.is_command(',') {
         s.open_settings(tx);
         return true;
@@ -671,9 +681,7 @@ pub(crate) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         return true;
     }
-    // Anything the switcher's field did not take stays in the overlay: shortcuts
-    // other than its own toggle (⌘⇧S) and ⌘N never open competing overlays over it,
-    // and nothing falls through to the terminal. Capture already settled its keys.
+    // Keep unhandled keys inside the picker instead of sending them to the terminal.
     if s.sessions.is_some() {
         session_picker_key(s, ev, tx);
         return true;

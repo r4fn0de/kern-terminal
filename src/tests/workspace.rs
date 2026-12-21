@@ -302,13 +302,13 @@ fn session_choices_filter_and_offer_create_and_new() {
             .any(|c| matches!(c, crate::state::SessionChoice::New))
     );
 
-    state.session_edit.replace_text("work");
+    state.session_edit.replace_text("work notes");
     state.sessions = Some(crate::state::SessionPicker::default());
     let choices = state.session_choices();
     assert!(
         choices
             .iter()
-            .any(|c| matches!(c, crate::state::SessionChoice::Create(n) if n == "work"))
+            .any(|c| matches!(c, crate::state::SessionChoice::Create(n) if n == "work notes"))
     );
     assert!(
         !choices
@@ -316,7 +316,7 @@ fn session_choices_filter_and_offer_create_and_new() {
             .any(|c| matches!(c, crate::state::SessionChoice::New))
     );
 
-    state.session_edit.replace_text("bad name");
+    state.session_edit.replace_text("bad/name");
     state.sessions = Some(crate::state::SessionPicker::default());
     let choices = state.session_choices();
     assert!(
@@ -685,6 +685,7 @@ fn saved_session_icons_follow_live_hosts_not_resume_history() {
         cwd: None,
         title: String::new(),
         icon: icon.map(str::to_string),
+        activity: None,
     };
     // A host reporting Pi in the foreground lights the row up.
     assert!(state.update_saved_session_icons(&[info(Some("pi"))]));
@@ -1043,37 +1044,45 @@ fn session_rename_field_selects_edits_and_commits() {
     // Typing replaces just the selection.
     rt.key(text_key("Z"));
     rt.frame(1.0 / 60.0);
-    let mut expected = target.clone();
+    let mut expected = target;
     expected.replace_range(range, "Z");
     assert_eq!(rt.state.session_edit.text, expected);
 
-    // Cmd+A, paste a valid name, Enter commits and closes.
+    // Send the space as a separate keystroke before committing the new name.
     rt.key(command_key(Key::Command('a')));
     rt.frame(1.0 / 60.0);
-    rt.paste("renamed1");
+    for part in ["Work", " ", "Notes"] {
+        rt.key(text_key(part));
+    }
     rt.frame(1.0 / 60.0);
     rt.key(bare_key(Key::Enter));
     rt.frame(1.0 / 60.0);
     assert!(rt.state.sessions.is_none(), "successful rename closes");
     assert!(
-        rt.state.session_names().iter().any(|n| n == "renamed1"),
+        rt.state.session_names().iter().any(|n| n == "Work Notes"),
         "the session carries the new name"
     );
+    assert!(
+        crate::workspace::Workspace::list_named()
+            .iter()
+            .any(|name| name == "Work Notes")
+    );
+    assert!(crate::workspace::Workspace::load_named("Work Notes").is_ok());
 
     // Reopening and committing the unchanged name dismisses without touching disk:
     // rename_named_session returns before any write when old == new.
-    rt.update(|s, _| s.open_rename_session(Some(String::from("renamed1"))));
+    rt.update(|s, _| s.open_rename_session(Some(String::from("Work Notes"))));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.session_edit.text, "renamed1");
+    assert_eq!(rt.state.session_edit.text, "Work Notes");
     rt.key(bare_key(Key::Enter));
     rt.frame(1.0 / 60.0);
     assert!(rt.state.sessions.is_none(), "unchanged rename dismisses");
 
     // An invalid name keeps the draft, the target and the focus.
-    rt.update(|s, _| s.open_rename_session(Some(String::from("renamed1"))));
+    rt.update(|s, _| s.open_rename_session(Some(String::from("Work Notes"))));
     rt.frame(1.0 / 60.0);
     rt.key(command_key(Key::Command('a')));
-    rt.paste("bad name");
+    rt.paste("bad/name");
     rt.frame(1.0 / 60.0);
     rt.key(bare_key(Key::Enter));
     rt.frame(1.0 / 60.0);
@@ -1084,7 +1093,7 @@ fn session_rename_field_selects_edits_and_commits() {
         .expect("invalid rename keeps the picker");
     assert!(picker.rename);
     assert_eq!(
-        rt.state.session_edit.text, "bad name",
+        rt.state.session_edit.text, "bad/name",
         "the invalid draft survives for fixing"
     );
     assert!(rt.state.session_edit.focused, "field stays focused");
@@ -1341,6 +1350,41 @@ fn split_tab_close_confirmation_revalidates_membership() {
         before,
         "nothing closes before confirming"
     );
+
+    // Keyboard operation goes through the focused button: the accept button holds
+    // focus initially, and moving focus to Cancel makes Enter dismiss — never
+    // confirm — with every pane surviving.
+    rt.frame(0.0);
+    let focused = focused_element_info(&rt);
+    assert_eq!(
+        focused.key.as_deref(),
+        Some("confirm-close-accept"),
+        "the accept button is the initial focus"
+    );
+    rt.update(|_, tx| tx.focus("confirm-close-cancel", true));
+    rt.frame(0.0);
+    assert_eq!(
+        focused_element_info(&rt).key.as_deref(),
+        Some("confirm-close-cancel")
+    );
+    rt.key(KeyEvent {
+        key: Key::Enter,
+        mods: Mods::default(),
+    });
+    rt.frame(0.0);
+    assert!(
+        rt.state.confirm_close.is_none(),
+        "Enter on a focused Cancel dismisses"
+    );
+    assert_eq!(
+        rt.state.panes.len(),
+        before,
+        "no pane is lost to a cancelled confirmation"
+    );
+
+    // Reopening for the stale-membership check below.
+    rt.update(|s, tx| s.close_group_or_confirm(1, tx));
+    assert!(rt.state.confirm_close.is_some());
 
     // The group gains a pane underneath the dialog: the snapshot no longer matches.
     rt.update(|s, _| {

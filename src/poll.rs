@@ -184,6 +184,7 @@ pub(crate) fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     for i in 0..s.panes.len() {
         let group = s.panes[i].group;
         let icon_before = crate::ui::app_icon::pane_app_kind(&s.panes[i]);
+        let progress_before = s.panes[i].session.osc_progress();
         if plugins_enabled {
             s.panes[i].session.capture_plugin_output = s.plugins.wants_output_capture();
         }
@@ -202,6 +203,17 @@ pub(crate) fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                 .session
                 .send_focus(i == s.active && s.window_focused);
             s.panes[i].refresh_screen();
+            // Attaching to an already-finished session the user is looking at must not
+            // resurrect a stale completion dot.
+            if group == active_group
+                && s.window_focused
+                && matches!(
+                    s.panes[i].session.tab_activity(),
+                    Some(crate::program_status::TabActivity::Done)
+                )
+            {
+                s.panes[i].session.acknowledge_program_status();
+            }
         }
         if drained {
             if i == s.active && STARTUP.get().is_some() {
@@ -319,6 +331,38 @@ pub(crate) fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             ));
         }
         let icon_after = crate::ui::app_icon::pane_app_kind(&s.panes[i]);
+        {
+            // Recency fallback for agents without explicit status: real output only —
+            // snapshot replays never count — with the dot limited to unseen output.
+            let progress_after = s.panes[i].session.osc_progress();
+            let progress_cleared = matches!(
+                progress_before,
+                Some((
+                    ghostty_vt::terminal::ProgressState::Set
+                        | ghostty_vt::terminal::ProgressState::Indeterminate,
+                    _
+                ))
+            ) && progress_after.is_none();
+            let finished = !attached
+                && icon_before.is_agent()
+                && (progress_cleared
+                    || (icon_after == crate::ui::app_icon::AppKind::Shell
+                        && s.panes[i].agent_output.is_some()));
+            let seen = group == active_group && s.window_focused;
+            let (activity_changed, wake) = s.panes[i].update_agent_activity(
+                compression_now,
+                drained && !attached,
+                icon_after.is_agent(),
+                finished,
+                seen,
+            );
+            if activity_changed {
+                changed = true;
+            }
+            if let Some(wait) = wake {
+                tx.wake_after(wait);
+            }
+        }
         if icon_after != icon_before {
             icon_changed = true;
             changed = true;

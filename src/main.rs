@@ -142,7 +142,8 @@ fn main() {
     rune::prewarm_gpu();
     let config = LAUNCH_CONFIG.get_or_init(Config::load);
     let saved_window = config.window;
-    let app = rune::App::new(scenes::spec());
+    let app = rune::App::new(scenes::spec())
+        .window_options(rune::WindowOptions::default().transparent(!config.solid_window));
     let handle = app.handle();
     handle.set_color_scheme(config.theme.native_scheme());
     let appearance = handle.clone();

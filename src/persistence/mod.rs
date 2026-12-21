@@ -229,6 +229,10 @@ pub(crate) struct Info {
     /// omit it; on macOS the client then checks the PTY's foreground process group.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
+    /// Explicit terminal-reported activity (OSC 7501 / 9;4). Hosts older than this
+    /// field simply omit it; nothing is ever synthesized here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity: Option<crate::program_status::TabActivity>,
 }
 
 /// Terminal colors in the host, so snapshots and detached output match the GUI theme.

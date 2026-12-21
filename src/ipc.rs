@@ -1,7 +1,7 @@
 //! Local control socket: the `kern` CLI talks to the running app over a Unix
 //! socket. Requests and responses are one JSON object per line.
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -17,16 +17,32 @@ pub fn socket_path() -> Option<PathBuf> {
     crate::plugins::manifest::config_dir().map(|dir| dir.join("kern.sock"))
 }
 
-/// One request handed from the socket threads to the UI thread.
+/// One request handed from the socket threads to the UI thread. `flushed` fires once the
+/// response bytes have been written back to this client: a shutdown path that must not
+/// tear down the process mid-reply waits on it, bounded.
 pub struct Request {
     pub(crate) line: String,
     pub(crate) reply: Sender<String>,
+    pub(crate) flushed: Receiver<()>,
 }
 
 /// The app side of the socket: a listener thread forwards requests and wakes the app.
+/// An optional exclusion `guard` (a locked file) is held for the server's lifetime and
+/// released only after the socket is unlinked. `socket_id` is the bound socket's dev/ino,
+/// so drop never removes a replacement socket someone else created at the same path.
 pub struct Server {
     path: PathBuf,
     rx: Receiver<Request>,
+    socket_id: Option<(u64, u64)>,
+    _guard: Option<std::fs::File>,
+}
+
+#[cfg(unix)]
+fn dev_ino(path: &std::path::Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::symlink_metadata(path)
+        .ok()
+        .map(|meta| (meta.dev(), meta.ino()))
 }
 
 impl Server {
@@ -38,13 +54,52 @@ impl Server {
     }
 
     pub(crate) fn start_at(path: PathBuf, waker: Waker) -> std::io::Result<Server> {
-        if let Some(parent) = path.parent() {
+        Server::bind(path, waker, None)
+    }
+
+    /// Binds the control socket while holding `guard` (an already-locked exclusion file)
+    /// for the server's whole lifetime: the lock is released only after the socket is
+    /// unlinked, so a stop/start pair never leaves a stale socket behind.
+    pub(crate) fn start_locked(
+        path: PathBuf,
+        waker: Waker,
+        guard: std::fs::File,
+    ) -> std::io::Result<Server> {
+        Server::bind(path, waker, Some(guard))
+    }
+
+    fn bind(path: PathBuf, waker: Waker, guard: Option<std::fs::File>) -> std::io::Result<Server> {
+        // The default config-home parent is private; a custom $KERN_SOCKET parent (e.g.
+        // /tmp) is preexisting and shared, so it is never chmodded here.
+        let default_parent = crate::plugins::manifest::config_dir();
+        if let Some(parent) = path.parent()
+            && default_parent.as_deref() == Some(parent)
+        {
             crate::fsutil::ensure_private_dir(parent)?;
         }
-        // A crashed app leaves its socket behind. Reclaim it only when nothing answers:
-        // a live app keeps the socket and this instance runs without one.
-        if path.exists() && UnixStream::connect(&path).is_err() {
-            let _ = std::fs::remove_file(&path);
+        // A crashed owner leaves its socket behind. Reclaim it only when it is a plain
+        // socket (never a regular file or a symlink) and a connect is actively refused —
+        // a live owner keeps the socket and this instance runs without one.
+        if let Ok(meta) = std::fs::symlink_metadata(&path) {
+            use std::os::unix::fs::FileTypeExt;
+            let plain_socket = meta.file_type().is_socket() && !meta.file_type().is_symlink();
+            if plain_socket {
+                match UnixStream::connect(&path) {
+                    Err(err) if err.kind() == std::io::ErrorKind::ConnectionRefused => {
+                        std::fs::remove_file(&path)?;
+                    }
+                    // Live, permission-denied, or anything unexpected: never delete.
+                    _ => {}
+                }
+            } else if meta.file_type().is_symlink() || meta.file_type().is_file() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    format!(
+                        "{} exists and is not a socket; refusing to remove it",
+                        path.display()
+                    ),
+                ));
+            }
         }
         let listener = UnixListener::bind(&path)?;
         #[cfg(unix)]
@@ -53,6 +108,7 @@ impl Server {
             // The socket accepts writes to the user's shell: owner-only.
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
         }
+        let socket_id = dev_ino(&path);
         let (tx, rx) = channel();
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
@@ -61,7 +117,12 @@ impl Server {
                 std::thread::spawn(move || serve_client(stream, tx, waker));
             }
         });
-        Ok(Server { path, rx })
+        Ok(Server {
+            path,
+            rx,
+            socket_id,
+            _guard: guard,
+        })
     }
 
     /// Requests received since the last drain. Each one answers through `Request::reply`.
@@ -72,7 +133,15 @@ impl Server {
 
 impl Drop for Server {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
+        // Only the socket this server bound: a replacement at the same path (different
+        // dev/ino) belongs to someone else. The guard file releases after this, so a new
+        // owner can only take the lock once the path is already gone.
+        let still_mine = self
+            .socket_id
+            .is_some_and(|mine| dev_ino(&self.path) == Some(mine));
+        if still_mine {
+            let _ = std::fs::remove_file(&self.path);
+        }
     }
 }
 
@@ -90,7 +159,15 @@ fn serve_client(stream: UnixStream, tx: Sender<Request>, waker: Waker) {
             continue;
         }
         let (reply, answer) = channel();
-        if tx.send(Request { line, reply }).is_err() {
+        let (flushed_tx, flushed) = channel();
+        if tx
+            .send(Request {
+                line,
+                reply,
+                flushed,
+            })
+            .is_err()
+        {
             break;
         }
         waker();
@@ -103,6 +180,7 @@ fn serve_client(stream: UnixStream, tx: Sender<Request>, waker: Waker) {
         {
             break;
         }
+        let _ = flushed_tx.send(());
     }
 }
 
@@ -112,17 +190,43 @@ pub fn call(command: &str, args: &Value) -> Result<Value, String> {
     call_at(&path, command, args)
 }
 
-fn call_at(path: &std::path::Path, command: &str, args: &Value) -> Result<Value, String> {
-    let mut stream = UnixStream::connect(path)
-        .map_err(|err| format!("kern is not running on {}: {err}", path.display()))?;
-    let line = json!({ "cmd": command, "args": args }).to_string();
-    writeln!(stream, "{line}").map_err(|err| err.to_string())?;
-    stream.flush().map_err(|err| err.to_string())?;
-    let mut reader = BufReader::new(stream);
+/// One bounded request/response round-trip against a control socket: connect, write one
+/// line, read exactly one response line with read/write timeouts. Oversized or truncated
+/// frames are clean errors, never unbounded reads.
+pub(crate) fn exchange(
+    path: &std::path::Path,
+    line: &str,
+    timeout: std::time::Duration,
+) -> std::io::Result<String> {
+    const MAX_FRAME: u64 = 16 * 1024 * 1024;
+    let mut stream = UnixStream::connect(path)?;
+    stream.set_write_timeout(Some(timeout))?;
+    stream.set_read_timeout(Some(timeout))?;
+    stream.write_all(line.as_bytes())?;
+    stream.write_all(b"\n")?;
+    stream.flush()?;
+    let mut reader = BufReader::new(stream).take(MAX_FRAME + 1);
     let mut response = String::new();
-    reader
-        .read_line(&mut response)
-        .map_err(|err| err.to_string())?;
+    let bytes = reader.read_line(&mut response)?;
+    if bytes == 0 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::UnexpectedEof,
+            "peer closed without answering",
+        ));
+    }
+    if bytes as u64 > MAX_FRAME || !response.ends_with('\n') {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "oversized or truncated response",
+        ));
+    }
+    Ok(response)
+}
+
+fn call_at(path: &std::path::Path, command: &str, args: &Value) -> Result<Value, String> {
+    let line = json!({ "cmd": command, "args": args }).to_string();
+    let response = exchange(path, &line, std::time::Duration::from_secs(10))
+        .map_err(|err| format!("kern is not running on {}: {err}", path.display()))?;
     let value: Value =
         serde_json::from_str(&response).map_err(|err| format!("bad response from kern: {err}"))?;
     match value.get("ok").and_then(Value::as_bool) {

@@ -12,5 +12,6 @@ pub mod reorder;
 pub mod session_picker;
 pub mod sidebar;
 pub mod status_bar;
+pub mod tab_activity;
 pub mod tab_bar;
 pub mod terminal;

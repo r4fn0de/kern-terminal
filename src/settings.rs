@@ -2,12 +2,12 @@
 
 use rune::tok::Family;
 use rune::{
-    Color, El, Key, KeyEvent, PopupItem, PopupMenu, ScrollSpec, TextStyle, Tx, col, el, icon, row,
-    text,
+    Color, El, Key, KeyEvent, PopupItem, PopupMenu, ScrollSpec, Shadow, Spring, TextStyle, Tx, col,
+    el, icon, row, text,
 };
 use rune_kit::{
     Button, ButtonMetrics, ButtonVariant, IconButton, IconButtonMetrics, Kit, SegmentedControl,
-    SegmentedMetrics, Switch, TextInput, glyphs,
+    SegmentedMetrics, Switch, SwitchLook, SwitchMetrics, TextInput, glyphs,
 };
 
 use crate::State;
@@ -504,16 +504,53 @@ fn stepper_value(
 }
 
 fn switch_control(
-    label: &'static str,
+    label: impl Into<String>,
     on: bool,
     flip: impl Fn(&mut State) + 'static,
     k: &Kit,
 ) -> El {
+    // Keep the knob white in both positions; adjust only the local track colours.
+    let mut k = k.clone();
+    let mut sizes = SwitchMetrics::NS_SWITCH;
+    sizes.mini = SwitchMetrics {
+        track_width: 36.0,
+        track_height: 20.0,
+        knob_width: 16.0,
+        knob_height: 16.0,
+        inset: 2.0,
+    };
+    k.metrics.switch = Some(sizes);
+    k.metrics.switch_look = Some(SwitchLook::flat(&k));
+    k.c.knob = Color::WHITE;
+    k.c.knob_on = k.c.knob;
+    let surfaces = [k.c.bg_base, k.c.knob];
+    // Leave room for the dark hover overlay against dark cards.
+    k.c.layer_04 = rune_kit::legible_on_all(k.c.layer_04, &surfaces, 3.4);
+    k.c.bg_accent = rune_kit::legible_on_all(k.c.bg_accent, &surfaces, 3.1);
+    k.c.hover = Color::BLACK.alpha(0.045);
+    k.c.contrast_hover = k.c.hover;
+    k.elevation.switch_off.clear();
+    k.elevation.switch_on.clear();
+    k.elevation.elements = vec![
+        Shadow {
+            y: 1.0,
+            blur: 2.0,
+            color: Color::BLACK.alpha(0.22),
+            ..Shadow::default()
+        },
+        Shadow {
+            blur: 0.5,
+            color: Color::BLACK.alpha(0.14),
+            ..Shadow::default()
+        },
+    ];
+    k.motion.control = Spring::new(0.18, 0.0);
     Switch::new(on)
         .label(label)
         .hide_label()
-        .on_toggle(move |s: &mut State| flip(s))
-        .build(k)
+        .on_toggle(flip)
+        .build(&k)
+        .min_h(28.0)
 }
 
 fn thousands(value: usize) -> String {
@@ -1251,19 +1288,18 @@ fn plugin_permission_row(
             if sensitive { "Sensitive" } else { "Safe" },
             k,
         ))
-        .child(
-            Switch::new(granted)
-                .label(format!("{perm} permission"))
-                .hide_label()
-                .on_toggle(move |s: &mut State| {
-                    if granted {
-                        s.plugins.deny_permission(&plugin, perm);
-                    } else {
-                        s.plugins.approve_permission(&plugin, perm);
-                    }
-                })
-                .build(k),
-        )
+        .child(switch_control(
+            format!("{perm} permission"),
+            granted,
+            move |s: &mut State| {
+                if granted {
+                    s.plugins.deny_permission(&plugin, perm);
+                } else {
+                    s.plugins.approve_permission(&plugin, perm);
+                }
+            },
+            k,
+        ))
 }
 
 fn plugin_card(info: &crate::plugins::PluginInfo, s: &State, k: &Kit) -> El {
@@ -1351,15 +1387,14 @@ fn plugin_card(info: &crate::plugins::PluginInfo, s: &State, k: &Kit) -> El {
         );
     {
         let id_switch = id.clone();
-        header = header.child(
-            Switch::new(enabled)
-                .label(format!("Enable {}", info.name))
-                .hide_label()
-                .on_toggle(move |s: &mut State| {
-                    s.plugins.set_enabled(&id_switch, !enabled);
-                })
-                .build(k),
-        );
+        header = header.child(switch_control(
+            format!("Enable {}", info.name),
+            enabled,
+            move |s: &mut State| {
+                s.plugins.set_enabled(&id_switch, !enabled);
+            },
+            k,
+        ));
     }
     rows.push(header);
 
@@ -1643,16 +1678,15 @@ fn plugins_content(s: &State, k: &Kit) -> Vec<El> {
                     "Run Lua plugins from the plugins folder",
                     k,
                 ))
-                .child(
-                    Switch::new(s.config.plugins_enabled)
-                        .label("Enable plugins")
-                        .hide_label()
-                        .on_toggle(|s: &mut State| {
-                            let enabled = !s.config.plugins_enabled;
-                            s.update_config(move |config| config.plugins_enabled = enabled);
-                        })
-                        .build(k),
-                ),
+                .child(switch_control(
+                    "Enable plugins",
+                    s.config.plugins_enabled,
+                    |s: &mut State| {
+                        let enabled = !s.config.plugins_enabled;
+                        s.update_config(move |config| config.plugins_enabled = enabled);
+                    },
+                    k,
+                )),
             row()
                 .key("plugins-controls-hot-reload")
                 .w_full()
@@ -1664,21 +1698,20 @@ fn plugins_content(s: &State, k: &Kit) -> Vec<El> {
                     "Watch the plugins folder and reload on change",
                     k,
                 ))
-                .child(
-                    Switch::new(s.config.plugin_hot_reload)
-                        .label("Auto-reload on save")
-                        .hide_label()
-                        .on_toggle(|s: &mut State| {
-                            let on = !s.config.plugin_hot_reload;
-                            s.update_config(move |config| config.plugin_hot_reload = on);
-                            if on {
-                                s.plugins.start_watcher();
-                            } else {
-                                s.plugins.stop_watcher();
-                            }
-                        })
-                        .build(k),
-                ),
+                .child(switch_control(
+                    "Auto-reload on save",
+                    s.config.plugin_hot_reload,
+                    |s: &mut State| {
+                        let on = !s.config.plugin_hot_reload;
+                        s.update_config(move |config| config.plugin_hot_reload = on);
+                        if on {
+                            s.plugins.start_watcher();
+                        } else {
+                            s.plugins.stop_watcher();
+                        }
+                    },
+                    k,
+                )),
         ],
         k,
     );

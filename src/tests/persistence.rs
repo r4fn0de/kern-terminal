@@ -391,6 +391,7 @@ fn busy_title_icon_survives_tab_and_session_changes() {
         cwd: None,
         title: "pnpm dev".into(),
         icon: Some(icon.into()),
+        activity: None,
     };
     rt.update(|s, _| {
         s.update_saved_session_icons(&[info("pnpm")]);

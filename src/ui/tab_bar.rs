@@ -2,14 +2,10 @@ use rune::{Color, El, PopupItem, PopupMenu, TextStyle, col, icon, row, text};
 use rune_kit::Kit;
 
 use crate::config::TabLayout;
-use crate::program_status::ProgramState;
 use crate::state::State;
 use crate::theme::{ChromePalette, elevate_selected};
 use crate::ui::icons::{close_icon, pin_icon, plus_icon};
-use crate::ui::sidebar::{
-    group_icon, group_osc_progress, group_program_status, group_working, osc_progress_icon,
-    program_status_icon, status_icon,
-};
+use crate::ui::sidebar::group_icon;
 
 const TAB_WIDTH: f32 = 150.0;
 const TAB_GAP: f32 = 4.0;
@@ -75,6 +71,13 @@ pub(super) fn tab_menu(
     let menu = PopupMenu::new()
         .item(PopupItem::new("pin", pin_title))
         .item(PopupItem::new("rename", "Rename Tab…"))
+        .item(
+            PopupItem::new("reset-name", "Reset Tab Name").enabled(
+                s.tabs
+                    .get(&group)
+                    .is_some_and(|meta| meta.custom_name.is_some()),
+            ),
+        )
         .separator()
         .item(PopupItem::new("split-right", "Split Right"))
         .item(PopupItem::new("split-below", "Split Below"))
@@ -100,6 +103,9 @@ pub(super) fn tab_menu(
             }
             "rename" => {
                 s.begin_rename_group(group);
+            }
+            "reset-name" => {
+                s.tab_meta_mut(group).custom_name = None;
             }
             "split-right" | "split-below" | "close" => {
                 let Some(motion_id) = target_motion_id else {
@@ -142,10 +148,9 @@ fn horizontal_tab(s: &State, group: usize, k: &Kit, pal: ChromePalette, width: f
     let active = group == s.active_group();
     let panes = s.panes.iter().filter(|pane| pane.group == group).count();
     let bell = s.panes.iter().any(|pane| pane.group == group && pane.bell);
-    let program = group_program_status(s, group);
+    let activity = crate::ui::tab_activity::group_activity(s, group);
     let meta = s.tabs.get(&group);
     let unread = meta.is_some_and(|meta| meta.unread);
-    let working = group_working(s, group);
     let display_title = s.tab_display_title(group);
     let pinned = s.group_pinned(group);
     let mut a11y_title = if panes > 1 {
@@ -156,14 +161,27 @@ fn horizontal_tab(s: &State, group: usize, k: &Kit, pal: ChromePalette, width: f
     if pinned {
         a11y_title.push_str(", pinned");
     }
+    if let Some((signal, heuristic)) = activity {
+        let status = crate::ui::tab_activity::activity_label(signal, heuristic);
+        if !status.is_empty() {
+            a11y_title.push_str(&format!(", {status}"));
+        }
+    }
     let title = compact_tab_title(&display_title).to_string();
+    let cwd_prefix = s.tab_cwd_prefix(group);
     let emphasized = active
         || unread
         || bell
-        || program.as_ref().is_some_and(|status| {
-            matches!(status.state, ProgramState::Blocked | ProgramState::Error)
-        });
+        || matches!(
+            activity,
+            Some((
+                crate::program_status::TabActivity::Blocked
+                    | crate::program_status::TabActivity::Error,
+                _
+            ))
+        );
 
+    let slot = format!("tab-app-icon-{group}");
     let trailing =
         if s.hovered_tab == Some(crate::state::HoveredTab::Live(group)) && s.can_close_tab() {
             Some(
@@ -182,12 +200,8 @@ fn horizontal_tab(s: &State, group: usize, k: &Kit, pal: ChromePalette, width: f
                     .help("Close tab")
                     .child(close_icon(11.0, pal.text_muted)),
             )
-        } else if let Some((state, percent)) = group_osc_progress(s, group) {
-            osc_progress_icon(state, percent, &pal)
-        } else if let Some(status) = &program {
-            program_status_icon(status, &pal)
         } else {
-            status_icon(bell, working, unread, &pal)
+            crate::ui::tab_activity::live_trailing(s, group, activity, &slot, k, &pal)
         };
 
     let mut tab = row()
@@ -240,31 +254,61 @@ fn horizontal_tab(s: &State, group: usize, k: &Kit, pal: ChromePalette, width: f
             tab_menu(s, group, ev.window(), tx);
         });
     {
-        tab = tab
-            .child(group_icon(
-                s,
-                group,
-                &format!("tab-app-icon-{group}"),
-                16.0,
-                k.dark,
-            ))
-            .child(
-                text(title)
-                    .font(TextStyle::new(
-                        12.5,
-                        if active {
-                            600.0
-                        } else if emphasized {
-                            520.0
-                        } else {
-                            440.0
-                        },
-                    ))
-                    .color(if emphasized { pal.text } else { pal.text_muted })
-                    .truncate()
-                    .grow(1.0)
-                    .min_w(0.0),
-            );
+        tab = tab.child({
+            let mut icon = group_icon(s, group, &slot, 16.0, k.dark);
+            let knockout = if active {
+                pal.row_selected.alpha(1.0)
+            } else {
+                pal.sidebar_bg.alpha(1.0)
+            };
+            if let Some(dot) =
+                crate::ui::tab_activity::done_overlay(activity, &slot, 16.0, k.dark, knockout)
+            {
+                icon = icon.child(dot);
+            }
+            icon
+        });
+        let title_weight = if active {
+            600.0
+        } else if emphasized {
+            520.0
+        } else {
+            440.0
+        };
+        let title_color = if emphasized { pal.text } else { pal.text_muted };
+        let (label, spans) = match cwd_prefix {
+            Some(cwd) => {
+                let start = title.len() + 2;
+                (
+                    format!("{title}  {cwd}"),
+                    vec![
+                        rune::Span::new(0, title.len())
+                            .weight(title_weight)
+                            .color(title_color),
+                        rune::Span::new(start, start + cwd.len())
+                            .weight(420.0)
+                            .size(12.0)
+                            .color(pal.text_muted),
+                    ],
+                )
+            }
+            None => (
+                title,
+                vec![
+                    rune::Span::new(0, usize::MAX >> 1)
+                        .weight(title_weight)
+                        .color(title_color),
+                ],
+            ),
+        };
+        tab = tab.child(
+            rune::rich(label, spans)
+                .font(TextStyle::new(12.5, title_weight))
+                .color(title_color)
+                .truncate()
+                .grow(1.0)
+                .min_w(0.0),
+        );
         if pinned {
             tab = tab.child(pin_icon(12.0, pal.text_muted).key(format!("tab-pin-{group}")));
         }

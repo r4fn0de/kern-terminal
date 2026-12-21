@@ -6,6 +6,34 @@ const MAX_OSC_BODY: usize = 8192;
 const MAX_RECORDS: usize = 32;
 const MAX_TEXT_BYTES: usize = 1024;
 
+/// One tab's activity signal for the chrome: explicit OSC 7501 / 9;4 reports first,
+/// the recency heuristic for recognized agents only when nothing authoritative exists.
+/// `priority` orders competing panes of a split: lower wins, so live work always
+/// outranks a sibling's finished marker.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(crate) enum TabActivity {
+    Blocked,
+    Error,
+    Paused,
+    Working(Option<u8>),
+    Done,
+    Idle,
+}
+
+impl TabActivity {
+    pub(crate) fn priority(self) -> u8 {
+        match self {
+            Self::Blocked => 0,
+            Self::Error => 1,
+            Self::Paused => 2,
+            Self::Working(Some(_)) => 3,
+            Self::Working(None) => 4,
+            Self::Done => 5,
+            Self::Idle => 6,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum ProgramState {
     Idle,
@@ -429,11 +457,21 @@ impl ProgramStatusStore {
             .retain(|_, record| !matches!(record.state, ProgramState::Done | ProgramState::Error));
     }
 
-    pub fn summary(&self) -> Option<ProgramSummary> {
-        let (id, record) = self
-            .records
+    fn primary(&self) -> Option<(&Option<String>, &ProgramRecord)> {
+        self.records
             .iter()
-            .min_by_key(|(_, record)| priority(record.state))?;
+            .min_by_key(|(_, record)| priority(record.state))
+    }
+
+    /// The primary record's state and progress without cloning its text: what the
+    /// per-frame tab chrome needs on every idle poll.
+    pub fn state_and_progress(&self) -> Option<(ProgramState, Option<u8>)> {
+        let (_, record) = self.primary()?;
+        Some((record.state, record.progress))
+    }
+
+    pub fn summary(&self) -> Option<ProgramSummary> {
+        let (id, record) = self.primary()?;
         let mut record = record.clone();
         if record.app.is_none() {
             record.app = self.inherited_app(id.as_deref());

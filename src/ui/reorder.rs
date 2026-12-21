@@ -253,3 +253,122 @@ pub(crate) fn hint_overlay(s: &State, item: Item, accent: Color) -> Option<El> {
     };
     Some(overlay)
 }
+
+/// A whole-session drag: the canonical order plus the insertion midpoints of the
+/// non-dragged sibling sections, measured once when the drag lifts. Omitting the source
+/// keeps the bands independent of its height and of the projected order — a tall card
+/// never has to cross its own height to move, and the displayed slot is exactly where
+/// the pointer means it: the n-1 midpoints delimit the n destinations.
+pub(crate) struct SessionPayload {
+    from: String,
+    order: Vec<String>,
+    midpoints: Vec<f32>,
+}
+
+/// The live whole-session drag, projected into the sidebar order but never committed
+/// until the drop. `grab_y` is the pointer's offset inside the source header, so the
+/// slot follows the card's top rather than the pointer itself.
+pub(crate) struct SessionDrag {
+    pub(crate) from: String,
+    pub(crate) target: String,
+    pub(crate) grab_y: f32,
+}
+
+impl SessionPayload {
+    /// The insertion slot for the card's top edge: the first sibling whose midpoint is
+    /// still below it.
+    fn target(&self, top: f32) -> &str {
+        &self.order[self.midpoints.partition_point(|&mid| top >= mid)]
+    }
+}
+
+/// Drag source behavior for a session header. The payload snapshots the section bands at
+/// the moment the drag lifts; clicks under the threshold still toggle the disclosure.
+pub(crate) fn session_drag_source(header: El, name: &str) -> El {
+    let source = name.to_owned();
+    header
+        .on_drag_payload(move |s: &State| {
+            let names = s.session_names();
+            if names.len() < 2 || s.renaming_group.is_some() || !names.contains(&source) {
+                return None;
+            }
+            let mut top = 0.0;
+            let midpoints = names
+                .iter()
+                .filter(|n| **n != source)
+                .map(|n| {
+                    let height = crate::ui::sidebar::session_extent(s, n);
+                    let mid = top + height / 2.0;
+                    top += height;
+                    mid
+                })
+                .collect();
+            Some(rune::DragPayload::new(SessionPayload {
+                from: source.clone(),
+                order: names,
+                midpoints,
+            }))
+        })
+        .drag_threshold(5.0)
+        .on_payload_drag_start(|s: &mut State, payload, tx| {
+            let Some(session) = payload.downcast_ref::<SessionPayload>() else {
+                return;
+            };
+            s.session_drag = Some(SessionDrag {
+                from: session.from.clone(),
+                target: session.from.clone(),
+                grab_y: tx
+                    .active_app_drag()
+                    .map_or(0.0, |drag| drag.grab_offset()[1]),
+            });
+            s.hovered_tab = None;
+            tx.instant();
+        })
+        .on_payload_drag_end(|s: &mut State, _, tx| {
+            // A drop clears the drag first; cancel, Escape and outside releases land here
+            // with the projection still up, so the placeholder glides back to its order.
+            if s.session_drag.take().is_some() {
+                tx.motion(rune::tok::motion::SNAPPY);
+            }
+        })
+}
+
+/// Drop target behavior for the whole `sidebar-sessions` column. One fixed target for the
+/// list — not the moving headers, which would oscillate as they slide — with local-band hit
+/// testing; rows and descendants bubble up to it.
+pub(crate) fn session_drop_target(list: El) -> El {
+    list.accepts_payload(|s: &State, payload| {
+        payload
+            .downcast_ref::<SessionPayload>()
+            .is_some_and(|p| s.session_drag.as_ref().is_some_and(|d| d.from == p.from))
+    })
+    .on_payload_hover(|s: &mut State, hover, tx| {
+        let Some(session) = hover.downcast_ref::<SessionPayload>() else {
+            return;
+        };
+        let Some(drag) = &mut s.session_drag else {
+            return;
+        };
+        // Off the list (no point) the slot returns to the dragged session's own place.
+        let target = match hover.point() {
+            Some(point) => session.target(point.y - drag.grab_y),
+            None => &session.from,
+        };
+        if drag.target != target {
+            target.clone_into(&mut drag.target);
+            tx.motion(rune::tok::motion::SNAPPY);
+        } else if hover.over() {
+            tx.live_only();
+        }
+    })
+    .on_payload_drop_as(|s: &mut State, p: &SessionPayload, point, tx| {
+        // The real release position decides; a stale source or target is a no-op.
+        let Some(drag) = s.session_drag.take() else {
+            return;
+        };
+        let target = p.target(point.y - drag.grab_y);
+        if s.reorder_session(&p.from, target) {
+            tx.motion(rune::tok::motion::SNAPPY);
+        }
+    })
+}

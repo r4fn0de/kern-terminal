@@ -24,6 +24,20 @@ columns. Every pane owns a shell session, a title, and a working directory.
   order. A pinned horizontal tab shows a small pin next to its title. Pins are
   shared across layouts, and **Unpin Tab** returns the tab to the regular
   section.
+- Agents and programs report progress through the terminal: three animated
+  dots while work is ongoing, a real percentage ring when the program reports
+  one (OSC 7501 `progress` or OSC 9;4), and a small blue dot on the tab's app
+  icon when work finishes. The completion dot clears once you look at the tab —
+  selecting it or typing into it acknowledges the notification. Blocked prompts
+  and errors keep their amber and red glyphs, which always outrank progress.
+  For agents that report nothing explicit, Kern falls back to a recency hint:
+  a recognized agent producing output shows the working dots, and output you
+  have not seen — or a finished agent — leaves the blue dot labeled "New agent
+  output" rather than a definitive completion. Because the heuristic only
+  watches output, it cannot know when work truly ends: the dot appears after
+  four seconds of quiet, or when the agent process actually exits. The fallback
+  never invents percentages, never fires for ordinary shell commands, and
+  explicit OSC sequences always override it.
 
 ## Sessions in the sidebar
 
@@ -68,6 +82,11 @@ dropping near an edge splits the target in that direction with the dragged pane
 inside it. Neither operation restarts anything — the shell processes, scrollback
 and focus stay exactly where they are; only the visual order changes. The new
 order is saved with the workspace.
+
+Drag a session header to move all its tabs together. The other sessions slide
+aside to show where it will land. Drop to save the order, or press Escape or
+release outside the list to cancel. Clicking a header still expands or collapses
+it.
 
 ## Process usage
 

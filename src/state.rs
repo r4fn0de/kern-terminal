@@ -105,9 +105,84 @@ pub(crate) struct Pane {
     /// Latest sampled CPU percent and resident memory (KiB) for this pane's process.
     pub(crate) cpu_percent: Option<f32>,
     pub(crate) rss_kb: Option<u64>,
+    /// Last time a recognized agent without explicit status produced real output;
+    /// drives the working fallback for at most four quiet seconds.
+    pub(crate) agent_output: Option<Instant>,
+    /// Unseen agent output (or a finished agent) waiting as a blue dot. Never set
+    /// for output the user was watching, never from snapshot replays.
+    pub(crate) agent_unread: bool,
 }
 
 impl Pane {
+    /// How long a recognized agent's own output keeps the working fallback alive.
+    pub(crate) const AGENT_RECENT: std::time::Duration = std::time::Duration::from_secs(4);
+
+    /// The pane's activity signal for tab chrome: authoritative terminal reports first,
+    /// then the recency fallback for recognized agents. The bool marks the heuristic,
+    /// whose quiet dot reads "New agent output" rather than a definitive finish.
+    pub(crate) fn activity(&self) -> Option<(crate::program_status::TabActivity, bool)> {
+        if let Some(activity) = self.session.tab_activity() {
+            return Some((activity, false));
+        }
+        if self.agent_output.is_some() {
+            return Some((crate::program_status::TabActivity::Working(None), true));
+        }
+        if self.agent_unread {
+            return Some((crate::program_status::TabActivity::Done, true));
+        }
+        None
+    }
+
+    /// Advances the recency fallback for agents that report nothing explicit. `output`
+    /// is real drained output (never a snapshot replay), `agent` whether the foreground
+    /// is a recognized agent, `finished` a real agent exit or a cleared OSC 9;4, and
+    /// `seen` whether the user is currently looking at this pane's tab. `agent_unread`
+    /// records whether real output is unseen, hidden by the `agent_output` timestamp
+    /// until it expires — so output watched live and then left never matures into a
+    /// spurious notification. Returns whether anything visible changed plus the wake
+    /// needed to expire a pending timestamp, armed only while pending.
+    pub(crate) fn update_agent_activity(
+        &mut self,
+        now: Instant,
+        output: bool,
+        agent: bool,
+        finished: bool,
+        seen: bool,
+    ) -> (bool, Option<std::time::Duration>) {
+        let before = (self.agent_output.is_some(), self.agent_unread);
+        if self.session.tab_activity().is_some() {
+            self.agent_output = None;
+            self.agent_unread = false;
+        } else if finished {
+            // A finish notifies only when the agent actually produced something:
+            // one that exits silently leaves no dot.
+            let reported = self.agent_output.is_some() || self.agent_unread;
+            self.agent_output = None;
+            self.agent_unread = !seen && reported;
+        } else {
+            if output && agent {
+                self.agent_output = Some(now);
+                self.agent_unread = !seen;
+            } else if !agent
+                || self
+                    .agent_output
+                    .is_some_and(|at| now.saturating_duration_since(at) >= Self::AGENT_RECENT)
+            {
+                self.agent_output = None;
+            }
+            if seen {
+                self.agent_unread = false;
+            }
+        }
+        let wake = self
+            .agent_output
+            .map(|at| Self::AGENT_RECENT.saturating_sub(now.saturating_duration_since(at)));
+        (
+            before != (self.agent_output.is_some(), self.agent_unread),
+            wake,
+        )
+    }
+
     /// Prefer the terminal title, then the foreground app, then the OSC 7 directory.
     pub(crate) fn live_title(&self) -> &str {
         if !matches!(self.title.trim(), "" | "kern" | "shell") {
@@ -183,6 +258,8 @@ pub struct State {
     pub(crate) tab_order: Vec<usize>,
     /// The live drag-and-drop insertion hint, owned by the target under the pointer.
     pub(crate) drop_hint: Option<crate::ui::reorder::DropHint>,
+    /// The in-flight whole-session sidebar drag: source and prospective drop slot.
+    pub(crate) session_drag: Option<crate::ui::reorder::SessionDrag>,
     /// Binary split trees, keyed by tab group; a missing tree is one unsplit leaf.
     pub(crate) layouts: HashMap<usize, crate::pane_layout::Layout>,
     pub(crate) renaming_group: Option<usize>,
@@ -274,6 +351,9 @@ pub struct State {
     pub(crate) plugins: PluginManager,
     /// The local control socket the CLI talks to, when it could be started.
     pub(crate) ipc: Option<crate::ipc::Server>,
+    /// True when this state is the server's windowless backend: persistence and workspace
+    /// writes are owned by the broker even though there is no interactive socket server.
+    pub(crate) server_owned: bool,
     /// The last successfully detached session id, for the palette's reattach action.
     pub(crate) last_detached_session: Option<String>,
     /// The current named session (a named workspace whose panes stay alive detached).
@@ -459,6 +539,8 @@ impl State {
             viewport_top_cache: 0,
             cpu_percent: None,
             rss_kb: None,
+            agent_output: None,
+            agent_unread: false,
         };
         State {
             panes: vec![pane],
@@ -466,6 +548,7 @@ impl State {
             tabs: HashMap::from([(0, TabMeta::new())]),
             tab_order: vec![0],
             drop_hint: None,
+            session_drag: None,
             layouts: HashMap::new(),
             renaming_group: None,
             rename_edit: TextEdit::default(),
@@ -513,6 +596,7 @@ impl State {
             app_handle: None,
             plugins: PluginManager::new(),
             ipc: None,
+            server_owned: false,
             last_detached_session: None,
             session_name: String::from("default"),
             session_order: Vec::new(),
@@ -1234,6 +1318,7 @@ impl State {
                     "tabs": tabs,
                     "active": self.active,
                     "zoomed": self.zoomed,
+                    "session": self.session_name,
                 }))
             }
             "split" => {
@@ -1398,6 +1483,72 @@ impl State {
                     "pane": pane,
                     "session_id": id,
                     "message": format!("connecting to session {id}"),
+                }))
+            }
+            "session_list" => Ok(json!({
+                "sessions": self.session_names(),
+                "active": self.session_name,
+            })),
+            "session_new" | "session_open" => {
+                let name = args
+                    .get("name")
+                    .and_then(serde_json::Value::as_str)
+                    .ok_or("session needs a name")?;
+                if cmd == "session_new" {
+                    self.new_session(name)?;
+                } else {
+                    self.switch_session(name)?;
+                }
+                Ok(json!({
+                    "name": self.session_name,
+                    "message": format!("in session {}", self.session_name),
+                }))
+            }
+            "session_close" => {
+                let name = args
+                    .get("name")
+                    .and_then(serde_json::Value::as_str)
+                    .ok_or("session close needs a name")?;
+                if !self.session_names().iter().any(|n| n == name) {
+                    return Err(format!("no session {name}"));
+                }
+                let force = args
+                    .get("force")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false);
+                if !force {
+                    if name == self.session_name {
+                        for index in 0..self.panes.len() {
+                            if self.panes[index].session.foreground_job() {
+                                return Err(format!(
+                                    "session {name} has a running command; pass --force"
+                                ));
+                            }
+                        }
+                    }
+                    // A detached host behind the saved tabs would lose its owner: closing
+                    // needs the same explicit confirmation as a busy foreground job.
+                    let detached = if name == self.session_name {
+                        self.panes
+                            .iter()
+                            .any(|pane| pane.session.persistent_id().is_some())
+                    } else {
+                        self.saved_sessions.get(name).is_some_and(|tabs| {
+                            tabs.iter()
+                                .flat_map(|tab| tab.panes.iter())
+                                .any(|pane| pane.session_id.is_some())
+                        })
+                    };
+                    if detached {
+                        return Err(format!(
+                            "session {name} has persistent terminal sessions; pass --force"
+                        ));
+                    }
+                }
+                self.close_session(name)?;
+                Ok(json!({
+                    "name": name,
+                    "message": format!("closed session {name}"),
                 }))
             }
             other => Err(format!("unknown command: {other}")),
@@ -1670,6 +1821,34 @@ impl State {
         }
     }
 
+    /// Whether no pane in `group` has a foreground process running.
+    pub(crate) fn group_idle(&self, group: usize) -> bool {
+        let mut any = false;
+        for pane in self.panes.iter().filter(|pane| pane.group == group) {
+            any = true;
+            if pane.session.foreground_command().is_some() {
+                return false;
+            }
+        }
+        any
+    }
+
+    /// The compact current directory to show before an unrenamed, idle tab's title.
+    pub(crate) fn tab_cwd_prefix(&self, group: usize) -> Option<String> {
+        if self
+            .tabs
+            .get(&group)
+            .is_some_and(|meta| meta.custom_name.is_some())
+        {
+            return None;
+        }
+        if !self.group_idle(group) {
+            return None;
+        }
+        let cwd = self.tab_title_pane(group)?.session.cwd()?;
+        Some(crate::ui::pane_card::compact_home(cwd))
+    }
+
     pub(crate) fn tab_raw_title(&self, group: usize) -> &str {
         self.tab_title_pane(group).map_or("", Pane::live_title)
     }
@@ -1858,6 +2037,8 @@ impl State {
             viewport_top_cache: 0,
             cpu_percent: None,
             rss_kb: None,
+            agent_output: None,
+            agent_unread: false,
         };
         self.next_pane_id = self.next_pane_id.wrapping_add(1);
         self.tab_meta_mut(group);
@@ -1902,7 +2083,9 @@ impl State {
     /// or a headless scene, and persistent sessions must not attach to (or overwrite) the
     /// first instance's state.
     pub(crate) fn use_persistence(&self) -> bool {
-        self.config.persistent_sessions && self.config.restore_session && self.ipc.is_some()
+        self.config.persistent_sessions
+            && self.config.restore_session
+            && (self.ipc.is_some() || self.server_owned)
     }
 
     /// Starts (or restarts) one pane's shell, optionally in `cwd`.
@@ -2162,6 +2345,32 @@ impl State {
         self.save_workspace();
     }
 
+    /// Moves `from` into `target`'s final position in `names`. Shared between the sidebar's
+    /// projected drag order and the drop commit; false when either name is missing or same.
+    pub(crate) fn place_session(names: &mut Vec<String>, from: &str, target: &str) -> bool {
+        let position = |name: &str| names.iter().position(|n| n == name);
+        let (Some(src), Some(dst)) = (position(from), position(target)) else {
+            return false;
+        };
+        if src == dst {
+            return false;
+        }
+        let moved = names.remove(src);
+        names.insert(dst, moved);
+        true
+    }
+
+    /// Commits a sidebar session drag: the canonical order changes only on a valid drop.
+    pub(crate) fn reorder_session(&mut self, from: &str, target: &str) -> bool {
+        let mut names = self.session_names();
+        if !Self::place_session(&mut names, from, target) {
+            return false;
+        }
+        self.session_order = names;
+        self.save_workspace();
+        true
+    }
+
     /// Opens a new tab in the given session, switching to it when needed.
     pub(crate) fn new_tab_in_session(&mut self, name: &str) -> Result<(), String> {
         if name != self.session_name {
@@ -2291,6 +2500,8 @@ impl State {
             viewport_top_cache: 0,
             cpu_percent: None,
             rss_kb: None,
+            agent_output: None,
+            agent_unread: false,
         }];
         self.next_pane_id = self.next_pane_id.wrapping_add(1);
         self.active = 0;
@@ -2309,6 +2520,7 @@ impl State {
         self.sessions = None;
         self.hovered_tab = None;
         self.drop_hint = None;
+        self.session_drag = None;
     }
 
     /// Rebuilds the saved tabs, panes, split trees and focus. The first pane reuses the one
@@ -2431,17 +2643,21 @@ impl State {
         self.panes.iter().any(|pane| pane.session.shell_pending())
     }
 
-    /// Writes the current layout for the next launch, when session restore is on.
-    pub(crate) fn save_workspace(&self) {
-        // No control socket means a second instance or a headless scene: neither may
-        // overwrite the first instance's workspace. Tests and scenes never reach this
-        // either way.
-        if !self.config.restore_session || self.ipc.is_none() {
-            return;
-        }
+    /// The current layout with its session name, for saving and for server handoffs.
+    pub(crate) fn workspace_snapshot(&self) -> crate::workspace::Workspace {
         let mut workspace = crate::workspace::Workspace::from_state(self);
         workspace.name = Some(self.session_name.clone());
-        if let Err(err) = workspace.save() {
+        workspace
+    }
+
+    /// Writes the current layout for the next launch, when session restore is on.
+    pub(crate) fn save_workspace(&self) {
+        // No control ownership means a second instance or a headless scene: neither may
+        // overwrite the shared workspace. Tests and scenes never reach this either way.
+        if !self.config.restore_session || (self.ipc.is_none() && !self.server_owned) {
+            return;
+        }
+        if let Err(err) = self.workspace_snapshot().save() {
             eprintln!("kern: could not save the workspace: {err}");
         }
     }
@@ -2630,6 +2846,7 @@ impl State {
         }
         if self.panes[self.active].session.foreground_job() {
             self.confirm_close = Some(CloseTarget::Pane(self.panes[self.active].motion_id));
+            tx.focus("confirm-close-accept", true);
         } else if let Err(err) = self.close_focused_pane() {
             self.notify_error(err, tx);
         }
@@ -2657,6 +2874,7 @@ impl State {
                 .map(|pane| pane.motion_id)
                 .collect();
             self.confirm_close = Some(CloseTarget::Tab { group, panes });
+            tx.focus("confirm-close-accept", true);
         } else if let Err(err) = self.close_live_tab(group) {
             self.notify_error(err, tx);
         }
@@ -2789,6 +3007,7 @@ impl State {
                 group,
                 panes: ids,
             });
+            tx.focus("confirm-close-accept", true);
         } else if let Err(err) = self.close_saved_tab(name, group, &ids) {
             self.notify_error(err, tx);
         }
@@ -2996,6 +3215,14 @@ impl State {
                     tab.icon = icon;
                     changed = true;
                 }
+                let activity = hosts
+                    .clone()
+                    .filter_map(|info| info.activity)
+                    .min_by_key(|activity| activity.priority());
+                if tab.activity != activity {
+                    tab.activity = activity;
+                    changed = true;
+                }
                 if let Some(info) = hosts.next() {
                     // Empty or generic host titles clear the hint instead of freezing
                     // the last program's title forever; the cwd fallback takes over.
@@ -3183,15 +3410,24 @@ impl State {
     pub(crate) fn select(&mut self, index: usize) {
         if index < self.panes.len() {
             let group = self.panes[index].group;
-            for pane in &mut self.panes {
-                if pane.group == group {
-                    pane.bell = false;
-                }
-            }
             if let Some(meta) = self.tabs.get_mut(&group) {
                 meta.unread = false;
             }
-            self.panes[index].session.acknowledge_program_status();
+            // Selecting a tab clears bells and fallback dots across the group and
+            // acknowledges completion — but only where a completion is actually showing:
+            // errors summarize ahead of done, so anything else stays until its own pane.
+            for (i, pane) in self.panes.iter_mut().enumerate() {
+                if pane.group == group {
+                    pane.bell = false;
+                    pane.agent_unread = false;
+                    if i == index
+                        || pane.session.tab_activity()
+                            == Some(crate::program_status::TabActivity::Done)
+                    {
+                        pane.session.acknowledge_program_status();
+                    }
+                }
+            }
             if index != self.active {
                 let previous = self.active;
                 if self.panes[previous].group != group {

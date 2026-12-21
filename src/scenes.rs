@@ -42,14 +42,28 @@ fn sidebar_demo_scene(s: &mut State) {
     s.new_tab();
     s.pane_mut().title = String::from("claude");
     s.pane_mut().session.title = String::from("claude");
+    s.pane_mut()
+        .session
+        .feed(b"\x1b]7501;state=working:app=claude\x07");
 
     s.new_tab();
     s.pane_mut().title = String::from("codex");
     s.pane_mut().session.title = String::from("codex");
+    s.pane_mut()
+        .session
+        .feed(b"\x1b]7501;state=done:app=codex\x07");
 
     s.new_tab();
     s.pane_mut().title = String::from("opencode");
     s.pane_mut().session.title = String::from("opencode");
+    s.pane_mut()
+        .session
+        .feed(b"\x1b]7501;state=working:progress=65:app=opencode\x07");
+
+    // Feeding OSC 7501 is synchronous; only the codex completion would notify.
+    for pane in &mut s.panes {
+        pane.session.take_status_notify();
+    }
 
     s.new_tab();
     s.pane_mut().title = String::from("pi");

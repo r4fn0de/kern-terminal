@@ -479,6 +479,18 @@ fn settings_persistent_sessions_switch_toggles_and_implies_restore() {
             settings.state.config.restore_session,
             "enabling persistence re-enables restore"
         );
+        // Keyboard activation on the focused switch flips it back off.
+        settings.update(|_, tx| tx.focus("persistent-sessions", true));
+        settings.frame(0.4);
+        settings.key(KeyEvent {
+            key: Key::Text(String::from(" ")),
+            mods: Mods::default(),
+        });
+        settings.frame(0.5);
+        assert!(
+            !settings.state.config.persistent_sessions,
+            "space on the focused switch toggles it off"
+        );
     })
     .expect("settings window");
 }

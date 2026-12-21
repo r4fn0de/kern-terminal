@@ -22,6 +22,9 @@ const PIN_BACKING: &[Beat] = &[
 ];
 
 const SESSION_GAP: f32 = 6.0;
+const SESSION_HEADER_H: f32 = 24.0;
+const SESSION_HEADER_GAP: f32 = 2.0;
+const TAB_ROW_H: f32 = 32.0;
 
 pub(crate) fn format_age(elapsed: Duration) -> String {
     let secs = elapsed.as_secs();
@@ -78,46 +81,6 @@ pub(crate) fn status_icon(
     )
 }
 
-pub(crate) fn program_status_icon(status: &ProgramSummary, pal: &ChromePalette) -> Option<El> {
-    let shape = match status.state {
-        ProgramState::Blocked => {
-            let amber = pal.attention;
-            Shape::new()
-                .stroke_path(&circle_path(7.0, 7.0, 4.8), 1.5, LineCap::Round, amber)
-                .rounded_rect([5.3, 5.3, 3.4, 3.4], 1.7, amber)
-        }
-        ProgramState::Error => Shape::new()
-            .rounded_rect([2.0, 2.0, 10.0, 10.0], 5.0, pal.danger)
-            .stroke_svg(
-                "M4.8 4.8 L9.2 9.2 M9.2 4.8 L4.8 9.2",
-                1.35,
-                LineCap::Round,
-                pal.card_bg,
-            ),
-        ProgramState::Working => Shape::new().stroke_path(
-            &Path::arc([7.0, 7.0], 4.8, -1.3, 4.35),
-            1.7,
-            LineCap::Round,
-            pal.text,
-        ),
-        ProgramState::Done => Shape::new()
-            .rounded_rect([2.0, 2.0, 10.0, 10.0], 5.0, pal.text)
-            .stroke_svg(
-                "M4.7 7.1 L6.4 8.8 L9.5 5.3",
-                1.35,
-                LineCap::Round,
-                pal.card_bg,
-            ),
-        ProgramState::Idle => return None,
-    };
-    Some(
-        canvas(shape.view_box(14.0, 14.0))
-            .w(14.0)
-            .h(14.0)
-            .a11y_hidden(),
-    )
-}
-
 fn status_priority(state: ProgramState) -> u8 {
     match state {
         ProgramState::Blocked => 0,
@@ -126,74 +89,6 @@ fn status_priority(state: ProgramState) -> u8 {
         ProgramState::Done => 3,
         ProgramState::Idle => 4,
     }
-}
-
-/// OSC 9;4 progress reported by a pane in `group`, preferring a failure over running work.
-pub(crate) fn group_osc_progress(
-    s: &State,
-    group: usize,
-) -> Option<(ghostty_vt::terminal::ProgressState, Option<u8>)> {
-    use ghostty_vt::terminal::ProgressState;
-    let rank = |state: ProgressState| match state {
-        ProgressState::Error => 0,
-        ProgressState::Pause => 1,
-        ProgressState::Set => 2,
-        ProgressState::Indeterminate => 3,
-        ProgressState::Remove => 4,
-    };
-    s.panes
-        .iter()
-        .filter(|pane| pane.group == group)
-        .filter_map(|pane| pane.session.osc_progress())
-        .min_by_key(|(state, _)| rank(*state))
-}
-
-pub(crate) fn osc_progress_icon(
-    state: ghostty_vt::terminal::ProgressState,
-    progress: Option<u8>,
-    pal: &ChromePalette,
-) -> Option<El> {
-    use ghostty_vt::terminal::ProgressState;
-    let arc = |from: f32, to: f32, color: Color| {
-        Shape::new().stroke_path(
-            &Path::arc([7.0, 7.0], 4.8, from, to),
-            1.7,
-            LineCap::Round,
-            color,
-        )
-    };
-    let shape = match state {
-        ProgressState::Remove => return None,
-        ProgressState::Set => {
-            let frac = (progress.unwrap_or(0) as f32 / 100.0).clamp(0.0, 1.0);
-            if frac <= 0.0 {
-                Shape::new().stroke_path(
-                    &circle_path(7.0, 7.0, 4.8),
-                    1.2,
-                    LineCap::Round,
-                    pal.text_muted,
-                )
-            } else {
-                arc(-1.3, -1.3 + 4.35 * frac, pal.text)
-            }
-        }
-        ProgressState::Indeterminate => arc(-1.3, 0.4, pal.text),
-        ProgressState::Pause => Shape::new().stroke_path(
-            &circle_path(7.0, 7.0, 4.8),
-            1.5,
-            LineCap::Round,
-            pal.text_muted,
-        ),
-        ProgressState::Error => {
-            Shape::new().stroke_path(&circle_path(7.0, 7.0, 4.8), 1.7, LineCap::Round, pal.danger)
-        }
-    };
-    Some(
-        canvas(shape.view_box(14.0, 14.0))
-            .w(14.0)
-            .h(14.0)
-            .a11y_hidden(),
-    )
 }
 
 pub(crate) fn group_program_status(s: &State, group: usize) -> Option<ProgramSummary> {
@@ -228,15 +123,22 @@ pub(crate) fn group_app_kind(s: &State, group: usize) -> AppKind {
 }
 
 pub(crate) fn group_working(s: &State, group: usize) -> bool {
-    let running = s
-        .panes
+    s.panes
         .iter()
-        .any(|pane| pane.group == group && pane.session.foreground_command().is_some());
-    running
-        && s.tabs
-            .get(&group)
-            .and_then(|meta| meta.last_output)
-            .is_some_and(|at| at.elapsed() < Duration::from_secs(4))
+        .filter(|pane| pane.group == group)
+        .any(|pane| {
+            if crate::ui::app_icon::pane_app_kind(pane).is_agent() {
+                // A recognized agent's recency lives in its own fallback state, so an
+                // acknowledged finished agent never keeps a generic ring spinning.
+                pane.agent_output.is_some()
+            } else {
+                pane.session.foreground_command().is_some()
+                    && s.tabs
+                        .get(&group)
+                        .and_then(|meta| meta.last_output)
+                        .is_some_and(|at| at.elapsed() < Pane::AGENT_RECENT)
+            }
+        })
 }
 
 fn group_needs_you(s: &State, group: usize) -> bool {
@@ -317,13 +219,8 @@ pub(crate) fn badge_pill(
     pill
 }
 
-pub(super) fn header_row(pal: &ChromePalette) -> El {
-    row()
-        .w_full()
-        .h(TAB_H)
-        .center_y()
-        .gap(8.0)
-        .border_sides([0.0, 0.0, 1.0, 0.0], pal.divider)
+pub(super) fn header_row(_pal: &ChromePalette) -> El {
+    row().w_full().h(TAB_H).center_y().gap(8.0)
 }
 
 /// Compact CPU/memory label for a pane header or sidebar row.
@@ -446,7 +343,7 @@ fn usage_badge(s: &State, group: usize, pal: &ChromePalette) -> Option<El> {
 fn tab_surface(k: &Kit, pal: &ChromePalette, active: bool, label: String) -> El {
     row()
         .w_full()
-        .h(32.0)
+        .h(TAB_ROW_H)
         .px(10.0)
         .radius(8.0)
         .gap(8.0)
@@ -482,7 +379,7 @@ fn session_row(s: &State, group: usize, k: &Kit, pal: &ChromePalette) -> El {
         return row()
             .key(format!("sidebar-tab-{group}"))
             .w_full()
-            .h(32.0)
+            .h(TAB_ROW_H)
             .px(6.0)
             .center_y()
             .child(rename_input(s, k, group));
@@ -490,24 +387,36 @@ fn session_row(s: &State, group: usize, k: &Kit, pal: &ChromePalette) -> El {
     let active = group == s.active_group();
     let panes = s.panes.iter().filter(|pane| pane.group == group).count();
     let bell = s.panes.iter().any(|pane| pane.group == group && pane.bell);
-    let program = group_program_status(s, group);
+    let activity = crate::ui::tab_activity::group_activity(s, group);
     let meta = s.tabs.get(&group);
     let unread = meta.is_some_and(|meta| meta.unread);
-    let working = group_working(s, group);
     let pinned = meta.is_some_and(|meta| meta.pinned);
     let title = s.tab_display_title(group);
-    let a11y_title = if panes > 1 {
+    let cwd_prefix = s.tab_cwd_prefix(group);
+    let mut a11y_title = if panes > 1 {
         format!("{title}, {panes} panes")
     } else {
         title.clone()
     };
+    if let Some((signal, heuristic)) = activity {
+        let status = crate::ui::tab_activity::activity_label(signal, heuristic);
+        if !status.is_empty() {
+            a11y_title.push_str(&format!(", {status}"));
+        }
+    }
     let emphasized = active
         || unread
         || bell
-        || program.as_ref().is_some_and(|status| {
-            matches!(status.state, ProgramState::Blocked | ProgramState::Error)
-        });
+        || matches!(
+            activity,
+            Some((
+                crate::program_status::TabActivity::Blocked
+                    | crate::program_status::TabActivity::Error,
+                _
+            ))
+        );
 
+    let slot = format!("sidebar-app-icon-{group}");
     let content: El = {
         let mut content_row = row()
             .grow(1.0)
@@ -515,21 +424,54 @@ fn session_row(s: &State, group: usize, k: &Kit, pal: &ChromePalette) -> El {
             .min_w(0.0)
             .center_y()
             .gap(8.0)
-            .child(group_icon(
-                s,
-                group,
-                &format!("sidebar-app-icon-{group}"),
-                18.0,
-                k.dark,
-            ))
-            .child(
-                text(title.clone())
-                    .font(TextStyle::new(13.0, if emphasized { 600.0 } else { 440.0 }))
-                    .color(if emphasized { pal.text } else { pal.text_muted })
+            .child({
+                let mut icon = group_icon(s, group, &slot, 18.0, k.dark);
+                let knockout = if active {
+                    pal.row_selected.alpha(1.0)
+                } else {
+                    pal.sidebar_bg.alpha(1.0)
+                };
+                if let Some(dot) =
+                    crate::ui::tab_activity::done_overlay(activity, &slot, 18.0, k.dark, knockout)
+                {
+                    icon = icon.child(dot);
+                }
+                icon
+            })
+            .child({
+                let weight = if emphasized { 600.0 } else { 440.0 };
+                let color = if emphasized { pal.text } else { pal.text_muted };
+                let (label, spans) = match cwd_prefix.as_deref() {
+                    Some(cwd) => {
+                        let start = title.len() + 2;
+                        (
+                            format!("{title}  {cwd}"),
+                            vec![
+                                rune::Span::new(0, title.len()).weight(weight).color(color),
+                                rune::Span::new(start, start + cwd.len())
+                                    .weight(420.0)
+                                    .size(12.0)
+                                    .color(pal.text_muted),
+                            ],
+                        )
+                    }
+                    None => (
+                        title.clone(),
+                        vec![
+                            rune::Span::new(0, usize::MAX >> 1)
+                                .weight(weight)
+                                .color(color),
+                        ],
+                    ),
+                };
+                rune::rich(label, spans)
+                    .key(format!("sidebar-tab-label-{group}"))
+                    .font(TextStyle::new(13.0, weight))
+                    .color(color)
                     .truncate()
                     .grow(1.0)
-                    .min_w(0.0),
-            )
+                    .min_w(0.0)
+            })
             .children(
                 s.plugins
                     .sidebar_badges(group)
@@ -562,10 +504,8 @@ fn session_row(s: &State, group: usize, k: &Kit, pal: &ChromePalette) -> El {
                         s.close_group_or_confirm(group, tx);
                     },
                 ))
-            } else if let Some(status) = &program {
-                program_status_icon(status, pal)
             } else {
-                status_icon(bell, working, unread, pal)
+                crate::ui::tab_activity::live_trailing(s, group, activity, &slot, k, pal)
             };
         if let Some(trailing) = trailing {
             content_row = content_row.child(trailing);
@@ -581,6 +521,9 @@ fn session_row(s: &State, group: usize, k: &Kit, pal: &ChromePalette) -> El {
         .transition(rune::Transition::none())
         .on_press(move |s: &mut State, _tx: &mut rune::Tx| s.select_group(group))
         .on_hover_change(move |s: &mut State, inside, _tx: &mut rune::Tx| {
+            if s.session_drag.is_some() {
+                return;
+            }
             if inside {
                 s.hovered_tab = Some(crate::state::HoveredTab::Live(group));
             } else if s.hovered_tab == Some(crate::state::HoveredTab::Live(group)) {
@@ -711,11 +654,18 @@ fn saved_tab_row(
     let group = tab.map(|tab| tab.id);
     let key = group.map_or_else(|| String::from("shell"), |id| id.to_string());
     let panes = tab.map_or(1, |tab| tab.panes.len());
-    let a11y = if panes > 1 {
+    let mut a11y = if panes > 1 {
         format!("{label}, {panes} panes")
     } else {
         label.clone()
     };
+    let activity = tab.and_then(|tab| tab.activity);
+    if let Some(signal) = activity {
+        let status = crate::ui::tab_activity::activity_label(signal, false);
+        if !status.is_empty() {
+            a11y.push_str(&format!(", {status}"));
+        }
+    }
     let slot = format!("sidebar-saved-tab-icon-{session}-{key}");
     let session_name = session.to_string();
     let mut content_row = row()
@@ -724,13 +674,25 @@ fn saved_tab_row(
         .min_w(0.0)
         .center_y()
         .gap(8.0)
-        .child(stacked_icon(
-            app_icon(kind, &slot, 18.0, k.dark),
-            &slot,
-            18.0,
-            panes,
-            k.dark,
-        ))
+        .child({
+            let mut icon = stacked_icon(
+                app_icon(kind, &slot, 18.0, k.dark),
+                &slot,
+                18.0,
+                panes,
+                k.dark,
+            );
+            if let Some(dot) = crate::ui::tab_activity::done_overlay(
+                activity.map(|signal| (signal, false)),
+                &slot,
+                18.0,
+                k.dark,
+                pal.sidebar_bg.alpha(1.0),
+            ) {
+                icon = icon.child(dot);
+            }
+            icon
+        })
         .child(
             text(label.clone())
                 .font(TextStyle::new(13.0, 440.0))
@@ -746,7 +708,14 @@ fn saved_tab_row(
         );
     }
     let hover = crate::state::HoveredTab::Saved(session.to_string(), group);
-    if s.hovered_tab.as_ref() == Some(&hover) && s.can_close_tab() {
+    let hovered = s.hovered_tab.as_ref() == Some(&hover) && s.can_close_tab();
+    if !hovered
+        && let Some(signal) = activity
+        && let Some(trailing) = crate::ui::tab_activity::activity_trailing(signal, &slot, k, pal)
+    {
+        content_row = content_row.child(trailing);
+    }
+    if hovered {
         let close_session = session.to_string();
         content_row = content_row.child(tab_close_button(
             format!("sidebar-saved-tab-close-{session}-{key}"),
@@ -757,15 +726,18 @@ fn saved_tab_row(
             },
         ));
     }
-    tab_surface(k, pal, false, a11y)
+    tab_surface(k, pal, false, a11y.clone())
         .key(format!("sidebar-saved-tab-{session}-{key}"))
-        .help(format!("{session} — {label}"))
+        .help(format!("{session} — {a11y}"))
         .on_press(move |s: &mut State, tx: &mut rune::Tx| {
             if let Err(err) = s.switch_session_tab(&session_name, group) {
                 s.notify_error(err, tx);
             }
         })
         .on_hover_change(move |s: &mut State, inside, _tx: &mut rune::Tx| {
+            if s.session_drag.is_some() {
+                return;
+            }
             if inside {
                 s.hovered_tab = Some(hover.clone());
             } else if s.hovered_tab.as_ref() == Some(&hover) {
@@ -775,18 +747,112 @@ fn saved_tab_row(
         .child(content_row)
 }
 
+/// The full laid-out height of one session's section: header, its gap, the trailing
+/// section gap, and one row lane per visible tab. Shared by the drag band measurement.
+pub(super) fn session_extent(s: &State, name: &str) -> f32 {
+    let rows = if s.collapsed_sessions.contains(name) {
+        0
+    } else if name == s.session_name {
+        s.tab_order.len()
+    } else {
+        s.saved_sessions
+            .get(name)
+            .map_or(1, |tabs| tabs.len().max(1))
+    };
+    SESSION_HEADER_H + SESSION_HEADER_GAP + SESSION_GAP + TAB_ROW_H * rows as f32
+}
+
+/// The tab rows of one session: live groups pinned-first for the active session, cached
+/// saved rows otherwise. Shared by the sidebar and the session drag preview, so both
+/// render identical rows under identical keys.
+fn session_rows(s: &State, k: &Kit, pal: &ChromePalette, name: &str) -> El {
+    let mut rows = col()
+        .key(format!("sidebar-session-rows-{name}"))
+        .w_full()
+        .transition(rune::Transition::opacity().springs(rune::tok::motion::pair::SNAP));
+    if *name == s.session_name {
+        let groups = s.groups();
+        let (pinned, unpinned) = groups.split_at(groups.partition_point(|&id| s.group_pinned(id)));
+        if !pinned.is_empty() {
+            rows = rows.child(
+                col()
+                    .key("sidebar-section-pinned")
+                    .motion(rune::tok::motion::SNAPPY)
+                    .transition(rune::Transition::none())
+                    .w_full()
+                    .children(pinned.iter().map(|group| session_row(s, *group, k, pal))),
+            );
+        }
+        rows = rows.child(
+            col()
+                .key("sidebar-section-sessions")
+                .motion(rune::tok::motion::SNAPPY)
+                .transition(rune::Transition::none())
+                .w_full()
+                .children(unpinned.iter().map(|group| session_row(s, *group, k, pal))),
+        );
+    } else {
+        let tabs = s.saved_sessions.get(name);
+        let valid: &[crate::workspace::SavedTab] = tabs.map_or(&[], Vec::as_slice);
+        if valid.is_empty() {
+            // A session with no restorable tabs still opens as one plain shell.
+            rows = rows.child(saved_tab_row(s, name, None, k, pal));
+        } else {
+            for tab in valid {
+                rows = rows.child(saved_tab_row(s, name, Some(tab), k, pal));
+            }
+        }
+    }
+    rows
+}
+
+/// The lifted card that follows the pointer during a session drag: a title-only header
+/// over the session's real rows, rounded, keyed and elevated like a floating panel.
+fn session_preview(s: &State, name: &str, dark: bool) -> El {
+    let theme = s.terminal_theme(dark);
+    let (k, pal) = crate::theme::app_style(dark, theme.as_ref());
+    let mut card = col()
+        .w_full()
+        .radius(18.0)
+        .fill(pal.card_bg)
+        .border(1.0, k.c.border_base)
+        .clip_rounded(18.0)
+        .pb(SESSION_GAP)
+        .child(
+            row()
+                .w_full()
+                .h(SESSION_HEADER_H)
+                .mb(SESSION_HEADER_GAP)
+                .px(10.0)
+                .center_y()
+                .child(
+                    text(name.to_owned())
+                        .font(TextStyle::new(11.5, 600.0))
+                        .color(pal.text_muted)
+                        .truncate()
+                        .min_w(0.0)
+                        .grow(1.0),
+                ),
+        );
+    if !s.collapsed_sessions.contains(name) {
+        card = card.child(session_rows(s, &k, &pal, name));
+    }
+    crate::theme::elevate_card(card, &k, dark)
+}
+
 fn sessions_section(s: &State, k: &Kit, pal: &ChromePalette, names: &[String]) -> El {
-    let groups = s.groups();
-    let (pinned, unpinned) = groups.split_at(groups.partition_point(|&id| s.group_pinned(id)));
-    let mut sections = col().key("sidebar-sessions").w_full();
+    let multi = names.len() > 1;
+    let dark = k.dark;
+    let mut sections = col().key("sidebar-sessions").w_full().grow(1.0);
     for name in names {
         let active = *name == s.session_name;
         let collapsed = s.collapsed_sessions.contains(name);
+        let dragging = s.session_drag.as_ref().is_some_and(|d| d.from == *name);
         let toggle_name = name.clone();
         let menu_name = name.clone();
         let new_tab_name = name.clone();
         let needs = if active {
-            groups
+            s.tab_order
                 .iter()
                 .filter(|group| group_needs_you(s, **group))
                 .count()
@@ -796,7 +862,7 @@ fn sessions_section(s: &State, k: &Kit, pal: &ChromePalette, names: &[String]) -
         let header = row()
             .key(format!("sidebar-session-header-{name}"))
             .w_full()
-            .h(24.0)
+            .h(SESSION_HEADER_H)
             .px(10.0)
             .radius(6.0)
             .gap(5.0)
@@ -808,11 +874,13 @@ fn sessions_section(s: &State, k: &Kit, pal: &ChromePalette, names: &[String]) -
                 "{name}, {}session",
                 if collapsed { "collapsed " } else { "expanded " }
             ))
-            .help(if collapsed {
-                format!("{name} — click to expand")
-            } else {
-                format!("{name} — click to collapse")
-            })
+            .help(
+                if collapsed {
+                    format!("{name} — click to expand")
+                } else {
+                    format!("{name} — click to collapse")
+                } + if multi { "; drag to reorder" } else { "" },
+            )
             .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                 tx.motion(rune::tok::motion::SNAPPY);
                 s.toggle_session_collapsed(&toggle_name);
@@ -870,54 +938,47 @@ fn sessions_section(s: &State, k: &Kit, pal: &ChromePalette, names: &[String]) -
                 .label(format!("New tab in {name}"))
                 .child(plus_icon(11.0, pal.text_muted)),
         );
+        // Whole-session reordering lifts from the header only; single-session sidebars
+        // keep the plain click toggle with no drag behavior at all.
+        let header = if multi {
+            let preview_name = name.clone();
+            crate::ui::reorder::session_drag_source(header, name)
+                .drag_preview(move |s: &State| session_preview(s, &preview_name, dark))
+                .drag_preview_opacity(0.94)
+        } else {
+            header
+        };
+        let header = if dragging {
+            // The dragged session stays mounted as an invisible placeholder that holds
+            // the slot's height while the lifted preview card follows the pointer.
+            header.layer_opacity(0.0)
+        } else {
+            header
+        };
         // Clip at the moving section edge; keep the gap inside for the selected row's shadow.
         let mut section = col()
             .key(format!("sidebar-session-section-{name}"))
             .w_full()
             .pb(SESSION_GAP)
             .clip_y()
-            .child(header.mb(2.0));
+            .child(header.mb(SESSION_HEADER_GAP));
+        if dragging {
+            section = section
+                .fill(pal.row_hover)
+                .radius(18.0)
+                .border(1.0, pal.row_selected_border);
+        }
         if !collapsed {
-            let mut rows = col()
-                .key(format!("sidebar-session-rows-{name}"))
-                .w_full()
-                .transition(rune::Transition::opacity().springs(rune::tok::motion::pair::SNAP));
-            if active {
-                if !pinned.is_empty() {
-                    rows = rows.child(
-                        col()
-                            .key("sidebar-section-pinned")
-                            .motion(rune::tok::motion::SNAPPY)
-                            .transition(rune::Transition::none())
-                            .w_full()
-                            .children(pinned.iter().map(|group| session_row(s, *group, k, pal))),
-                    );
-                }
-                rows = rows.child(
-                    col()
-                        .key("sidebar-section-sessions")
-                        .motion(rune::tok::motion::SNAPPY)
-                        .transition(rune::Transition::none())
-                        .w_full()
-                        .children(unpinned.iter().map(|group| session_row(s, *group, k, pal))),
-                );
+            let rows = session_rows(s, k, pal, name);
+            section = section.child(if dragging {
+                rows.layer_opacity(0.0)
             } else {
-                let tabs = s.saved_sessions.get(name);
-                let valid: &[crate::workspace::SavedTab] = tabs.map_or(&[], Vec::as_slice);
-                if valid.is_empty() {
-                    // A session with no restorable tabs still opens as one plain shell.
-                    rows = rows.child(saved_tab_row(s, name, None, k, pal));
-                } else {
-                    for tab in valid {
-                        rows = rows.child(saved_tab_row(s, name, Some(tab), k, pal));
-                    }
-                }
-            }
-            section = section.child(rows);
+                rows
+            });
         }
         sections = sections.child(section);
     }
-    sections
+    crate::ui::reorder::session_drop_target(sections)
 }
 
 pub(crate) fn sidebar(s: &State, k: &Kit, pal: ChromePalette, inset: f32) -> El {
@@ -932,7 +993,10 @@ pub(crate) fn sidebar(s: &State, k: &Kit, pal: ChromePalette, inset: f32) -> El 
         .pt(4.0)
         .pb(8.0 - SESSION_GAP)
         .gap(12.0);
-    let names = s.session_names();
+    let mut names = s.session_names();
+    if let Some(drag) = &s.session_drag {
+        State::place_session(&mut names, &drag.from, &drag.target);
+    }
     list = list.child(sessions_section(s, k, &pal, &names));
 
     let session_count = names.len();

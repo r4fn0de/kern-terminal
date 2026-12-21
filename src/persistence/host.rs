@@ -447,6 +447,7 @@ fn host_info(launch: &Launch, session: &mut Session, attached: bool) -> Info {
         cwd: session.cwd().map(str::to_string),
         title: session.title.clone(),
         icon: Some(kind.key().to_owned()),
+        activity: session.tab_activity(),
     }
 }
 

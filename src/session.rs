@@ -26,7 +26,7 @@ use rune::Waker;
 
 use crate::config::{CursorShape, DEFAULT_SCROLLBACK_BYTES};
 use crate::program_status::{
-    OscAction, OscScanner, ProgramStatusStore, ProgramSummary, percent_decode,
+    OscAction, OscScanner, ProgramState, ProgramStatusStore, ProgramSummary, percent_decode,
 };
 use crate::screen::{Caret, Line, RowStyle, Run, Screen, ScreenImage, UnderlineStyle};
 
@@ -1538,6 +1538,37 @@ impl Session {
         self.program_status.acknowledge_finished();
         if let Some(link) = &mut self.remote {
             link.send(crate::persistence::ClientCommand::Acknowledge);
+        }
+    }
+
+    /// The tab chrome's activity signal: explicit OSC 7501 program status first — with
+    /// an OSC 9;4 percentage filling in working progress — then OSC 9;4 on its own when
+    /// no program status exists. An explicit idle report is a real signal: it suppresses
+    /// every fallback instead of producing heuristic dots.
+    pub(crate) fn tab_activity(&self) -> Option<crate::program_status::TabActivity> {
+        use crate::program_status::TabActivity;
+        let status = self.program_status.state_and_progress();
+        if let Some((state, progress)) = status {
+            match state {
+                ProgramState::Blocked => return Some(TabActivity::Blocked),
+                ProgramState::Error => return Some(TabActivity::Error),
+                ProgramState::Working => {
+                    let percent = progress.or(match self.osc_progress {
+                        Some((ProgressState::Set, percent)) => percent,
+                        _ => None,
+                    });
+                    return Some(TabActivity::Working(percent));
+                }
+                ProgramState::Done => return Some(TabActivity::Done),
+                ProgramState::Idle => {}
+            }
+        }
+        match self.osc_progress {
+            Some((ProgressState::Error, _)) => Some(TabActivity::Error),
+            Some((ProgressState::Pause, _)) => Some(TabActivity::Paused),
+            Some((ProgressState::Set, percent)) => Some(TabActivity::Working(percent)),
+            Some((ProgressState::Indeterminate, _)) => Some(TabActivity::Working(None)),
+            _ => status.map(|_| TabActivity::Idle),
         }
     }
 

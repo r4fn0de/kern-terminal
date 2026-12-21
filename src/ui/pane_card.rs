@@ -17,7 +17,7 @@ fn home() -> Option<&'static str> {
     HOME.get_or_init(|| std::env::var("HOME").ok()).as_deref()
 }
 
-fn compact_home(path: &str) -> String {
+pub(crate) fn compact_home(path: &str) -> String {
     if let Some(home) = home() {
         if path == home {
             return String::from("~");
@@ -178,6 +178,11 @@ fn pane_header(s: &State, index: usize, dark: bool, header_pal: ChromePalette) -
         .session
         .cwd()
         .is_some_and(|cwd| s.git.get(Some(cwd)).is_some());
+    let custom_name = s
+        .tabs
+        .get(&pane.group)
+        .is_some_and(|meta| meta.custom_name.is_some());
+    let idle = s.group_idle(pane.group);
     let badge_budget = if active {
         (pane.grid[2] - 218.0).clamp(0.0, 220.0)
     } else {
@@ -209,19 +214,23 @@ fn pane_header(s: &State, index: usize, dark: bool, header_pal: ChromePalette) -
                 s.focus(index);
             }
         })
-        .child(icon)
-        .child(header_title(name.clone(), &header_pal));
-
-    if let Some(cwd) = pane.session.cwd().filter(|_| show_cwd) {
+        .child(icon);
+    if !custom_name
+        && idle
+        && let Some(cwd) = pane.session.cwd().filter(|_| show_cwd)
+    {
         title = title.child(
             header_subtitle(compact_home(cwd), &header_pal)
                 .key(format!("pane-cwd-{index}"))
                 .help(cwd.to_string()),
         );
+    }
+    title = title.child(header_title(name.clone(), &header_pal));
+    if custom_name || !idle || !show_cwd {
+        // Renamed tabs and running processes hide the directory prefix.
     } else if pane.live_title() == pane.title
         && !pane.title.trim().is_empty()
         && compact_title != name
-        && show_cwd
     {
         title = title.child(
             header_subtitle(pane.title.clone(), &header_pal).key(format!("pane-cwd-{index}")),
@@ -248,9 +257,10 @@ fn pane_header(s: &State, index: usize, dark: bool, header_pal: ChromePalette) -
             .center()
             .label(status.label())
             .help(status_tooltip(&status));
-        if let Some(icon) = crate::ui::sidebar::program_status_icon(&status, &header_pal) {
-            marker = marker.child(icon);
-        }
+        marker = marker.child(crate::ui::tab_activity::attention_icon(
+            status.state == ProgramState::Error,
+            &header_pal,
+        ));
         title = title.child(marker);
     }
 
@@ -377,7 +387,14 @@ pub(crate) fn pane_card(
         .radius(9.0)
         .clip_rounded(9.0)
         .fill(base_bg.alpha(opacity))
-        .border(1.0, header_pal.card_border)
+        .border(
+            1.0,
+            if dark {
+                Color::WHITE.alpha(0.12)
+            } else {
+                Color::BLACK.alpha(0.10)
+            },
+        )
         .on_layout_tx(move |s: &mut State, rect, tx| s.on_card_layout(index, motion_id, rect, tx))
         .child(pane_header(s, index, header_dark, header_pal))
         .child(

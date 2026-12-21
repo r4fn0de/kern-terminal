@@ -46,6 +46,10 @@ pub struct SavedTab {
     /// switch, and the live host refresh corrects it within seconds.
     #[serde(skip)]
     pub(crate) icon: Option<crate::ui::app_icon::AppKind>,
+    /// The live host's explicit terminal-reported activity — transient for the same
+    /// reason as the icon: a saved file can never prove what is happening now.
+    #[serde(skip)]
+    pub(crate) activity: Option<crate::program_status::TabActivity>,
 }
 
 impl SavedTab {
@@ -134,18 +138,18 @@ impl Workspace {
         Ok(())
     }
 
-    /// Names are restricted to letters, digits, `-` and `_` so they map straight to a
-    /// filename inside the workspaces directory.
+    /// Names map directly to filenames. Allow internal spaces but not ambiguous padding.
     pub fn validate_name(name: &str) -> Result<(), String> {
         if name.is_empty() || name.len() > 64 {
             return Err(String::from("workspace name must be 1-64 characters"));
         }
-        if !name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        if name.trim() != name
+            || !name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '-' | '_'))
         {
             return Err(String::from(
-                "workspace name may only use letters, digits, '-' and '_'",
+                "workspace names allow ASCII letters, digits, internal spaces, '-' and '_'",
             ));
         }
         Ok(())
@@ -253,8 +257,17 @@ impl Workspace {
                     })
                     .find(|kind| *kind != crate::ui::app_icon::AppKind::Shell)
                     .or_else(|| s.reconnecting_tab_icon(id));
+                let activity = indexes
+                    .iter()
+                    .filter_map(|&index| {
+                        let session = &s.panes[index].session;
+                        session.persistent_id()?;
+                        session.tab_activity()
+                    })
+                    .min_by_key(|activity| activity.priority());
                 SavedTab {
                     id,
+                    activity,
                     pinned: s.tabs.get(&id).is_some_and(|meta| meta.pinned),
                     layout: s
                         .layouts

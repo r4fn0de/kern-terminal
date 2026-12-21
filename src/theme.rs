@@ -174,7 +174,7 @@ pub(crate) fn app_style(dark: bool, theme: Option<&CustomTheme>) -> (Kit, Chrome
     let c = &kit.c;
     let status_surfaces = [bg, base];
     let pal = ChromePalette {
-        sidebar_bg: base.alpha(if dark { 0.80 } else { 0.82 }),
+        sidebar_bg: base.alpha(if dark { 0.64 } else { 0.68 }),
         card_bg: bg,
         card_border: c.border_base,
         row_selected: selected,
@@ -207,14 +207,17 @@ pub(crate) fn elevate_card(el: El, k: &Kit, dark: bool) -> El {
     if dark {
         k.elevate(
             el,
-            &[shadow(0.0, 2.0, 10.0, 0.0, Color::BLACK.alpha(0.22), false)],
+            &[
+                shadow(0.0, 2.0, 12.0, 0.0, Color::BLACK.alpha(0.34), false),
+                shadow(0.0, 6.0, 24.0, -4.0, Color::BLACK.alpha(0.22), false),
+            ],
         )
     } else {
         k.elevate(
             el,
             &[
-                shadow(0.0, 1.0, 3.0, 0.0, Color::BLACK.alpha(0.06), false),
-                shadow(0.0, 2.0, 8.0, 0.0, Color::BLACK.alpha(0.03), false),
+                shadow(0.0, 1.0, 4.0, 0.0, Color::BLACK.alpha(0.10), false),
+                shadow(0.0, 4.0, 14.0, -2.0, Color::BLACK.alpha(0.06), false),
             ],
         )
     }

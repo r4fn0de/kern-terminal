@@ -85,7 +85,14 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
             .radius(10.0)
             .clip_rounded(10.0)
             .fill(effective_card_bg.alpha(opacity))
-            .border(1.0, header_pal.card_border);
+            .border(
+                1.0,
+                if dark {
+                    rune::Color::WHITE.alpha(0.12)
+                } else {
+                    rune::Color::BLACK.alpha(0.10)
+                },
+            );
         if pane_motion_instant {
             card = card.transition(rune::Transition::none());
         }
@@ -310,16 +317,20 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
                     .child(
                         Button::new("Cancel")
                             .control_size(ControlSize::Small)
+                            .press_on_return(true)
                             .on_press(|s: &mut State| s.confirm_close = None)
-                            .build(&k),
+                            .build(&k)
+                            .key("confirm-close-cancel"),
                     )
                     .child(
                         Button::new("Close")
                             .control_size(ControlSize::Small)
+                            .press_on_return(true)
                             .on_press(|s: &mut State, tx: &mut rune::Tx| {
                                 s.confirm_close_target(tx);
                             })
-                            .build(&k),
+                            .build(&k)
+                            .key("confirm-close-accept"),
                     ),
             );
         root = root.child(k.elevate(dialog, &k.elevation.floating));

@@ -732,25 +732,25 @@ fn command_r_renames_session_and_escape_cancels() {
 
     rt.key(command_key(Key::Command('a')));
     rt.key(bare_key(Key::Backspace));
-    for ch in "harp-review".chars() {
+    for ch in "harp review".chars() {
         rt.key(KeyEvent {
             key: Key::Text(ch.to_string()),
             mods: Mods::default(),
         });
     }
     rt.frame(2.0 / 60.0);
-    assert_eq!(rt.state.rename_edit.text, "harp-review");
+    assert_eq!(rt.state.rename_edit.text, "harp review");
     rt.key(KeyEvent {
         key: Key::Enter,
         mods: Mods::default(),
     });
     rt.frame(3.0 / 60.0);
     assert_eq!(rt.state.renaming_group, None);
-    assert_eq!(rt.state.tab_display_title(0), "harp-review");
+    assert_eq!(rt.state.tab_display_title(0), "harp review");
     assert!(
         rt.elements()
             .iter()
-            .any(|element| element.text.as_deref() == Some("harp-review"))
+            .any(|element| element.text.as_deref() == Some("harp review"))
     );
 
     rt.key(command_key(Key::Command('r')));
@@ -763,7 +763,7 @@ fn command_r_renames_session_and_escape_cancels() {
     });
     rt.frame(5.0 / 60.0);
     assert_eq!(rt.state.renaming_group, None);
-    assert_eq!(rt.state.tab_display_title(0), "harp-review");
+    assert_eq!(rt.state.tab_display_title(0), "harp review");
 }
 
 #[test]
@@ -1183,4 +1183,926 @@ fn tab_rename_input_cancels_on_in_window_blur() {
         "blur never commits the draft"
     );
     assert!(rt.find("sidebar-rename-input").is_none(), "field is gone");
+}
+
+/// Two cached sessions next to the live `default`: `next` with two rows, `third` with one.
+fn seed_session_sidebar(rt: &mut rune::Runtime<State>) {
+    rt.update(|s, _| {
+        let tab = |id: usize| crate::workspace::SavedTab {
+            id,
+            panes: vec![crate::workspace::SavedPane {
+                cwd: Some(String::from("/tmp")),
+                weight: 1.0,
+                resume: None,
+                session_id: None,
+            }],
+            ..Default::default()
+        };
+        s.cache_session("next", vec![tab(0), tab(1)]);
+        s.cache_session("third", vec![tab(0)]);
+    });
+    settle_motion(rt);
+}
+
+#[test]
+fn session_drag_reorders_whole_sessions_on_drop() {
+    let mut rt = configured_runtime();
+    seed_session_sidebar(&mut rt);
+    assert_eq!(
+        rt.state.session_names(),
+        vec!["default", "next", "third"],
+        "canonical order before the drag"
+    );
+    let active_before = rt.state.active;
+    let tab_order_before = rt.state.tab_order.clone();
+
+    let next_header = element_rect(&rt, "sidebar-session-header-next");
+    let source = center(next_header);
+    let third_mid = center(element_rect(&rt, "sidebar-session-header-third"));
+    let third_origin = element_rect(&rt, "sidebar-session-header-third");
+    drag_to(&mut rt, source, third_mid);
+    rt.frame(1.0 / 60.0);
+
+    assert!(
+        rt.state.session_drag.is_some(),
+        "the drag lifts the session"
+    );
+    let preview = rt
+        .app_drag_preview_rect()
+        .expect("the lifted preview card is mounted");
+    assert!(
+        preview[3] > next_header[3] + 40.0,
+        "the preview holds the rows, not just the header: {preview:?} vs header {next_header:?}"
+    );
+    assert!(
+        (preview[3] - 96.0).abs() < 4.0,
+        "the preview matches the dragged section's height: {preview:?}"
+    );
+    assert!(
+        (preview[2] - next_header[2]).abs() < 4.0,
+        "the preview matches the section width: {preview:?} vs {next_header:?}"
+    );
+    assert_eq!(
+        rt.state.session_names(),
+        vec!["default", "next", "third"],
+        "the canonical order never changes while the drag is held"
+    );
+    assert!(
+        rt.state.session_order.is_empty(),
+        "nothing is committed to the saved order mid-drag"
+    );
+    let (_, third_target, ..) = element_motion(&rt, "sidebar-session-header-third");
+    assert!(
+        third_target[1] < third_origin[1],
+        "the neighbor slides up out of the way live: origin {third_origin:?}, target {third_target:?}"
+    );
+
+    rt.pointer_up(third_mid.0, third_mid.1);
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.session_drag.is_none(), "the drop ends the drag");
+    assert!(rt.app_drag_preview_rect().is_none(), "the preview is gone");
+    assert_eq!(
+        rt.state.session_names(),
+        vec!["default", "third", "next"],
+        "the release position commits the new order"
+    );
+    assert_eq!(
+        rt.state.session_order,
+        vec!["default", "third", "next"],
+        "the saved order carries it"
+    );
+    assert_eq!(
+        rt.state.active, active_before,
+        "focus never follows the drag"
+    );
+    assert_eq!(rt.state.tab_order, tab_order_before, "tab order untouched");
+    assert!(rt.state.zoomed.is_none(), "zoom untouched");
+    assert!(
+        rt.state.collapsed_sessions.is_empty(),
+        "collapse states untouched"
+    );
+
+    settle_motion(&mut rt);
+    let third_now = element_rect(&rt, "sidebar-session-header-third");
+    let next_now = element_rect(&rt, "sidebar-session-header-next");
+    assert!(
+        third_now[1] < next_now[1],
+        "the settled layout matches the committed order"
+    );
+    // Both rows of the moved session survive under their original keys.
+    for row in ["sidebar-saved-tab-next-0", "sidebar-saved-tab-next-1"] {
+        assert!(has_key(&rt, row), "missing row {row} after the drop");
+    }
+
+    // The committed order round-trips through the workspace serialization.
+    let workspace = crate::workspace::Workspace::from_state(&rt.state);
+    assert_eq!(workspace.session_order, vec!["default", "third", "next"]);
+    let bytes = serde_json::to_vec(&workspace).expect("workspace serializes");
+    let restored: crate::workspace::Workspace =
+        serde_json::from_slice(&bytes).expect("workspace deserializes");
+    let mut fresh = State::new();
+    fresh.restore_workspace(restored);
+    fresh.cache_session("next", Vec::new());
+    fresh.cache_session("third", Vec::new());
+    assert_eq!(
+        fresh.session_names(),
+        vec!["default", "third", "next"],
+        "the order survives a full serialization round-trip"
+    );
+}
+
+#[test]
+fn session_drag_escape_or_outside_release_cancels() {
+    let mut rt = configured_runtime();
+    seed_session_sidebar(&mut rt);
+    let order_before = rt.state.session_names();
+
+    // Escape mid-drag: nothing commits and the slot closes back up.
+    let source = center(element_rect(&rt, "sidebar-session-header-next"));
+    let down = center(element_rect(&rt, "sidebar-session-header-third"));
+    drag_to(&mut rt, source, down);
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.session_drag.is_some());
+    rt.key(bare_key(Key::Escape));
+    rt.frame(1.0 / 60.0);
+    rt.pointer_up(down.0, down.1);
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.state.session_drag.is_none(),
+        "Escape clears the drag state"
+    );
+    assert_eq!(
+        rt.state.session_names(),
+        order_before,
+        "Escape never commits"
+    );
+    assert!(rt.app_drag_preview_rect().is_none());
+    settle_motion(&mut rt);
+    assert_eq!(
+        element_rect(&rt, "sidebar-session-header-next")[1],
+        element_rect(&rt, "sidebar-session-header-default")[1] + 64.0,
+        "the section settles back at its original position"
+    );
+
+    // Releasing outside the session list is not a drop either.
+    let source = center(element_rect(&rt, "sidebar-session-header-next"));
+    drag_to(&mut rt, source, (600.0, down.1));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.session_drag.is_some());
+    rt.pointer_up(600.0, down.1);
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.session_drag.is_none());
+    assert_eq!(
+        rt.state.session_names(),
+        order_before,
+        "an outside release never commits"
+    );
+    assert!(rt.state.session_order.is_empty());
+
+    // A short click on the same header still toggles the disclosure, never a drag.
+    let click = center(element_rect(&rt, "sidebar-session-header-next"));
+    rt.pointer_down(click.0, click.1);
+    rt.pointer_up(click.0, click.1);
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.state.collapsed_sessions.contains("next"),
+        "a plain click still collapses"
+    );
+    assert!(rt.state.session_drag.is_none(), "clicks never start a drag");
+}
+
+#[test]
+fn session_drag_single_session_header_has_no_drag() {
+    let mut rt = configured_runtime();
+    settle_motion(&mut rt);
+    let source = center(element_rect(&rt, "sidebar-session-header-default"));
+    drag_to(&mut rt, source, (source.0, source.1 + 120.0));
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.state.session_drag.is_none(),
+        "a lone session header never lifts"
+    );
+    rt.pointer_up(source.0, source.1 + 120.0);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_down(source.0, source.1);
+    rt.pointer_up(source.0, source.1);
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.state.collapsed_sessions.contains("default"),
+        "the click toggle is unaffected"
+    );
+}
+
+#[test]
+fn session_drag_collapsed_header_upwards_over_live_rows() {
+    let mut rt = configured_runtime();
+    seed_session_sidebar(&mut rt);
+    rt.update(|s, _| {
+        s.collapsed_sessions.insert(String::from("third"));
+    });
+    settle_motion(&mut rt);
+
+    // Drag the collapsed `third` header up over the active session's live tab row:
+    // the live rows are tab drag targets, and the session drop must bubble past them.
+    let source = center(element_rect(&rt, "sidebar-session-header-third"));
+    let live_row = center(element_rect(&rt, "sidebar-tab-0"));
+    drag_to(&mut rt, source, live_row);
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.session_drag.is_some(), "the drag lifts");
+    let preview = rt.app_drag_preview_rect().expect("preview mounted");
+    assert!(
+        preview[3] < 40.0,
+        "a collapsed session drags as a compact header-only card: {preview:?}"
+    );
+    rt.pointer_up(live_row.0, live_row.1);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.state.session_names(),
+        vec!["third", "default", "next"],
+        "the drop over live rows commits at the first session's slot"
+    );
+    assert!(
+        rt.state.collapsed_sessions.contains("third"),
+        "the dragged session stays collapsed"
+    );
+    assert_eq!(rt.state.tab_order, vec![0], "live tab order untouched");
+
+    // Stale, missing and self targets are all no-ops.
+    rt.update(|s, _| {
+        assert!(!s.reorder_session("third", "third"), "self is a no-op");
+        assert!(!s.reorder_session("missing", "default"), "unknown source");
+        assert!(!s.reorder_session("default", "missing"), "unknown target");
+    });
+    assert_eq!(rt.state.session_names(), vec!["third", "default", "next"]);
+
+    // The right-click menu still moves exactly one step at a time.
+    rt.update(|s, _| s.move_session("third", 1));
+    assert_eq!(
+        rt.state.session_names(),
+        vec!["default", "third", "next"],
+        "the menu move is unaffected by drag reordering"
+    );
+}
+
+#[test]
+fn session_drag_honors_reduced_motion() {
+    let mut rt = configured_runtime();
+    seed_session_sidebar(&mut rt);
+    rt.set_system_reduced_motion(true);
+    let third_origin = element_rect(&rt, "sidebar-session-header-third");
+    let source = center(element_rect(&rt, "sidebar-session-header-next"));
+    let down = center(element_rect(&rt, "sidebar-session-header-third"));
+    drag_to(&mut rt, source, down);
+    motion_frame(&mut rt);
+    let (rect, target, ..) = element_motion(&rt, "sidebar-session-header-third");
+    assert!(target[1] < third_origin[1], "the neighbor target moves up");
+    assert_eq!(
+        rect, target,
+        "reduced motion lands the neighbor at its target immediately"
+    );
+    rt.pointer_up(down.0, down.1);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.session_names(), vec!["default", "third", "next"]);
+    settle_motion(&mut rt);
+    assert!(
+        element_rect(&rt, "sidebar-session-header-third")[1]
+            < element_rect(&rt, "sidebar-session-header-next")[1],
+        "the final layout matches without springs"
+    );
+}
+
+#[test]
+fn session_drag_tall_active_session_among_collapsed_neighbors() {
+    let mut rt = configured_runtime();
+    seed_session_sidebar(&mut rt);
+    rt.update(|s, _| {
+        s.new_tab();
+        s.new_tab();
+        s.new_tab();
+        s.collapsed_sessions.insert(String::from("next"));
+        s.collapsed_sessions.insert(String::from("third"));
+    });
+    settle_motion(&mut rt);
+    assert_eq!(rt.state.tab_order.len(), 4, "the active session is tall");
+    let names_before = rt.state.session_names();
+    let active_before = rt.state.active;
+
+    // The expanded `default` section is 160pt; its collapsed neighbors are 32pt each, so
+    // the insertion midpoints sit at 16 and 48 in compacted sibling space.
+    let source = center(element_rect(&rt, "sidebar-session-header-default"));
+    let next_origin = element_rect(&rt, "sidebar-session-header-next");
+    let grab_y = source.1 - element_rect(&rt, "sidebar-session-header-default")[1];
+    rt.pointer_down(source.0, source.1);
+    rt.frame(1.0 / 60.0);
+    let move_to = |rt: &mut rune::Runtime<State>, delta: f32| {
+        let y = source.1 + delta;
+        rt.pointer_move(source.0, y);
+        rt.frame(1.0 / 60.0);
+        y
+    };
+
+    // 33pt down is still well inside the original 160pt section, yet the card top has
+    // already crossed the first sibling midpoint: the slot sits between the compact
+    // sessions without the card crossing its own height.
+    let y33 = move_to(&mut rt, 33.0);
+    move_to(&mut rt, 33.0);
+    let drag = rt.state.session_drag.as_ref().expect("the drag lifts");
+    assert_eq!(
+        drag.target, "next",
+        "the slot previews between the siblings"
+    );
+    assert_eq!(
+        rt.state.session_names(),
+        names_before,
+        "no canonical mutation while held"
+    );
+    let preview = rt.app_drag_preview_rect().expect("preview mounted");
+    assert!(
+        (preview[3] - 160.0).abs() < 4.0,
+        "the preview keeps the tall expanded section's height: {preview:?}"
+    );
+    assert!(
+        (preview[1] - (y33 - grab_y)).abs() < 4.0,
+        "the card top follows the grab point: {preview:?} vs pointer {y33} grab {grab_y}"
+    );
+    let (_, next_target, ..) = element_motion(&rt, "sidebar-session-header-next");
+    assert!(
+        next_target[1] < next_origin[1],
+        "the first neighbor slides up around the slot: origin {next_origin:?} target {next_target:?}"
+    );
+
+    // Further down, past the second midpoint, the bottom slot previews.
+    move_to(&mut rt, 65.0);
+    move_to(&mut rt, 65.0);
+    assert_eq!(
+        rt.state.session_drag.as_ref().map(|d| d.target.as_str()),
+        Some("third"),
+        "the bottom slot previews"
+    );
+    assert_eq!(rt.state.session_names(), names_before, "still uncommitted");
+
+    // Back up to the displayed middle slot and release there: the small reversal must
+    // not snap the slot away, and the drop lands exactly where the card shows.
+    let y33 = move_to(&mut rt, 33.0);
+    move_to(&mut rt, 33.0);
+    assert_eq!(
+        rt.state.session_drag.as_ref().map(|d| d.target.as_str()),
+        Some("next"),
+        "the slot returns with the card"
+    );
+    rt.pointer_up(source.0, y33);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.state.session_names(),
+        vec!["next", "default", "third"],
+        "the release commits the displayed slot"
+    );
+    assert_eq!(rt.state.session_name, "default", "the active session stays");
+    assert_eq!(rt.state.active, active_before, "the active pane stays");
+    assert_eq!(rt.state.tab_order.len(), 4, "no tab is lost");
+    assert!(
+        rt.state.collapsed_sessions.contains("next")
+            && rt.state.collapsed_sessions.contains("third"),
+        "the neighbors stay collapsed"
+    );
+    settle_motion(&mut rt);
+    assert!(
+        element_rect(&rt, "sidebar-session-header-next")[1]
+            < element_rect(&rt, "sidebar-session-header-default")[1]
+            && element_rect(&rt, "sidebar-session-header-default")[1]
+                < element_rect(&rt, "sidebar-session-header-third")[1],
+        "the settled layout matches the committed order"
+    );
+}
+
+fn activity_slot(layout: crate::config::TabLayout, group: usize) -> String {
+    match layout {
+        crate::config::TabLayout::Sidebar => format!("sidebar-app-icon-{group}"),
+        crate::config::TabLayout::Horizontal => format!("tab-app-icon-{group}"),
+    }
+}
+
+fn activity_tab_key(layout: crate::config::TabLayout, group: usize) -> String {
+    match layout {
+        crate::config::TabLayout::Sidebar => format!("sidebar-tab-{group}"),
+        crate::config::TabLayout::Horizontal => format!("tab-{group}"),
+    }
+}
+
+fn activity_runtime(layout: crate::config::TabLayout) -> rune::Runtime<State> {
+    let mut rt = configured_runtime();
+    rt.update(|s, _| {
+        s.config.tab_layout = layout;
+        s.scene_tab_layout = None;
+        s.config.notifications = false;
+        s.new_tab();
+        s.select_group(0);
+    });
+    settle_motion(&mut rt);
+    rt
+}
+
+fn feed_activity(rt: &mut rune::Runtime<State>, bytes: &[u8]) {
+    rt.update(|s, _| {
+        for pane in &mut s.panes {
+            if pane.group == 1 {
+                pane.session.feed(bytes);
+                pane.session.flush_events_for_test();
+            }
+        }
+    });
+    rt.frame(0.0);
+}
+
+fn tab_status_label(rt: &rune::Runtime<State>, key: &str) -> Option<String> {
+    rt.elements()
+        .into_iter()
+        .find(|element| element.key.as_deref() == Some(key))
+        .and_then(|element| element.label)
+}
+
+#[test]
+fn osc_7501_activity_lifecycle_in_sidebar_and_horizontal() {
+    for layout in [
+        crate::config::TabLayout::Sidebar,
+        crate::config::TabLayout::Horizontal,
+    ] {
+        let mut rt = activity_runtime(layout);
+        let slot = activity_slot(layout, 1);
+        let tab = activity_tab_key(layout, 1);
+
+        assert!(!has_key(&rt, &format!("{slot}-working")));
+        assert!(!has_key(&rt, &format!("{slot}-done")));
+
+        feed_activity(&mut rt, b"\x1b]7501;state=working:app=claude\x07");
+        assert!(
+            has_key(&rt, &format!("{slot}-working")),
+            "{slot} working dots"
+        );
+        assert_eq!(
+            tab_status_label(&rt, &tab)
+                .as_deref()
+                .map(|label| label.contains("Working")),
+            Some(true),
+            "tab label announces Working"
+        );
+
+        feed_activity(
+            &mut rt,
+            b"\x1b]7501;state=working:progress=65:app=claude\x07",
+        );
+        assert!(
+            has_key(&rt, &format!("{slot}-progress")),
+            "{slot} progress ring"
+        );
+        assert!(!has_key(&rt, &format!("{slot}-working")));
+        let label = tab_status_label(&rt, &tab).unwrap_or_default();
+        assert!(
+            label.contains("Working, 65%"),
+            "label says real percent: {label}"
+        );
+
+        // Realistic background noise — recent output plus an unread mark — must not
+        // resurrect the generic checkmark or static ring next to a completion.
+        rt.update(|s, _| {
+            s.tab_meta_mut(1).last_output = Some(std::time::Instant::now());
+            s.tab_meta_mut(1).unread = true;
+            if let Some(pane) = s.panes.iter_mut().find(|pane| pane.group == 1) {
+                pane.session.set_demo_foreground_command(Some("claude"));
+            }
+        });
+        feed_activity(&mut rt, b"\x1b]7501;state=done:app=claude\x07");
+        assert!(has_key(&rt, &format!("{slot}-done")), "{slot} blue dot");
+        assert!(!has_key(&rt, &format!("{slot}-progress")));
+        assert!(!has_key(&rt, &format!("{slot}-working")));
+        assert!(
+            !has_key(&rt, &format!("{slot}-generic")),
+            "no generic unread check or shell ring next to Done"
+        );
+        let label = tab_status_label(&rt, &tab).unwrap_or_default();
+        assert!(
+            label.contains("Work finished"),
+            "label says finished: {label}"
+        );
+
+        // Working again after completion: the dots return, the dot goes.
+        feed_activity(&mut rt, b"\x1b]7501;state=working:app=claude\x07");
+        assert!(has_key(&rt, &format!("{slot}-working")));
+        assert!(!has_key(&rt, &format!("{slot}-done")));
+
+        feed_activity(&mut rt, b"\x1b]7501;state=done:app=claude\x07");
+        assert!(has_key(&rt, &format!("{slot}-done")));
+
+        // An explicit idle report is authoritative: no dots, no generic fallback.
+        feed_activity(&mut rt, b"\x1b]7501;state=idle:app=claude\x07");
+        for suffix in ["working", "progress", "done", "generic"] {
+            assert!(
+                !has_key(&rt, &format!("{slot}-{suffix}")),
+                "explicit idle shows no {suffix}"
+            );
+        }
+        feed_activity(&mut rt, b"\x1b]7501;state=done:app=claude\x07");
+        assert!(has_key(&rt, &format!("{slot}-done")));
+
+        // The close button stays reachable on hover even with a status trailing.
+        let (x, y) = rt.find(&tab).unwrap();
+        rt.pointer_move(x, y);
+        rt.frame(0.0);
+        let close = match layout {
+            crate::config::TabLayout::Sidebar => String::from("sidebar-tab-close-1"),
+            crate::config::TabLayout::Horizontal => String::from("tab-close-1"),
+        };
+        assert!(
+            has_key(&rt, &close),
+            "hover close stays reachable over status"
+        );
+        rt.pointer_move(1.0, 540.0);
+        rt.frame(0.0);
+
+        // Clicking the tab acknowledges: the blue dot clears.
+        let (x, y) = rt.find(&tab).unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.0);
+        assert!(
+            !has_key(&rt, &format!("{slot}-done")),
+            "selection clears the dot"
+        );
+        assert!(
+            rt.state
+                .panes
+                .iter()
+                .filter(|pane| pane.group == 1)
+                .all(|pane| pane.session.program_status().is_none()),
+            "done is acknowledged on the pane"
+        );
+    }
+}
+
+#[test]
+fn activity_blocked_outranks_working_and_split_done_never_hides_work() {
+    let mut rt = activity_runtime(crate::config::TabLayout::Sidebar);
+    // Split the background tab: one pane blocked, the other working.
+    rt.update(|s, _| {
+        let index = s
+            .panes
+            .iter()
+            .position(|pane| pane.group == 1)
+            .expect("group 1 pane");
+        s.select(index);
+        s.split();
+        for pane in &mut s.panes {
+            if pane.group == 1 {
+                pane.session.feed(b"\x1b]7501;state=working:app=claude\x07");
+            }
+        }
+        if let Some(pane) = s.panes.iter_mut().find(|pane| pane.group == 1) {
+            pane.session.feed(b"\x1b]7501;state=blocked:app=claude\x07");
+        }
+        s.select_group(0);
+    });
+    rt.frame(0.0);
+    assert!(
+        has_key(&rt, "sidebar-app-icon-1-blocked"),
+        "blocked outranks working across the split"
+    );
+
+    // A sibling's Done must never hide ongoing work in the same tab.
+    rt.update(|s, _| {
+        let mut first = true;
+        for pane in &mut s.panes {
+            if pane.group != 1 {
+                continue;
+            }
+            if first {
+                pane.session.feed(b"\x1b]7501;state=done:app=claude\x07");
+                first = false;
+            } else {
+                pane.session.feed(b"\x1b]7501;state=working:app=claude\x07");
+            }
+        }
+    });
+    rt.frame(0.0);
+    assert!(
+        !has_key(&rt, "sidebar-app-icon-1-done"),
+        "no completion dot while a sibling still works"
+    );
+    assert!(
+        has_key(&rt, "sidebar-app-icon-1-working"),
+        "the sibling's ongoing work wins, exactly"
+    );
+
+    // Error outranks progress too.
+    rt.update(|s, _| {
+        if let Some(pane) = s.panes.iter_mut().find(|pane| pane.group == 1) {
+            pane.session.feed(b"\x1b]7501;state=error:app=claude\x07");
+        }
+    });
+    rt.frame(0.0);
+    assert!(
+        has_key(&rt, "sidebar-app-icon-1-error"),
+        "error outranks working"
+    );
+
+    // Selecting the tab clears a sibling's Done but never its Error.
+    rt.update(|s, _| {
+        let mut first = true;
+        for pane in &mut s.panes {
+            if pane.group != 1 {
+                continue;
+            }
+            if first {
+                pane.session.feed(b"\x1b]7501;state=error:app=claude\x07");
+                first = false;
+            } else {
+                pane.session.feed(b"\x1b]7501;state=done:app=claude\x07");
+            }
+            pane.session.flush_events_for_test();
+        }
+    });
+    rt.update(|s, _| {
+        let done = s
+            .panes
+            .iter()
+            .position(|pane| {
+                pane.group == 1
+                    && pane.session.program_status().is_some_and(|status| {
+                        status.state == crate::program_status::ProgramState::Done
+                    })
+            })
+            .expect("a done sibling");
+        s.select(done);
+    });
+    rt.frame(0.0);
+    let states: Vec<_> = rt
+        .state
+        .panes
+        .iter()
+        .filter(|pane| pane.group == 1)
+        .filter_map(|pane| pane.session.program_status().map(|status| status.state))
+        .collect();
+    assert!(
+        states.contains(&crate::program_status::ProgramState::Error),
+        "sibling error survives selection: {states:?}"
+    );
+    assert!(
+        !states.contains(&crate::program_status::ProgramState::Done),
+        "sibling done is acknowledged on selection: {states:?}"
+    );
+}
+
+#[test]
+fn idle_shell_has_no_activity_marker() {
+    let mut rt = activity_runtime(crate::config::TabLayout::Sidebar);
+    rt.frame(0.0);
+    for suffix in ["working", "progress", "done", "blocked", "error", "paused"] {
+        assert!(
+            !has_key(&rt, &format!("sidebar-app-icon-0-{suffix}")),
+            "idle shell never shows {suffix}"
+        );
+    }
+}
+
+#[test]
+fn agent_fallback_tracks_output_quiet_expiry_and_finish() {
+    use crate::program_status::TabActivity;
+    use std::time::{Duration, Instant};
+    let now = Instant::now();
+    let mut state = State::new();
+    let pane = &mut state.panes[0];
+
+    // Output while an agent runs: the working fallback, no visible dot, wake armed.
+    let (changed, wake) = pane.update_agent_activity(now, true, true, false, false);
+    assert_eq!(
+        pane.activity(),
+        Some((TabActivity::Working(None), true)),
+        "output while running is the working fallback"
+    );
+    assert!(wake.is_some(), "pending expiry arms exactly one wake");
+    let _ = changed;
+
+    // Seen output expiring leaves no dot; unseen output does.
+    let expiry = now + Duration::from_secs(5);
+    let (_, wake) = pane.update_agent_activity(expiry, false, true, false, true);
+    assert!(
+        pane.activity().is_none(),
+        "watched output never becomes a dot"
+    );
+    assert!(wake.is_none(), "nothing pending, nothing spinning");
+
+    let pane = &mut state.panes[0];
+    pane.update_agent_activity(now, true, true, false, false);
+    pane.update_agent_activity(expiry, false, true, false, false);
+    assert_eq!(
+        pane.activity(),
+        Some((TabActivity::Done, true)),
+        "unseen quiet output leaves the blue dot"
+    );
+
+    // Fresh output hides the stale dot behind the working fallback; a finish with
+    // recent output concludes at once.
+    pane.update_agent_activity(expiry, true, true, false, false);
+    assert_eq!(pane.activity(), Some((TabActivity::Working(None), true)));
+    let finish = expiry + Duration::from_secs(1);
+    pane.update_agent_activity(finish, false, false, true, false);
+    assert_eq!(
+        pane.activity(),
+        Some((TabActivity::Done, true)),
+        "agent exit concludes immediately"
+    );
+    assert!(
+        pane.agent_output.is_none(),
+        "no working fallback after exit"
+    );
+
+    // Explicit status suppresses every fallback signal.
+    let mut explicit = State::new();
+    {
+        let pane = &mut explicit.panes[0];
+        pane.agent_output = Some(now);
+        pane.agent_unread = true;
+        pane.session.feed(b"\x1b]7501;state=working:app=claude\x07");
+        pane.session.drain();
+        let (changed, _) = pane.update_agent_activity(now, false, true, false, false);
+        assert!(changed);
+        assert!(pane.agent_output.is_none() && !pane.agent_unread);
+    }
+
+    // No output at all: a bare agent name never fabricates progress or a dot.
+    let mut quiet = State::new();
+    let pane = &mut quiet.panes[0];
+    pane.update_agent_activity(now, false, true, false, false);
+    assert!(pane.agent_output.is_none() && !pane.agent_unread);
+    pane.update_agent_activity(now + Duration::from_secs(30), false, true, true, false);
+    assert!(
+        !pane.agent_unread,
+        "an agent that never output leaves no dot"
+    );
+}
+
+#[test]
+fn osc_9_4_progress_error_and_removal_render_in_tabs() {
+    for layout in [
+        crate::config::TabLayout::Sidebar,
+        crate::config::TabLayout::Horizontal,
+    ] {
+        let mut rt = activity_runtime(layout);
+        let slot = activity_slot(layout, 1);
+        rt.update(|s, _| {
+            for pane in &mut s.panes {
+                if pane.group == 1 {
+                    pane.session.feed(b"\x1b]9;4;1;42\x07");
+                    pane.session.flush_events_for_test();
+                }
+            }
+        });
+        rt.frame(0.0);
+        assert!(
+            has_key(&rt, &format!("{slot}-progress")),
+            "9;4 set is a ring"
+        );
+        assert!(
+            tab_status_label(&rt, &activity_tab_key(layout, 1))
+                .unwrap_or_default()
+                .contains("Working, 42%")
+        );
+
+        rt.update(|s, _| {
+            for pane in &mut s.panes {
+                if pane.group == 1 {
+                    pane.session.feed(b"\x1b]9;4;3\x07");
+                    pane.session.flush_events_for_test();
+                }
+            }
+        });
+        rt.frame(0.0);
+        assert!(
+            has_key(&rt, &format!("{slot}-working")),
+            "9;4 indeterminate is dots"
+        );
+
+        rt.update(|s, _| {
+            for pane in &mut s.panes {
+                if pane.group == 1 {
+                    pane.session.feed(b"\x1b]9;4;2\x07");
+                    pane.session.flush_events_for_test();
+                }
+            }
+        });
+        rt.frame(0.0);
+        assert!(
+            has_key(&rt, &format!("{slot}-error")),
+            "9;4 error stays an error"
+        );
+
+        rt.update(|s, _| {
+            for pane in &mut s.panes {
+                if pane.group == 1 {
+                    pane.session.feed(b"\x1b]9;4;0\x07");
+                    pane.session.flush_events_for_test();
+                }
+            }
+        });
+        rt.frame(0.0);
+        assert!(!has_key(&rt, &format!("{slot}-error")));
+        assert!(!has_key(&rt, &format!("{slot}-working")));
+    }
+}
+
+#[test]
+fn reduced_motion_holds_working_dots_stable() {
+    let mut rt = activity_runtime(crate::config::TabLayout::Sidebar);
+    rt.set_system_reduced_motion(true);
+    feed_activity(&mut rt, b"\x1b]7501;state=working:app=claude\x07");
+    assert!(has_key(&rt, "sidebar-app-icon-1-working"));
+    let sample = |rt: &rune::Runtime<State>| {
+        rt.elements()
+            .into_iter()
+            .filter(|element| {
+                element
+                    .key
+                    .as_deref()
+                    .is_some_and(|key| key.starts_with("sidebar-app-icon-1"))
+            })
+            .map(|element| {
+                (
+                    element.key.unwrap_or_default(),
+                    element.opacity,
+                    element.rect,
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let first = sample(&rt);
+    for frame in 1..6 {
+        rt.frame(frame as f64 * 0.2);
+    }
+    assert_eq!(first, sample(&rt), "reduced motion holds the dots still");
+}
+
+#[test]
+fn saved_rows_mirror_host_activity_and_clear_it() {
+    use crate::program_status::TabActivity;
+    let mut rt = configured_runtime();
+    rt.update(|s, _| {
+        let tab = crate::workspace::SavedTab {
+            id: 0,
+            panes: vec![crate::workspace::SavedPane {
+                cwd: Some(String::from("/tmp")),
+                weight: 1.0,
+                resume: None,
+                session_id: Some(String::from("hosta")),
+            }],
+            ..Default::default()
+        };
+        s.cache_session("next", vec![tab]);
+    });
+    settle_motion(&mut rt);
+    let info = |activity: Option<TabActivity>| crate::persistence::Info {
+        id: String::from("hosta"),
+        pid: 1,
+        attached: false,
+        cwd: None,
+        title: String::from("claude"),
+        icon: Some(String::from("claude")),
+        activity,
+    };
+    rt.update(|s, _| {
+        assert!(s.update_saved_session_icons(&[info(Some(TabActivity::Working(Some(65))))]));
+    });
+    rt.frame(0.0);
+    assert!(
+        has_key(&rt, "sidebar-saved-tab-icon-next-0-progress"),
+        "saved rows render live host progress"
+    );
+    let label = tab_status_label(&rt, "sidebar-saved-tab-next-0").unwrap_or_default();
+    assert!(label.contains("Working, 65%"), "saved label: {label}");
+
+    rt.update(|s, _| {
+        assert!(s.update_saved_session_icons(&[info(Some(TabActivity::Done))]));
+    });
+    rt.frame(0.0);
+    assert!(has_key(&rt, "sidebar-saved-tab-icon-next-0-done"));
+
+    // Hosts that stop reporting — or legacy hosts without the field — clear the marker.
+    rt.update(|s, _| {
+        assert!(s.update_saved_session_icons(&[info(None)]));
+    });
+    rt.frame(0.0);
+    assert!(!has_key(&rt, "sidebar-saved-tab-icon-next-0-done"));
+    assert!(!has_key(&rt, "sidebar-saved-tab-icon-next-0-progress"));
+}
+
+#[test]
+fn legacy_host_info_without_activity_deserializes() {
+    let legacy = serde_json::json!({
+        "id": "abc",
+        "pid": 42,
+        "attached": false,
+        "cwd": null,
+        "title": "shell",
+    });
+    let info: crate::persistence::Info = serde_json::from_value(legacy).expect("legacy info");
+    assert_eq!(info.activity, None);
+    assert_eq!(info.icon, None);
 }
