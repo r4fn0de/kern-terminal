@@ -17,6 +17,14 @@ static BELL_ICON: Icon = ui_svg!("bell", "bell.svg");
 static COMMAND_ICON: Icon = ui_svg!("command", "command.svg");
 static PUZZLE_ICON: Icon = ui_svg!("puzzle", "puzzle.svg");
 static PIN_ICON: Icon = ui_svg!("pin", "pin.svg");
+static ARROW_UP_ICON: Icon = ui_svg!("arrow-up", "arrow-up.svg");
+static STOP_ICON: Icon = ui_svg!("stop", "stop.svg");
+static CHECK_ICON: Icon = ui_svg!("check", "check.svg");
+static FILE_ICON: Icon = ui_svg!("file", "file.svg");
+static PENCIL_ICON: Icon = ui_svg!("pencil", "pencil.svg");
+static SEARCH_ICON: Icon = ui_svg!("search", "search.svg");
+static GLOBE_ICON: Icon = ui_svg!("globe", "globe.svg");
+static SPARKLE_ICON: Icon = ui_svg!("sparkle", "sparkle.svg");
 
 fn ui_icon(svg: &'static Icon, size: f32, color: Color) -> El {
     icon(svg, size).color(color).a11y_hidden()
@@ -66,6 +74,38 @@ pub(crate) fn pin_icon(size: f32, color: Color) -> El {
     ui_icon(&PIN_ICON, size, color)
 }
 
+pub(crate) fn arrow_up_icon(size: f32, color: Color) -> El {
+    ui_icon(&ARROW_UP_ICON, size, color)
+}
+
+pub(crate) fn stop_icon(size: f32, color: Color) -> El {
+    ui_icon(&STOP_ICON, size, color)
+}
+
+pub(crate) fn check_icon(size: f32, color: Color) -> El {
+    ui_icon(&CHECK_ICON, size, color)
+}
+
+pub(crate) fn file_icon(size: f32, color: Color) -> El {
+    ui_icon(&FILE_ICON, size, color)
+}
+
+pub(crate) fn pencil_icon(size: f32, color: Color) -> El {
+    ui_icon(&PENCIL_ICON, size, color)
+}
+
+pub(crate) fn search_icon(size: f32, color: Color) -> El {
+    ui_icon(&SEARCH_ICON, size, color)
+}
+
+pub(crate) fn globe_icon(size: f32, color: Color) -> El {
+    ui_icon(&GLOBE_ICON, size, color)
+}
+
+pub(crate) fn sparkle_icon(size: f32, color: Color) -> El {
+    ui_icon(&SPARKLE_ICON, size, color)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -84,6 +124,14 @@ mod tests {
             &COMMAND_ICON,
             &PUZZLE_ICON,
             &PIN_ICON,
+            &ARROW_UP_ICON,
+            &STOP_ICON,
+            &CHECK_ICON,
+            &FILE_ICON,
+            &PENCIL_ICON,
+            &SEARCH_ICON,
+            &GLOBE_ICON,
+            &SPARKLE_ICON,
         ] {
             assert!(icon.view_box().is_some(), "{} has no viewBox", icon.name);
             assert!(

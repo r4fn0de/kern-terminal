@@ -3,6 +3,7 @@
 //! `session` owns a shell's pty and the terminal that interprets it, `screen` is the owned copy
 //! of what the terminal shows. The app shell is split into state, input, theme, and UI modules.
 
+mod agent_chat;
 mod config;
 mod fsutil;
 mod git_status;

@@ -539,6 +539,73 @@ fn plugin_modal_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     true
 }
 
+/// Keyboard routing for the plugin side panel: Escape closes it, and while it has
+/// an input row, typing edits it and Enter submits. Everything else falls through
+/// to the terminal, so a read-only panel never steals the keys.
+fn plugin_panel_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let Some(panel) = &s.plugin_panel else {
+        return false;
+    };
+    // A passive panel never takes keys: the agent's own TUI keeps them until the
+    // user clicks the input row.
+    if !panel.focused {
+        return false;
+    }
+    let has_input = panel.spec.has_input();
+    match &ev.key {
+        Key::Escape => {
+            s.fire_panel_callback("close", serde_json::Value::Null, tx);
+        }
+        Key::Enter if has_input => {
+            let text = s
+                .plugin_panel
+                .as_ref()
+                .map(|panel| panel.input.clone())
+                .unwrap_or_default();
+            s.fire_panel_callback("submit", serde_json::json!({ "text": text }), tx);
+        }
+        Key::Backspace if has_input => {
+            if let Some(panel) = &mut s.plugin_panel {
+                panel.input.pop();
+            }
+        }
+        Key::Text(text) if has_input && !ev.mods.cmd => {
+            if let Some(panel) = &mut s.plugin_panel {
+                panel.input.push_str(text);
+            }
+        }
+        _ => return false,
+    }
+    true
+}
+
+/// The native agent chat owns the keyboard while it is open: plain keys edit the
+/// composer, Enter sends, Escape closes. Command shortcuts stay global.
+fn agent_chat_key(s: &mut State, ev: &KeyEvent) -> bool {
+    if ev.mods.cmd {
+        return false;
+    }
+    if ev.mods.ctrl && matches!(&ev.key, Key::Text(text) if text == "c") {
+        if let Some(chat) = &mut s.agent_chat {
+            chat.cancel();
+        }
+        return true;
+    }
+    if matches!(&ev.key, Key::Escape) {
+        s.agent_chat = None;
+        return true;
+    }
+    if matches!(&ev.key, Key::Enter) && !ev.mods.shift {
+        if let Some(chat) = &mut s.agent_chat {
+            chat.submit();
+        }
+        return true;
+    }
+    // Everything else belongs to the focused composer field (caret, selection, paste,
+    // undo, Shift+Return newline).
+    false
+}
+
 pub(crate) fn mouse_button(button: PointerButton) -> Option<ghostty_vt::mouse::Button> {
     match button {
         PointerButton::Primary => Some(ghostty_vt::mouse::Button::Left),
@@ -734,6 +801,16 @@ pub(crate) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.plugin_modal.is_some() {
         plugin_modal_key(s, ev, tx);
         return true;
+    }
+    if s.plugin_panel.is_some() && plugin_panel_key(s, ev, tx) {
+        return true;
+    }
+    if s.chat_for_pane(s.active).is_some() {
+        if agent_chat_key(s, ev) {
+            return true;
+        }
+        // Keys the chat doesn't settle belong to the focused composer field, not the shell.
+        return false;
     }
     if s.search.is_some() && !ev.mods.cmd {
         match &ev.key {

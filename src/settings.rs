@@ -39,10 +39,11 @@ pub enum SettingsSection {
     Notifications,
     Shortcuts,
     Plugins,
+    Agents,
 }
 
 impl SettingsSection {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::General,
         Self::Appearance,
         Self::Typography,
@@ -50,6 +51,7 @@ impl SettingsSection {
         Self::Shortcuts,
         Self::Notifications,
         Self::Plugins,
+        Self::Agents,
     ];
 
     fn title(self) -> &'static str {
@@ -61,6 +63,7 @@ impl SettingsSection {
             Self::Notifications => "Notifications",
             Self::Shortcuts => "Shortcuts",
             Self::Plugins => "Plugins",
+            Self::Agents => "Agents",
         }
     }
 
@@ -73,6 +76,7 @@ impl SettingsSection {
             Self::Notifications => "notifications",
             Self::Shortcuts => "shortcuts",
             Self::Plugins => "plugins",
+            Self::Agents => "agents",
         }
     }
 }
@@ -103,6 +107,7 @@ enum ControlKind {
     ScrollbackBytes,
     ScrollbackLines,
     ScrollbackCompression,
+    AgentLaunch,
 }
 
 struct RowSpec {
@@ -307,6 +312,14 @@ const ROWS: &[RowSpec] = &[
         description: "Reduce memory use when the terminal is idle",
         control: ControlKind::ScrollbackCompression,
     },
+    RowSpec {
+        section: SettingsSection::Agents,
+        card: "Coding agents",
+        key: "agent-launch",
+        title: "Start agents in",
+        description: "Open coding agents in the native chat GUI or their terminal TUI. kern acp <agent> always opens the chat.",
+        control: ControlKind::AgentLaunch,
+    },
 ];
 
 fn row_matches(spec: &RowSpec, query: &str, s: &State) -> bool {
@@ -345,6 +358,7 @@ fn badge(section: SettingsSection, dark: bool) -> El {
         SettingsSection::Shortcuts => (color([39, 41, 48]), Color::WHITE),
         SettingsSection::Notifications => (color([245, 168, 48]), color([35, 23, 10])),
         SettingsSection::Plugins => (color([198, 71, 65]), Color::WHITE),
+        SettingsSection::Agents => (color([142, 88, 220]), Color::WHITE),
     };
     let light = matches!(
         section,
@@ -365,6 +379,7 @@ fn badge(section: SettingsSection, dark: bool) -> El {
         SettingsSection::Notifications => bell_icon(12.5, ink),
         SettingsSection::Shortcuts => command_icon(12.5, ink),
         SettingsSection::Plugins => puzzle_icon(12.5, ink),
+        SettingsSection::Agents => command_icon(12.5, ink),
     })
     .a11y_hidden()
 }
@@ -716,6 +731,16 @@ fn control_for(spec: &RowSpec, s: &State, k: &Kit) -> El {
                         _ => TabLayout::Sidebar,
                     };
                     s.set_tab_layout(layout, tx);
+                })
+                .build(k)
+        }
+        ControlKind::AgentLaunch => {
+            let index = if s.config.agents_as_chat { 0 } else { 1 };
+            SegmentedControl::new(&["Native chat", "Terminal TUI"], Some(index))
+                .label("Start agents in")
+                .fit()
+                .on_pick(|s: &mut State, index, _tx| {
+                    s.update_config(|config| config.agents_as_chat = index == 0);
                 })
                 .build(k)
         }
@@ -1660,6 +1685,9 @@ fn plugins_content(s: &State, k: &Kit) -> Vec<El> {
                     open_folder_button()
                         .on_press(|_s: &mut State| {
                             if let Some(dir) = crate::plugins::manifest::plugins_dir() {
+                                // The folder is created on first use: revealing a missing
+                                // one would only make the file manager complain.
+                                let _ = crate::fsutil::ensure_private_dir(&dir);
                                 crate::platform::open_path(&dir.to_string_lossy());
                             }
                         })
@@ -1820,6 +1848,14 @@ fn section_content(s: &State, k: &Kit) -> Vec<El> {
         )],
         SettingsSection::Shortcuts => shortcuts_content(k),
         SettingsSection::Plugins => plugins_content(s, k),
+        SettingsSection::Agents => vec![specs_card(
+            "agents-launch",
+            "Coding agents",
+            SettingsSection::Agents,
+            "Coding agents",
+            s,
+            k,
+        )],
     }
 }
 

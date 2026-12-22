@@ -10,8 +10,8 @@ use rune_kit::Kit;
 use crate::pane_layout::{Axis, Layout, SEPARATOR};
 use crate::state::State;
 use crate::theme::{ChromePalette, Colors};
+use crate::ui::agent_chat::pane_body;
 use crate::ui::pane_card::pane_card;
-use crate::ui::terminal::pane_grid;
 
 #[derive(Default)]
 struct Placement {
@@ -177,14 +177,14 @@ pub(crate) fn pane_strip(s: &State, k: &Kit, colors: Colors, pal: ChromePalette)
     let group = s.active_group();
     let indexes = s.group_local_indexes(group);
     if indexes.len() == 1 {
-        return tab_switch_root(s, panes_root().child(pane_grid(s, indexes[0], k, colors)));
+        return tab_switch_root(s, panes_root().child(pane_body(s, indexes[0], k, colors)));
     }
 
     let layout = s.layout_for_group(group);
     let zoom = (s.zoomed == Some(s.active))
         .then(|| indexes.iter().position(|index| *index == s.active))
         .flatten();
-    let [width, height] = s.pane_area;
+    let [_, _, width, height] = s.pane_area;
     let mut placement = Placement::default();
     if width > 0.0 && height > 0.0 {
         place_node(

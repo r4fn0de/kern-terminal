@@ -330,6 +330,53 @@ pub(crate) fn spec() -> AppSpec<State> {
                 s.select_group(0);
                 s.refresh();
             }),
+            ("plugin-panel", |s: &mut State| {
+                s.pane_mut().session.feed_demo();
+                s.plugin_panel = Some(crate::plugins::PluginPanelState::new(
+                    crate::plugins::PanelSpec {
+                        id: String::from("demo"),
+                        plugin: String::from("agent-console"),
+                        title: String::from("Pi · pane 0"),
+                        lines: vec![
+                            crate::plugins::PanelLine {
+                                text: String::from("Pi · pane 0"),
+                                role: String::from("note"),
+                                ..crate::plugins::PanelLine::default()
+                            },
+                            crate::plugins::PanelLine {
+                                text: String::from("fix the failing test in sidebar.rs"),
+                                role: String::from("user"),
+                                ..crate::plugins::PanelLine::default()
+                            },
+                            crate::plugins::PanelLine {
+                                text: String::from("Reading src/tests/sidebar.rs"),
+                                role: String::from("status"),
+                                tone: String::from("info"),
+                                badge: String::from("Working 42%"),
+                                streaming: false,
+                            },
+                            crate::plugins::PanelLine {
+                                text: String::from("The assertion counted the cwd suffix twice."),
+                                streaming: true,
+                                ..crate::plugins::PanelLine::default()
+                            },
+                            crate::plugins::PanelLine {
+                                text: String::from("Tests pass - 419 green."),
+                                role: String::from("status"),
+                                tone: String::from("success"),
+                                badge: String::from("Done"),
+                                streaming: false,
+                            },
+                        ],
+                        mode: String::from("frame"),
+                        placeholder: String::from("Ask Pi, Enter sends…"),
+                        hint: String::from("Enter sends · Esc closes"),
+                        input: String::from("ship it"),
+                        ..crate::plugins::PanelSpec::default()
+                    },
+                ));
+                s.refresh();
+            }),
             ("pi-footer", |s: &mut State| {
                 let session = &mut s.pane_mut().session;
                 session.resize(200, 50, 8, 17);

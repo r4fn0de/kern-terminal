@@ -12,6 +12,7 @@ Subscribe with `kern.events.on(name, fn) -> sub_id`, unsubscribe with
 | `cwd_change`     | the shell's working directory changes             | `{ pane, tab, cwd }` |
 | `bell`           | the terminal rings the bell                       | `{ pane, tab }` |
 | `prompt_start`   | a shell prompt is about to be drawn               | `{ pane, tab }` |
+| `command_start`  | a shell command started (OSC 133;C)               | `{ pane, tab, command, cwd }` |
 | `tab_open`       | a tab is created                                  | `{ id }` |
 | `tab_close`      | a tab is closed                                   | `{ id }` |
 | `pane_focus`     | focus moves to another pane                       | `{ pane, tab }` |
@@ -71,6 +72,49 @@ kern.ui.open_modal({
 
 In a `list` modal the user can type to filter, `↑`/`↓` to move, `Enter` or click
 to select. In an `input` modal typing goes to the field and `Enter` submits.
+
+## Persistent panels
+
+`kern.ui.open_panel(spec)` docks a right-side panel that stays open while you
+keep working: a transcript the plugin can keep appending to, plus an optional
+input row. One panel at a time - opening replaces - and `Esc` closes it, firing
+`on_close`.
+
+```lua
+kern.ui.open_panel({
+    id = "chat", title = "Codex · pane 0",
+    lines = {
+        { text = "Codex · pane 0", role = "note" },
+        { text = "Installing dependencies", role = "status",
+          tone = "info", badge = "Running" },
+        "plain agent prose",                      -- a bare string is an agent line
+        { text = "fix the failing test", role = "user" },
+    },
+    placeholder = "Ask Codex…",                   -- omit for a read-only panel
+    hint = "Enter sends · Esc closes",
+    on_submit = function(e) end, -- e.text; the input clears and the panel stays
+    on_close = function() end,
+})
+
+-- Stream more entries in without reopening:
+kern.ui.update_panel({ title = "Codex · Working", append = { "compiling…" } })
+kern.ui.update_panel({ lines = { { text = "replaces everything", role = "note" } } })
+kern.ui.close_panel()
+```
+
+An entry's `role` styles it: `agent` (default prose), `user` (a bubble),
+`status` (a card with a pill showing `badge` in the `tone` color: `neutral`,
+`info`, `success`, `warning` or `danger`) or `note` (small muted text).
+`streaming = true` marks a live entry with a trailing caret until it settles.
+
+`mode = "frame"` makes the panel fill the content area instead of docking on the
+right - the shape for a chat that replaces the terminal view. `passive = true`
+keeps the keyboard in the terminal until the user clicks the input row, so a
+panel opened by an event never steals keys from a running TUI.
+
+While the panel has an input row, typing edits it and `Enter` submits.
+Everything else - and the whole keyboard when the panel is read-only or
+passive - still goes to the terminal.
 
 ## Badges
 

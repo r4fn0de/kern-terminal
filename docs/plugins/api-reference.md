@@ -96,6 +96,12 @@ kern.panes.paste(pane, "multi\nline")      -- pty.write
 local screen = kern.panes.screen_text(pane) -- pty.read → string or nil
 local sel = kern.panes.selection(pane)      -- pty.read → string or nil
 local cwd = kern.panes.cwd(pane)            -- pty.read → string or nil
+local activity = kern.panes.activity(pane)
+-- { state = "working"|"done"|"blocked"|"error"|"paused"|"idle",
+--   progress = 42,          -- only when the program reported a percentage
+--   heuristic = false }     -- true when inferred from output recency
+local program = kern.panes.program_status(pane)
+-- { state = "Waiting for answer", app = "pi", title = "…", msg = "…" } or nil
 ```
 
 `send_text` writes raw bytes to the PTY (include `\n` to execute);
@@ -142,6 +148,9 @@ kern.ui.clear_status("clock")
 kern.ui.open_palette()
 kern.ui.open_modal({ … })    -- see events-and-ui.md
 kern.ui.close_modal()
+kern.ui.open_panel({ … })    -- see events-and-ui.md
+kern.ui.update_panel({ title = "…", lines = { … }, append = { … } })
+kern.ui.close_panel()
 
 -- Callback-shaped sugar over open_modal:
 kern.ui.input({ title = "Rename", value = "old" }, function(e) end) -- e.text
@@ -266,12 +275,25 @@ kern.process.exec("git", { "status", "--porcelain" },
     function(result)
         -- result = { ok, stdout, stderr, code }
     end)
+
+-- A long-running child you keep talking to (an ACP agent, a REPL):
+local handle = kern.process.spawn("omp", { "acp" }, { cwd = "/repo" }, {
+    on_line = function(e) end,   -- e = { handle, stream, line }; stream is
+                                -- "stdout" or "stderr", one line at a time
+    on_exit = function(e) end,   -- e = { handle, code }; runs after every line
+})
+kern.process.write(handle, '{"jsonrpc":"2.0","id":0,"method":"initialize"}\n')
+kern.process.close_stdin(handle) -- the child sees EOF
+kern.process.kill(handle)
 ```
 
-Requires `process.exec`. Runs off the UI thread; the callback fires on the main
-loop. Default timeout is 15 s (minimum 100 ms); a timeout kills the process and
-yields `ok = false` with `stderr = "process timed out"`. `ok` is the exit
-status, so a non-zero exit means `ok = false` with output intact.
+All of these require `process.exec`. `exec` runs off the UI thread; its
+callback fires on the main loop with a 15 s default timeout (minimum 100 ms).
+A timeout kills the process and yields `ok = false` with
+`stderr = "process timed out"`; `ok` is the exit status, so a non-zero exit
+means `ok = false` with output intact. `spawn`'s reader threads deliver lines
+through the same callback queue, so the exit callback never overtakes output.
+A spawned child is killed when its plugin unloads.
 
 ## kern.http
 
@@ -295,6 +317,7 @@ on transport errors `status` is 0 and `error` describes the failure.
 ```lua
 local text = kern.json.encode({ a = 1 })   -- '{"a":1}'
 local value = kern.json.decode(text)       -- table
+local empty = kern.json.array({})          -- encodes as [], not {}
 ```
 
 `decode` raises on invalid JSON, so wrap it in `pcall` for untrusted input.

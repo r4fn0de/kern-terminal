@@ -16,7 +16,7 @@ path = "src/main.rs"
 # Pinned rev: 4cf9d2201b137a9994f862c0a5cde07509069e94 (dev, 2026-12-15).
 [dependencies]
 rune = { git = "https://github.com/anomalyco/rune", rev = "4cf9d2201b137a9994f862c0a5cde07509069e94" }
-rune-kit = { git = "https://github.com/anomalyco/rune", rev = "4cf9d2201b137a9994f862c0a5cde07509069e94" }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "4cf9d2201b137a9994f862c0a5cde07509069e94", features = ["markdown"] }
 ghostty-vt = { version = "0.9", features = ["png"] }
 portable-pty = "0.9"
 libc = "0.2"

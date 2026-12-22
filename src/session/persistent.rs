@@ -219,6 +219,7 @@ impl Session {
             pane,
             cwd: cwd.map(std::path::Path::to_path_buf),
             integration,
+            agents_as_chat: self.agents_as_chat,
             size: GridSize {
                 cols: self.cols,
                 rows: self.rows,

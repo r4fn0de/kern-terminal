@@ -316,6 +316,457 @@ fn grok_agent_host_command_shows_grok_icon_in_all_chrome() {
 }
 
 #[test]
+fn agent_console_tracks_the_supported_agents_and_sends_a_prompt() {
+    let mut rt = configured_runtime();
+    rt.update(|s, tx| {
+        let _ = s.plugins.load_inline(
+            "agent-console",
+            include_str!("../../examples/plugins/agent-console/init.lua"),
+            &[
+                crate::plugins::Permission::Commands,
+                crate::plugins::Permission::Events,
+                crate::plugins::Permission::Keybindings,
+                crate::plugins::Permission::PtyWrite,
+                crate::plugins::Permission::Ui,
+            ],
+        );
+        s.refresh_plugin_snapshot();
+        // Four panes, one per supported agent, each announcing an attention state.
+        for _ in 0..3 {
+            s.split();
+        }
+        for (pane, app, title) in [
+            (0, serde_json::Value::Null, "π - storefront"),
+            (1, serde_json::json!("oh-my-pi"), "omp"),
+            (2, serde_json::json!("codex"), "codex"),
+            (3, serde_json::json!("claude"), "Claude Code"),
+        ] {
+            s.plugins.emit_event(
+                "program_status",
+                serde_json::json!({
+                    "pane": pane, "tab": 0, "state": "Waiting for answer",
+                    "title": title, "app": app, "msg": serde_json::Value::Null,
+                }),
+            );
+        }
+        let effects = s.plugins.take_effects();
+        s.apply_plugin_effects(effects, tx);
+        s.refresh_plugin_snapshot();
+        s.plugins.run_command("agent-console.open", None);
+        let effects = s.plugins.take_effects();
+        s.apply_plugin_effects(effects, tx);
+    });
+    rt.frame(0.0);
+    assert_eq!(
+        rt.state
+            .plugins
+            .header_badges()
+            .first()
+            .map(|(_, badge)| badge.text.as_str()),
+        Some("4 agents"),
+        "every supported agent counts toward the badge"
+    );
+    let items = rt
+        .state
+        .plugin_modal
+        .as_ref()
+        .expect("console modal")
+        .spec
+        .items
+        .clone();
+    for agent in ["Pi", "OMP", "Codex", "Claude Code"] {
+        assert!(
+            items.iter().any(|item| item.contains(agent)),
+            "{agent} listed: {items:?}"
+        );
+    }
+
+    // Pick the first agent (Pi, pane 0): its chat panel docks with the transcript.
+    rt.key(bare_key(Key::Enter));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.plugin_modal.is_none(), "the list closes on select");
+    assert!(rt.find("plugin-panel").is_some(), "the chat panel opens");
+    for key in [text_key("h"), text_key("i")] {
+        rt.key(key);
+    }
+    rt.key(bare_key(Key::Enter));
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.state.panes[0]
+            .session
+            .written
+            .iter()
+            .any(|bytes| bytes == b"hi\n"),
+        "the message reaches the agent's pty: {:?}",
+        rt.state.panes[0].session.written
+    );
+    let lines = &rt
+        .state
+        .plugin_panel
+        .as_ref()
+        .expect("chat panel")
+        .spec
+        .lines;
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.text == "hi" && line.role == "user"),
+        "the sent message joins the transcript as a user entry: {lines:?}"
+    );
+}
+
+#[test]
+fn panes_activity_and_program_status_are_readable_from_lua() {
+    let mut rt = configured_runtime();
+    rt.update(|s, _| {
+        let _ = s.plugins.load_inline(
+            "status-demo",
+            r#"
+            kern.commands.register({ id = "st.read", title = "Read", run = function()
+                local activity = kern.panes.activity(0)
+                local program = kern.panes.program_status(0)
+                kern.log.info("activity:" .. tostring(activity and activity.state)
+                    .. ":" .. tostring(activity and activity.progress))
+                kern.log.info("program:" .. tostring(program and program.state)
+                    .. ":" .. tostring(program and program.app))
+            end })
+            "#,
+            &[crate::plugins::Permission::Commands],
+        );
+        // The pane reports working with real progress.
+        s.pane_mut()
+            .session
+            .feed(b"\x1b]7501;state=working:progress=42:app=pi\x07");
+        s.pane_mut().session.flush_events_for_test();
+        s.refresh_plugin_snapshot();
+        s.plugins.run_command("st.read", None);
+    });
+    rt.frame(0.0);
+    let logs = rt.state.plugins.logs("status-demo");
+    assert!(
+        logs.iter()
+            .any(|entry| entry.message == "activity:working:42"),
+        "activity carries state and progress: {logs:?}"
+    );
+    assert!(
+        logs.iter()
+            .any(|entry| entry.message == "program:Working:pi"),
+        "program status carries its label and identity: {logs:?}"
+    );
+}
+
+#[test]
+fn plugin_panel_streams_lines_submits_and_closes() {
+    let mut rt = configured_runtime();
+    rt.update(|s, tx| {
+        let _ = s.plugins.load_inline(
+            "panel-demo",
+            r#"
+            kern.commands.register({ id = "p.open", title = "Open Panel", run = function()
+                kern.ui.open_panel({
+                    id = "chat", title = "Chat",
+                    lines = {
+                        "first",
+                        { text = "card", role = "status", tone = "info", badge = "Running" },
+                        { text = "live", streaming = true },
+                    },
+                    placeholder = "Type…",
+                    hint = "Enter sends",
+                    on_submit = function(e) kern.log.info("submit:" .. tostring(e.text)) end,
+                    on_close = function() kern.log.info("closed") end,
+                })
+            end })
+            kern.commands.register({ id = "p.append", title = "Append", run = function()
+                kern.ui.update_panel({ title = "Chat 2", append = { "second" } })
+            end })
+            "#,
+            &[
+                crate::plugins::Permission::Commands,
+                crate::plugins::Permission::Ui,
+            ],
+        );
+        s.refresh_plugin_snapshot();
+        s.plugins.run_command("p.open", None);
+        let effects = s.plugins.take_effects();
+        s.apply_plugin_effects(effects, tx);
+    });
+    rt.frame(0.0);
+    assert!(rt.find("plugin-panel").is_some(), "the panel renders");
+    assert!(rt.find("plugin-panel-line-0").is_some());
+    assert!(
+        rt.find("plugin-panel-line-1").is_some(),
+        "a structured status entry renders too"
+    );
+    assert!(rt.find("plugin-panel-input").is_some());
+    assert!(rt.find("plugin-panel-hint").is_some());
+    assert!(
+        rt.elements()
+            .into_iter()
+            .any(|element| element.text.as_deref() == Some("live▍")),
+        "a streaming entry shows its caret"
+    );
+
+    // The plugin streams another line without reopening the panel.
+    rt.update(|s, tx| {
+        s.plugins.run_command("p.append", None);
+        let effects = s.plugins.take_effects();
+        s.apply_plugin_effects(effects, tx);
+    });
+    rt.frame(0.0);
+    assert!(
+        rt.find("plugin-panel-line-1").is_some(),
+        "the appended line renders"
+    );
+    assert_eq!(
+        rt.state
+            .plugin_panel
+            .as_ref()
+            .map(|panel| panel.spec.title.as_str()),
+        Some("Chat 2"),
+        "the title updates in place"
+    );
+
+    // Typing edits the input; Enter submits and keeps the panel open.
+    for key in [text_key("h"), text_key("i")] {
+        rt.key(key);
+    }
+    rt.key(bare_key(Key::Enter));
+    rt.frame(1.0 / 60.0);
+    let logs = rt.state.plugins.logs("panel-demo");
+    assert!(
+        logs.iter().any(|entry| entry.message == "submit:hi"),
+        "the submit callback got the typed text: {logs:?}"
+    );
+    assert!(rt.state.plugin_panel.is_some(), "submit keeps the panel");
+    assert_eq!(
+        rt.state
+            .plugin_panel
+            .as_ref()
+            .map(|panel| panel.input.as_str()),
+        Some(""),
+        "the input clears after submit"
+    );
+
+    // Escape closes it and fires on_close.
+    rt.key(bare_key(Key::Escape));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.plugin_panel.is_none(), "Escape closes the panel");
+    assert!(
+        rt.state
+            .plugins
+            .logs("panel-demo")
+            .iter()
+            .any(|entry| entry.message == "closed"),
+        "the close callback fired"
+    );
+}
+
+#[test]
+fn streaming_process_delivers_lines_and_exit() {
+    let mut rt = configured_runtime();
+    rt.update(|s, _| {
+        let _ = s.plugins.load_inline(
+            "stream-demo",
+            r#"
+            kern.commands.register({ id = "sp.run", title = "Spawn", run = function()
+                local handle = kern.process.spawn("sh", {
+                    "-c", "read line; echo got:$line; echo oops >&2; exit 3",
+                }, nil, {
+                    on_line = function(e)
+                        kern.log.info("line:" .. e.stream .. ":" .. e.line)
+                    end,
+                    on_exit = function(e)
+                        kern.log.info("exit:" .. tostring(e.code))
+                    end,
+                })
+                kern.log.info("handle:" .. tostring(handle))
+                kern.process.write(handle, "hello\n")
+            end })
+            "#,
+            &[
+                crate::plugins::Permission::Commands,
+                crate::plugins::Permission::ProcessExec,
+            ],
+        );
+        s.refresh_plugin_snapshot();
+        s.plugins.run_command("sp.run", None);
+    });
+    // Frames drive poll(), which folds the reader threads' events back into Lua.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while std::time::Instant::now() < deadline {
+        rt.frame(1.0 / 60.0);
+        if rt
+            .state
+            .plugins
+            .logs("stream-demo")
+            .iter()
+            .any(|entry| entry.message == "exit:3")
+        {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let logs = rt.state.plugins.logs("stream-demo");
+    assert!(
+        logs.iter()
+            .any(|entry| entry.message == "line:stdout:got:hello"),
+        "stdout lines stream to Lua: {logs:?}"
+    );
+    assert!(
+        logs.iter().any(|entry| entry.message == "line:stderr:oops"),
+        "stderr lines stream too: {logs:?}"
+    );
+    assert!(
+        logs.iter().any(|entry| entry.message == "exit:3"),
+        "the exit callback runs with the code: {logs:?}"
+    );
+}
+
+#[test]
+fn passive_frame_panel_keeps_the_keyboard_until_clicked() {
+    let mut rt = configured_runtime();
+    rt.update(|s, tx| {
+        let _ = s.plugins.load_inline(
+            "frame-demo",
+            r#"
+            kern.commands.register({ id = "f.open", title = "Open", run = function()
+                kern.ui.open_panel({
+                    id = "frame", title = "Frame", mode = "frame", passive = true,
+                    lines = { "hello" }, placeholder = "Type…",
+                })
+            end })
+            "#,
+            &[
+                crate::plugins::Permission::Commands,
+                crate::plugins::Permission::Ui,
+            ],
+        );
+        s.refresh_plugin_snapshot();
+        s.plugins.run_command("f.open", None);
+        let effects = s.plugins.take_effects();
+        s.apply_plugin_effects(effects, tx);
+    });
+    // The pane region reports itself on layout, one frame after the open.
+    rt.frame(0.0);
+    rt.frame(1.0 / 60.0);
+    assert!(rt.find("plugin-panel").is_some());
+    let rect = element_rect(&rt, "plugin-panel");
+    let pane = rt.state.pane_area;
+    assert!(
+        (rect[2] - (pane[2] - 12.0)).abs() < 1.0,
+        "frame mode fills the terminal frame, not the window: {rect:?} vs {pane:?}"
+    );
+    assert!(
+        rect[0] >= pane[0] && rect[2] < 900.0,
+        "the sidebar stays outside the chat: {rect:?}"
+    );
+
+    // Passive: typing reaches the terminal, not the panel's input.
+    rt.key(text_key("a"));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.state
+            .plugin_panel
+            .as_ref()
+            .map(|panel| panel.input.as_str()),
+        Some(""),
+        "a passive panel never takes keys"
+    );
+    assert!(
+        rt.state
+            .pane()
+            .session
+            .written
+            .iter()
+            .any(|bytes| bytes == b"a"),
+        "the terminal keeps the key"
+    );
+
+    // A click on the input row focuses it; from then on typing edits it.
+    let (x, y) = rt.find("plugin-panel-input").expect("input row");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1.0 / 60.0);
+    rt.key(text_key("b"));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.state
+            .plugin_panel
+            .as_ref()
+            .map(|panel| panel.input.as_str()),
+        Some("b"),
+        "the clicked panel takes the key"
+    );
+}
+
+#[test]
+fn acp_chat_connects_to_a_real_agent_when_available() {
+    if std::process::Command::new("omp")
+        .arg("--version")
+        .output()
+        .map(|out| !out.status.success())
+        .unwrap_or(true)
+    {
+        eprintln!("omp is not installed: the ACP chat path is not exercised");
+        return;
+    }
+    let mut rt = configured_runtime();
+    rt.update(|s, tx| {
+        let _ = s.plugins.load_inline(
+            "agent-console",
+            include_str!("../../examples/plugins/agent-console/init.lua"),
+            &[
+                crate::plugins::Permission::Commands,
+                crate::plugins::Permission::Events,
+                crate::plugins::Permission::Keybindings,
+                crate::plugins::Permission::ProcessExec,
+                crate::plugins::Permission::PtyRead,
+                crate::plugins::Permission::PtyWrite,
+                crate::plugins::Permission::Ui,
+            ],
+        );
+        s.pane_mut().title = String::from("omp");
+        s.pane_mut().session.title = String::from("omp");
+        // ACP needs an absolute cwd, which the pane reports through OSC 7.
+        s.pane_mut().session.feed(b"\x1b]7;file:///tmp\x07");
+        s.pane_mut().session.flush_events_for_test();
+        s.refresh_plugin_snapshot();
+        // Starting the agent command opens its chat by itself.
+        s.plugins.emit_event(
+            "command_start",
+            serde_json::json!({ "pane": 0, "tab": 0, "command": "omp", "cwd": "/tmp" }),
+        );
+        let effects = s.plugins.take_effects();
+        s.apply_plugin_effects(effects, tx);
+    });
+    rt.frame(0.0);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let mut ready = false;
+    while std::time::Instant::now() < deadline {
+        rt.frame(1.0 / 60.0);
+        if let Some(panel) = &rt.state.plugin_panel {
+            ready = panel.spec.lines.iter().any(|line| line.badge == "Ready");
+            if ready {
+                break;
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(
+        ready,
+        "the ACP handshake reached Ready: {:?}",
+        rt.state
+            .plugin_panel
+            .as_ref()
+            .map(|panel| panel.spec.lines.clone())
+    );
+    // Escape ends the session and closes the panel.
+    rt.key(bare_key(Key::Escape));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.plugin_panel.is_none(), "Escape closes the chat");
+}
+
+#[test]
 fn plugin_status_bar_renders_left_and_right_items() {
     use crate::plugins::StatusItem;
     let state = State::new();

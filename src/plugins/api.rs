@@ -6,6 +6,7 @@
 //! `u64` ids, so registration state stays `Copy`-friendly and immune to ownership issues.
 
 use std::cell::RefCell;
+use std::io::Write as _;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::mpsc::Sender;
@@ -16,9 +17,10 @@ use rune::Waker;
 use super::permissions::{Permission, PermissionGuard};
 use super::runtime::CALLBACK_TABLE;
 use super::{
-    AppIconReg, ContextSnapshot, EventSub, HeaderBadge, HostEffect, KeyBinding, KeymapTarget,
-    LinkMatcher, LogLevel, ModalSpec, PluginAsyncEvent, PluginCommand, PluginId, PluginKeymap,
-    PluginShared, SidebarBadge, StatusItem, TimerEntry, valid_mode_name,
+    AppIconReg, ChildProcess, ContextSnapshot, EventSub, HeaderBadge, HostEffect, KeyBinding,
+    KeymapTarget, LinkMatcher, LogLevel, ModalSpec, PanelLine, PanelPatch, PanelSpec,
+    PluginAsyncEvent, PluginCommand, PluginId, PluginKeymap, PluginShared, SidebarBadge,
+    StatusItem, TimerEntry, valid_mode_name,
 };
 
 pub struct ApiContext {
@@ -132,6 +134,32 @@ fn table_strings(table: &Table, key: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// One panel transcript array: each entry is a bare string or a table with
+/// `text`, `role` (`agent`/`user`/`status`/`note`) and `tone`.
+fn panel_lines(value: Option<Table>) -> mlua::Result<Vec<PanelLine>> {
+    let mut lines = Vec::new();
+    let Some(list) = value else {
+        return Ok(lines);
+    };
+    for entry in list.sequence_values::<Value>() {
+        match entry? {
+            Value::String(text) => lines.push(PanelLine {
+                text: text.to_string_lossy(),
+                ..PanelLine::default()
+            }),
+            Value::Table(spec) => lines.push(PanelLine {
+                text: opt_string(&spec, "text"),
+                role: opt_string(&spec, "role"),
+                tone: opt_string(&spec, "tone"),
+                badge: opt_string(&spec, "badge"),
+                streaming: spec.get::<Option<bool>>("streaming")?.unwrap_or(false),
+            }),
+            _ => {}
+        }
+    }
+    Ok(lines)
+}
+
 fn opt_string(table: &Table, key: &str) -> String {
     table
         .get::<Option<String>>(key)
@@ -224,6 +252,40 @@ fn run_process(
         ),
         Err(err) => (false, String::new(), err.to_string(), -1),
     }
+}
+
+/// Reads one child stream on its own thread: every line becomes a `ProcessLine`
+/// event, and EOF a `ProcessClosed` marker the exit callback waits for.
+fn spawn_reader<R: std::io::Read + Send + 'static>(
+    pipe: R,
+    handle: u64,
+    stream: u8,
+    tx: Sender<PluginAsyncEvent>,
+    waker: Option<rune::Waker>,
+) {
+    std::thread::spawn(move || {
+        let reader = std::io::BufReader::new(pipe);
+        for line in std::io::BufRead::lines(reader) {
+            let Ok(line) = line else { break };
+            if tx
+                .send(PluginAsyncEvent::ProcessLine {
+                    handle,
+                    stream,
+                    line,
+                })
+                .is_err()
+            {
+                return;
+            }
+            if let Some(waker) = &waker {
+                waker();
+            }
+        }
+        let _ = tx.send(PluginAsyncEvent::ProcessClosed { handle, stream });
+        if let Some(waker) = &waker {
+            waker();
+        }
+    });
 }
 
 fn run_http(
@@ -768,6 +830,63 @@ pub fn build_kern_table(lua: &Lua, ctx: &ApiContext) -> mlua::Result<Table> {
     {
         let ctx = ctx.clone();
         panes.set(
+            "activity",
+            lua.create_function(move |lua, pane: usize| {
+                let activity = {
+                    let snapshot = ctx.snapshot.borrow();
+                    snapshot
+                        .panes
+                        .iter()
+                        .find(|info| info.id == pane)
+                        .and_then(|info| info.activity)
+                };
+                let Some(activity) = activity else {
+                    return Ok(single(Value::Nil));
+                };
+                let table = lua.create_table()?;
+                table.set("state", activity.state)?;
+                table.set("heuristic", activity.heuristic)?;
+                if let Some(progress) = activity.progress {
+                    table.set("progress", progress)?;
+                }
+                Ok(single(Value::Table(table)))
+            })?,
+        )?;
+    }
+    {
+        let ctx = ctx.clone();
+        panes.set(
+            "program_status",
+            lua.create_function(move |lua, pane: usize| {
+                let program = {
+                    let snapshot = ctx.snapshot.borrow();
+                    snapshot
+                        .panes
+                        .iter()
+                        .find(|info| info.id == pane)
+                        .and_then(|info| info.program.clone())
+                };
+                let Some(program) = program else {
+                    return Ok(single(Value::Nil));
+                };
+                let table = lua.create_table()?;
+                table.set("state", program.state)?;
+                for (key, value) in [
+                    ("app", program.app),
+                    ("title", program.title),
+                    ("msg", program.msg),
+                ] {
+                    if let Some(value) = value {
+                        table.set(key, value)?;
+                    }
+                }
+                Ok(single(Value::Table(table)))
+            })?,
+        )?;
+    }
+    {
+        let ctx = ctx.clone();
+        panes.set(
             "cwd",
             lua.create_function(move |lua, pane: usize| {
                 if let Some(err) = denied(&ctx, Permission::PtyRead) {
@@ -1057,6 +1176,81 @@ pub fn build_kern_table(lua: &Lua, ctx: &ApiContext) -> mlua::Result<Table> {
             "close_modal",
             lua.create_function(move |_lua, ()| {
                 ctx.effects.borrow_mut().push(HostEffect::CloseModal);
+                Ok(())
+            })?,
+        )?;
+    }
+    {
+        let ctx = ctx.clone();
+        ui.set(
+            "open_panel",
+            lua.create_function(move |lua, spec: Table| {
+                if let Some(err) = denied(&ctx, Permission::Ui) {
+                    return nil_err(lua, &err);
+                }
+                let mut panel = PanelSpec {
+                    plugin: ctx.plugin_id.clone(),
+                    id: opt_string(&spec, "id"),
+                    title: opt_string(&spec, "title"),
+                    lines: panel_lines(spec.get::<Option<Table>>("lines")?)?,
+                    placeholder: opt_string(&spec, "placeholder"),
+                    hint: opt_string(&spec, "hint"),
+                    input: opt_string(&spec, "input"),
+                    passive: spec.get::<Option<bool>>("passive")?.unwrap_or(false),
+                    mode: opt_string(&spec, "mode"),
+                    ..PanelSpec::default()
+                };
+                for key in ["on_submit", "on_close"] {
+                    if let Some(f) = spec.get::<Option<mlua::Function>>(key)? {
+                        let cb = store_fn(lua, &ctx.shared, f)?;
+                        ctx.shared
+                            .borrow_mut()
+                            .callbacks
+                            .insert(cb, ctx.plugin_id.clone());
+                        match key {
+                            "on_submit" => panel.on_submit = Some(cb),
+                            _ => panel.on_close = Some(cb),
+                        }
+                    }
+                }
+                ctx.effects
+                    .borrow_mut()
+                    .push(HostEffect::OpenPanel(Box::new(panel)));
+                Ok(ok_true())
+            })?,
+        )?;
+    }
+    {
+        let ctx = ctx.clone();
+        ui.set(
+            "update_panel",
+            lua.create_function(move |lua, patch: Table| {
+                if let Some(err) = denied(&ctx, Permission::Ui) {
+                    return nil_err(lua, &err);
+                }
+                let lines = match patch.get::<Option<Table>>("lines")? {
+                    Some(list) => Some(panel_lines(Some(list))?),
+                    None => None,
+                };
+                let append = panel_lines(patch.get::<Option<Table>>("append")?)?;
+                ctx.effects
+                    .borrow_mut()
+                    .push(HostEffect::UpdatePanel(PanelPatch {
+                        plugin: ctx.plugin_id.clone(),
+                        title: patch.get::<Option<String>>("title")?,
+                        lines,
+                        append,
+                    }));
+                Ok(ok_true())
+            })?,
+        )?;
+    }
+    {
+        let ctx = ctx.clone();
+        ui.set(
+            "close_panel",
+            lua.create_function(move |_lua, ()| {
+                ctx.effects.borrow_mut().push(HostEffect::ClosePanel);
                 Ok(())
             })?,
         )?;
@@ -1484,6 +1678,160 @@ pub fn build_kern_table(lua: &Lua, ctx: &ApiContext) -> mlua::Result<Table> {
             )?,
         )?;
     }
+    {
+        let ctx = ctx.clone();
+        process.set(
+            "spawn",
+            lua.create_function(
+                move |lua,
+                      (cmd, args, opts, callbacks): (
+                    String,
+                    Option<Table>,
+                    Option<Table>,
+                    Option<Table>,
+                )| {
+                    if let Some(err) = denied(&ctx, Permission::ProcessExec) {
+                        return nil_err(lua, &err);
+                    }
+                    let argv: Vec<String> = args
+                        .map(|table| {
+                            table
+                                .sequence_values::<String>()
+                                .filter_map(Result::ok)
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let cwd = opts
+                        .as_ref()
+                        .and_then(|t| t.get::<Option<String>>("cwd").ok().flatten());
+                    let mut command = std::process::Command::new(&cmd);
+                    command.args(&argv);
+                    if let Some(cwd) = cwd.as_deref() {
+                        command.current_dir(cwd);
+                    }
+                    command
+                        .stdin(std::process::Stdio::piped())
+                        .stdout(std::process::Stdio::piped())
+                        .stderr(std::process::Stdio::piped());
+                    let mut child = match command.spawn() {
+                        Ok(child) => child,
+                        Err(err) => return nil_err(lua, &err.to_string()),
+                    };
+                    let stdout = child.stdout.take();
+                    let stderr = child.stderr.take();
+                    let stdin = child.stdin.take();
+                    let mut on_line = None;
+                    let mut on_exit = None;
+                    for key in ["on_line", "on_exit"] {
+                        if let Some(f) = callbacks
+                            .as_ref()
+                            .and_then(|t| t.get::<Option<mlua::Function>>(key).ok().flatten())
+                        {
+                            let cb = store_fn(lua, &ctx.shared, f)?;
+                            ctx.shared
+                                .borrow_mut()
+                                .callbacks
+                                .insert(cb, ctx.plugin_id.clone());
+                            match key {
+                                "on_line" => on_line = Some(cb),
+                                _ => on_exit = Some(cb),
+                            }
+                        }
+                    }
+                    let handle = ctx.shared.borrow_mut().alloc_id();
+                    let open_streams =
+                        u8::from(stdout.is_some()) | (u8::from(stderr.is_some()) << 1);
+                    ctx.shared.borrow_mut().processes.insert(
+                        handle,
+                        ChildProcess {
+                            plugin: ctx.plugin_id.clone(),
+                            child,
+                            stdin,
+                            on_line,
+                            on_exit,
+                            open_streams,
+                        },
+                    );
+                    // Reader threads deliver every line, then a closed marker: the
+                    // exit callback only runs once both streams are drained.
+                    if let Some(stdout) = stdout {
+                        spawn_reader(stdout, handle, 1, ctx.async_tx.clone(), ctx.waker.clone());
+                    }
+                    if let Some(stderr) = stderr {
+                        spawn_reader(stderr, handle, 2, ctx.async_tx.clone(), ctx.waker.clone());
+                    }
+                    Ok(single(Value::Integer(handle as i64)))
+                },
+            )?,
+        )?;
+    }
+    {
+        let ctx = ctx.clone();
+        process.set(
+            "write",
+            lua.create_function(move |lua, (handle, text): (u64, String)| {
+                if let Some(err) = denied(&ctx, Permission::ProcessExec) {
+                    return nil_err(lua, &err);
+                }
+                let mut shared = ctx.shared.borrow_mut();
+                let Some(entry) = shared.processes.get_mut(&handle) else {
+                    return nil_err(lua, "unknown process handle");
+                };
+                if entry.plugin != ctx.plugin_id {
+                    return nil_err(lua, "unknown process handle");
+                }
+                let Some(stdin) = entry.stdin.as_mut() else {
+                    return nil_err(lua, "the process has no stdin");
+                };
+                match stdin
+                    .write_all(text.as_bytes())
+                    .and_then(|()| stdin.flush())
+                {
+                    Ok(()) => Ok(ok_true()),
+                    Err(err) => nil_err(lua, &err.to_string()),
+                }
+            })?,
+        )?;
+    }
+    {
+        let ctx = ctx.clone();
+        process.set(
+            "close_stdin",
+            lua.create_function(move |lua, handle: u64| {
+                let mut shared = ctx.shared.borrow_mut();
+                let Some(entry) = shared.processes.get_mut(&handle) else {
+                    return nil_err(lua, "unknown process handle");
+                };
+                if entry.plugin != ctx.plugin_id {
+                    return nil_err(lua, "unknown process handle");
+                }
+                entry.stdin.take();
+                Ok(ok_true())
+            })?,
+        )?;
+    }
+    {
+        let ctx = ctx.clone();
+        process.set(
+            "kill",
+            lua.create_function(move |lua, handle: u64| {
+                if let Some(err) = denied(&ctx, Permission::ProcessExec) {
+                    return nil_err(lua, &err);
+                }
+                let mut shared = ctx.shared.borrow_mut();
+                let Some(entry) = shared.processes.get_mut(&handle) else {
+                    return nil_err(lua, "unknown process handle");
+                };
+                if entry.plugin != ctx.plugin_id {
+                    return nil_err(lua, "unknown process handle");
+                }
+                match entry.child.kill() {
+                    Ok(()) => Ok(ok_true()),
+                    Err(err) => nil_err(lua, &err.to_string()),
+                }
+            })?,
+        )?;
+    }
     kern.set("process", process)?;
 
     // --- kern.http -------------------------------------------------------------
@@ -1565,6 +1913,21 @@ pub fn build_kern_table(lua: &Lua, ctx: &ApiContext) -> mlua::Result<Table> {
                     Err(_) => Value::Nil,
                 },
             ))
+        })?,
+    )?;
+    // An empty Lua table is ambiguous; this marks it as a JSON array so
+    // protocols that require `[]` (ACP's mcpServers, for one) get one.
+    json.set(
+        "array",
+        lua.create_function(move |lua, values: Option<Table>| {
+            let out = lua.create_table()?;
+            if let Some(values) = values {
+                for (index, value) in values.sequence_values::<Value>().enumerate() {
+                    out.raw_set(index + 1, value?)?;
+                }
+            }
+            out.set_metatable(Some(lua.array_metatable()));
+            Ok(out)
         })?,
     )?;
     kern.set("json", json)?;
@@ -1844,6 +2207,21 @@ mod tests {
         assert!(out.contains(r#""nested":"v""#), "{out}");
         let delete: bool = h.eval("return kern.storage.delete('k')");
         assert!(delete);
+    }
+
+    #[test]
+    fn json_array_marks_empty_tables_as_arrays() {
+        let h = harness(&[]);
+        let out: String = h.eval(
+            r#"return kern.json.encode({
+                   list = kern.json.array({}),
+                   filled = kern.json.array({ 'a', 'b' }),
+                   object = {},
+               })"#,
+        );
+        assert!(out.contains(r#""list":[]"#), "{out}");
+        assert!(out.contains(r#""filled":["a","b"]"#), "{out}");
+        assert!(out.contains(r#""object":{}"#), "{out}");
     }
 
     #[test]

@@ -120,6 +120,8 @@ pub struct Session {
     rx: Option<Receiver<Vec<u8>>>,
     pending_shell: Option<PendingShell>,
     integration_dir: Option<tempfile::TempDir>,
+    /// Shells get `KERN_AGENTS_AS_CHAT=1`, so their shims route agents into the chat.
+    pub(crate) agents_as_chat: bool,
 
     pub cols: u16,
     pub rows: u16,
@@ -136,6 +138,8 @@ pub struct Session {
     osc_scanner: OscScanner,
     program_status: ProgramStatusStore,
     pending_status_notify: Option<ProgramSummary>,
+    /// The last command line the shell reported at its output start, until taken.
+    pending_command: Option<String>,
     last_fg_pgid: i32,
     fg_command: Option<String>,
     /// Set when a host foreground frame changed the busy state or command: metadata
@@ -233,6 +237,7 @@ impl Session {
             rx: None,
             pending_shell: None,
             integration_dir: None,
+            agents_as_chat: true,
             cols,
             rows,
             cell_w: 8,
@@ -245,6 +250,7 @@ impl Session {
             osc_scanner: OscScanner::default(),
             program_status: ProgramStatusStore::default(),
             pending_status_notify: None,
+            pending_command: None,
             last_fg_pgid: 0,
             fg_command: None,
             foreground_changed: false,
@@ -357,6 +363,14 @@ impl Session {
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
         cmd.env("TERM_PROGRAM", "kern-terminal");
+        if let Ok(exe) = std::env::current_exe() {
+            cmd.env("KERN_EXE", exe);
+        }
+        if self.agents_as_chat {
+            cmd.env("KERN_AGENTS_AS_CHAT", "1");
+        } else {
+            cmd.env_remove("KERN_AGENTS_AS_CHAT");
+        }
         // pi only auto-detects known terminals; kern speaks kitty graphics and OSC 8.
         cmd.env("PI_IMAGE_PROTOCOL", "kitty");
         cmd.env("PI_HYPERLINKS", "1");
@@ -558,6 +572,9 @@ impl Session {
                 self.clear_command = command.as_deref().is_some_and(|command| {
                     matches!(command.trim(), "clear" | "command clear" | "/usr/bin/clear")
                 });
+                if let Some(command) = &command {
+                    self.pending_command = Some(command.clone());
+                }
                 if let Some(mut block) = self.current_block.take() {
                     let mut keep = true;
                     if !block.data.started {
@@ -1127,6 +1144,44 @@ impl Session {
         }
     }
 
+    /// Ends the foreground job, so a native chat can take over the pane.
+    pub fn terminate_foreground(&mut self) -> bool {
+        if let Some(link) = &mut self.remote {
+            link.send(crate::persistence::ClientCommand::TerminateForeground);
+            return true;
+        }
+        #[cfg(unix)]
+        {
+            let Some(master) = &self.master else {
+                return false;
+            };
+            let Some(fd) = master.as_raw_fd() else {
+                return false;
+            };
+            let shell = self
+                .child
+                .as_ref()
+                .and_then(|child| child.process_id())
+                .map(|pid| pid as libc::pid_t);
+            let mut pgid: libc::pid_t = 0;
+            // SAFETY: TIOCGPGRP reads the live pty's foreground group into `pgid`.
+            let ok = unsafe { libc::ioctl(fd, libc::TIOCGPGRP as _, &mut pgid) } == 0;
+            if !ok || pgid <= 0 || Some(pgid) == shell {
+                return false;
+            }
+            // SAFETY: pgid is a live foreground process group of our pty.
+            let sent = unsafe { libc::kill(-pgid, libc::SIGTERM) } == 0;
+            if sent {
+                self.last_fg_pgid = 0;
+            }
+            sent
+        }
+        #[cfg(not(unix))]
+        {
+            false
+        }
+    }
+
     /// Refreshes the command name of the pty's foreground process group.
     pub fn refresh_foreground_command(&mut self) -> bool {
         if self.remote.is_some() {
@@ -1587,6 +1642,11 @@ impl Session {
     /// Takes a status transition waiting to become a desktop notification.
     pub fn take_status_notify(&mut self) -> Option<ProgramSummary> {
         self.pending_status_notify.take()
+    }
+
+    /// The command line the shell reported when the running block started, once.
+    pub(crate) fn take_command_start(&mut self) -> Option<String> {
+        self.pending_command.take()
     }
 
     /// Pastes text the way the running program asked: bracketed when it enabled DEC 2004,
@@ -2384,6 +2444,12 @@ mod tests {
         let mut session = Session::new(80, 24).unwrap();
         session.feed(b"\x1b]133;A\x07$ pi\r\n\x1b]133;C;cmdline_url=pi\x07");
         assert_eq!(session.running_command(), Some("pi"));
+        assert_eq!(
+            session.take_command_start().as_deref(),
+            Some("pi"),
+            "the app takes the started command once"
+        );
+        assert_eq!(session.take_command_start(), None);
         session.feed(b"\x1b]133;D;0\x07\x1b]133;A\x07");
         assert_eq!(
             session.running_command(),

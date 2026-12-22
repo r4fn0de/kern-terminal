@@ -289,6 +289,23 @@ fn command_control_arrows_resize_columns_and_rows() {
 }
 
 #[test]
+fn inline_history_completion_yields_to_a_shell_drawn_suggestion() {
+    let mut state = State::new();
+    state.history = crate::history::HistoryCache::from_commands(vec!["codex run".into()]);
+    state.pane_mut().session.type_input(b"c");
+    state.pane_mut().session.feed(b"c");
+    // zsh-autosuggestions has already ghosted its own completion after the cursor.
+    state.pane_mut().session.feed(b"argo run");
+    state.refresh();
+    let mut rt = rune::Runtime::new(state, view, (900.0, 560.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    assert!(
+        rt.find("suggest-0").is_none(),
+        "no kern ghost over the shell's suggestion"
+    );
+}
+
+#[test]
 fn inline_history_completion_shows_and_accepts_with_tab() {
     let mut state = State::new();
     state.history = crate::history::HistoryCache::from_commands(vec![

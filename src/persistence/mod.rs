@@ -271,6 +271,9 @@ pub(crate) struct Launch {
     pub pane: Option<usize>,
     pub cwd: Option<PathBuf>,
     pub integration: bool,
+    /// Shell shims route agents into the native chat instead of their TUI.
+    #[serde(default)]
+    pub agents_as_chat: bool,
     pub size: GridSize,
     pub limits: Limits,
     pub theme: Option<Theme>,
@@ -337,6 +340,7 @@ pub(crate) enum ClientCommand {
     Limits(Limits),
     Acknowledge,
     Close,
+    TerminateForeground,
 }
 
 /// One length-prefixed JSON frame: u32 big-endian length then serde_json bytes.
@@ -495,6 +499,7 @@ pub(crate) mod testkit {
             pane: None,
             cwd: None,
             integration: false,
+            agents_as_chat: false,
             size: GridSize {
                 cols: 80,
                 rows: 24,
@@ -1131,6 +1136,7 @@ mod spec_tests {
             pane: None,
             cwd: Some(std::path::PathBuf::from("/tmp")),
             integration: false,
+            agents_as_chat: false,
             size: GridSize {
                 cols: 80,
                 rows: 24,

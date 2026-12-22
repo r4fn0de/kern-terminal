@@ -28,3 +28,20 @@ function _kern_prompt --on-event fish_prompt
 end
 
 set -g _kern_running 0
+
+# Typing a bare coding agent opens Kern's native chat instead of its TUI; extra
+# arguments still run the real program. The app sets KERN_AGENTS_AS_CHAT from Settings.
+if test "$KERN_AGENTS_AS_CHAT" = 1; and test -n "$KERN_EXE"
+    function __kern_agent
+        set -l name $argv[1]
+        if test (count $argv) -gt 1
+            command $name $argv[2..-1]
+        else
+            "$KERN_EXE" acp $name
+        end
+    end
+    function codex; __kern_agent codex $argv; end
+    function claude; __kern_agent claude $argv; end
+    function omp; __kern_agent omp $argv; end
+    function pi; __kern_agent pi $argv; end
+end

@@ -1,0 +1,15 @@
+id = "agent-console"
+name = "Agent Console"
+version = "1.0.0"
+description = "Status, attention badge and prompts for CLI coding agents: Pi, OMP, Codex and Claude Code"
+author = "Kern"
+entry = "init.lua"
+permissions = [
+    "commands",
+    "events",
+    "keybindings",
+    "process.exec",
+    "pty.read",
+    "pty.write",
+    "ui",
+]

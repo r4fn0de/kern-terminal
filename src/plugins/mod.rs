@@ -79,6 +79,9 @@ pub enum HostEffect {
     ApplyTheme(String),
     OpenModal(Box<ModalSpec>),
     CloseModal,
+    OpenPanel(Box<PanelSpec>),
+    UpdatePanel(PanelPatch),
+    ClosePanel,
     RunCommand {
         id: String,
         args: Option<serde_json::Value>,
@@ -109,6 +112,83 @@ pub struct ModalSpec {
 pub struct CommandPaletteState {
     pub query: String,
     pub selected: usize,
+}
+
+/// A persistent side panel a plugin opened through `kern.ui.open_panel`: a
+/// transcript the plugin can keep appending to while the user works, plus an
+/// optional input row wired back to its Lua callbacks.
+#[derive(Clone, Debug, Default)]
+pub struct PanelSpec {
+    pub id: String,
+    pub plugin: PluginId,
+    pub title: String,
+    /// Transcript entries, oldest first; the view follows the newest.
+    pub lines: Vec<PanelLine>,
+    /// Non-empty shows an input row with this hint.
+    pub placeholder: String,
+    /// Small hint under the input row: keys, slash commands, context.
+    pub hint: String,
+    /// Initial text of the input row.
+    pub input: String,
+    /// A passive panel never takes keys: the terminal keeps them until the user
+    /// clicks the input row. Opening one from an agent event should be passive.
+    pub passive: bool,
+    /// `dock` (default, a right-side strip) or `frame` (fills the content area).
+    pub mode: String,
+    pub on_submit: Option<u64>,
+    pub on_close: Option<u64>,
+}
+
+impl PanelSpec {
+    pub fn has_input(&self) -> bool {
+        !self.placeholder.is_empty()
+    }
+}
+
+/// One transcript entry of a plugin panel.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PanelLine {
+    pub text: String,
+    /// `agent` (the default), `user`, `status` or `note`.
+    pub role: String,
+    /// For `status`: `neutral`, `info`, `success`, `warning` or `danger`.
+    pub tone: String,
+    /// For `status`: the pill text, e.g. `Running`; empty hides the pill.
+    pub badge: String,
+    /// A live streamed entry: the view marks it with a trailing caret.
+    pub streaming: bool,
+}
+
+/// Fields `kern.ui.update_panel` may change on the open panel.
+#[derive(Clone, Debug, Default)]
+pub struct PanelPatch {
+    pub plugin: PluginId,
+    pub title: Option<String>,
+    /// Replaces the whole transcript.
+    pub lines: Option<Vec<PanelLine>>,
+    /// Appended after `lines` (or alone) without rewriting the rest.
+    pub append: Vec<PanelLine>,
+}
+
+/// Live state of a plugin's side panel.
+#[derive(Clone, Debug)]
+pub struct PluginPanelState {
+    pub spec: PanelSpec,
+    pub input: String,
+    /// Whether the input row owns the keyboard; a passive panel starts unfocused.
+    pub focused: bool,
+}
+
+impl PluginPanelState {
+    pub fn new(spec: PanelSpec) -> Self {
+        let input = spec.input.clone();
+        let focused = !spec.passive;
+        Self {
+            spec,
+            input,
+            focused,
+        }
+    }
 }
 
 /// Live state of a plugin's declarative modal (rendered in Phase 3).
@@ -192,10 +272,36 @@ pub struct PaneInfo {
     /// Whether this pane fills its tab.
     pub zoomed: bool,
     pub cwd: Option<String>,
+    /// The live activity signal the tab chrome shows for this pane.
+    pub activity: Option<PaneActivity>,
+    /// The OSC 7501 program status this pane reports, when it reports one.
+    pub program: Option<PaneProgram>,
     /// Viewport text; populated for the active pane only, and only when a plugin run
     /// is in flight, since copying the grid every frame would be wasteful.
     pub screen_text: Option<Rc<String>>,
     pub selection: Option<Rc<String>>,
+}
+
+/// The activity signal of one pane, as the tab chrome decides it: an explicit
+/// OSC 7501 / 9;4 report first, the agent recency fallback second.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PaneActivity {
+    /// `working`, `done`, `blocked`, `error`, `paused` or `idle`.
+    pub state: &'static str,
+    /// Determinate progress, when the program reported a percentage.
+    pub progress: Option<u8>,
+    /// True when the state is the recency heuristic, not an explicit report.
+    pub heuristic: bool,
+}
+
+/// The highest-priority OSC 7501 record of one pane.
+#[derive(Clone, Debug)]
+pub struct PaneProgram {
+    /// Human label: `Working`, `Done`, `Waiting for answer`, …
+    pub state: String,
+    pub app: Option<String>,
+    pub title: Option<String>,
+    pub msg: Option<String>,
 }
 
 /// Off-thread completions the manager folds back into Lua on the next `poll`.
@@ -208,6 +314,17 @@ pub enum PluginAsyncEvent {
         stdout: String,
         stderr: String,
         code: i32,
+    },
+    /// One line from a spawned child's stdout (`1`) or stderr (`2`).
+    ProcessLine {
+        handle: u64,
+        stream: u8,
+        line: String,
+    },
+    /// One of a child's reader threads reached EOF.
+    ProcessClosed {
+        handle: u64,
+        stream: u8,
     },
     HttpResult {
         callback: u64,
@@ -532,6 +649,8 @@ pub struct PluginShared {
     pub blocked: Vec<(String, KeyChord)>,
     pub events: Vec<EventSub>,
     pub timers: HashMap<u64, TimerEntry>,
+    /// Spawned children by handle, owned until they exit or their plugin unloads.
+    pub processes: HashMap<u64, ChildProcess>,
     pub header_badges: HashMap<String, HeaderBadge>,
     /// `(tab_group, badge_id)` -> badge.
     pub sidebar_badges: HashMap<(usize, String), SidebarBadge>,
@@ -769,6 +888,28 @@ pub struct LoadedPlugin {
 const MAX_LOG_ENTRIES: usize = 100;
 const MAX_CONSECUTIVE_FAILURES: u32 = 5;
 
+/// A long-running child a plugin spawned with `kern.process.spawn`: its stdin stays
+/// open for the plugin, its reader threads feed line callbacks, and the manager reaps
+/// it on poll and kills it when the plugin unloads.
+pub struct ChildProcess {
+    pub plugin: PluginId,
+    pub child: std::process::Child,
+    pub stdin: Option<std::process::ChildStdin>,
+    pub on_line: Option<u64>,
+    pub on_exit: Option<u64>,
+    /// Reader threads still open, as a bitmask (1 stdout, 2 stderr): the exit
+    /// callback waits for every line to be delivered first.
+    pub open_streams: u8,
+}
+
+impl Drop for ChildProcess {
+    fn drop(&mut self) {
+        // A child outliving its handle would keep running behind a closed chat.
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
 pub struct PluginManager {
     pub sandbox: std::cell::LazyCell<runtime::Sandbox>,
     pub registry: std::cell::LazyCell<PluginRegistry>,
@@ -799,6 +940,26 @@ impl PluginManager {
             waker: None,
             watcher: None,
             last_install: None,
+        }
+    }
+
+    /// Kills and reaps every child a plugin owns; called before it unloads.
+    pub fn kill_plugin_processes(&mut self, plugin: &str) {
+        let handles: Vec<u64> = {
+            let shared = self.shared.borrow();
+            shared
+                .processes
+                .iter()
+                .filter(|(_, entry)| entry.plugin == plugin)
+                .map(|(handle, _)| *handle)
+                .collect()
+        };
+        for handle in handles {
+            let entry = self.shared.borrow_mut().processes.remove(&handle);
+            if let Some(mut entry) = entry {
+                let _ = entry.child.kill();
+                let _ = entry.child.wait();
+            }
         }
     }
 
@@ -1203,6 +1364,33 @@ impl PluginManager {
                         }),
                     );
                 }
+                PluginAsyncEvent::ProcessLine {
+                    handle,
+                    stream,
+                    line,
+                } => {
+                    let callback = self
+                        .shared
+                        .borrow()
+                        .processes
+                        .get(&handle)
+                        .and_then(|entry| entry.on_line);
+                    if let Some(callback) = callback {
+                        self.invoke_kept_callback(
+                            callback,
+                            serde_json::json!({
+                                "handle": handle,
+                                "stream": if stream == 2 { "stderr" } else { "stdout" },
+                                "line": line,
+                            }),
+                        );
+                    }
+                }
+                PluginAsyncEvent::ProcessClosed { handle, stream } => {
+                    if let Some(entry) = self.shared.borrow_mut().processes.get_mut(&handle) {
+                        entry.open_streams &= !stream;
+                    }
+                }
                 PluginAsyncEvent::HttpResult {
                     callback,
                     ok,
@@ -1248,6 +1436,55 @@ impl PluginManager {
                 }
             }
         }
+        // A child whose readers closed and that has exited is reaped here, after
+        // every line: the exit callback never overtakes output.
+        let exited: Vec<(u64, i32)> = {
+            let mut shared = self.shared.borrow_mut();
+            shared
+                .processes
+                .iter_mut()
+                .filter_map(|(handle, entry)| {
+                    if entry.open_streams != 0 {
+                        return None;
+                    }
+                    match entry.child.try_wait() {
+                        Ok(Some(status)) => Some((*handle, status.code().unwrap_or(-1))),
+                        _ => None,
+                    }
+                })
+                .collect()
+        };
+        for (handle, code) in exited {
+            let entry = self.shared.borrow_mut().processes.remove(&handle);
+            if let Some(entry) = entry {
+                if let Some(callback) = entry.on_exit {
+                    self.invoke_kept_callback(
+                        callback,
+                        serde_json::json!({ "handle": handle, "code": code }),
+                    );
+                    self.shared.borrow_mut().callbacks.remove(&callback);
+                }
+                if let Some(callback) = entry.on_line {
+                    self.shared.borrow_mut().callbacks.remove(&callback);
+                }
+            }
+        }
+    }
+
+    /// Runs a callback that stays registered, for stream readers that fire it
+    /// repeatedly (unlike the one-shot `invoke_async_callback`).
+    fn invoke_kept_callback(&mut self, callback: u64, payload: serde_json::Value) {
+        let plugin = {
+            let shared = self.shared.borrow();
+            shared.callbacks.get(&callback).cloned()
+        };
+        let Some(plugin) = plugin else {
+            return;
+        };
+        let Ok(value) = self.sandbox.lua.to_value(&payload) else {
+            return;
+        };
+        self.invoke_callback(&plugin, callback, value);
     }
 
     pub(crate) fn invoke_async_callback(&mut self, callback: u64, payload: serde_json::Value) {
@@ -1306,6 +1543,7 @@ impl PluginManager {
 
     /// Removes a plugin's registrations and callbacks.
     pub fn unload_plugin(&mut self, id: &str) {
+        self.kill_plugin_processes(id);
         let callback_ids: Vec<u64> = {
             let shared = self.shared.borrow();
             shared
@@ -1972,8 +2210,8 @@ version = "1.0.0"
         let discovered = manifest::discover_plugins(&dir);
         assert_eq!(
             discovered.len(),
-            3,
-            "expected quick-snippets.lua, git-status-badge/ and jira-links-and-theme/"
+            4,
+            "expected quick-snippets.lua, git-status-badge/, jira-links-and-theme/ and agent-console/"
         );
         let mut manager = PluginManager::new();
         for plugin in discovered {

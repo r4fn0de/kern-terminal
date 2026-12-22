@@ -27,6 +27,12 @@ fn should_notify(enabled: bool, group: usize, active_group: usize, window_focuse
 pub(crate) fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
     s.history.refresh();
+    // The native agent chat folds the agent's protocol lines back from its reader thread.
+    if let Some(chat) = &mut s.agent_chat
+        && chat.poll()
+    {
+        changed = true;
+    }
     // Per-pane CPU/memory: apply the previous sample and start the next one off-thread so
     // `ps` never stalls a frame.
     if let Some(rx) = &s.usage_rx {
@@ -181,6 +187,7 @@ pub(crate) fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     let compression_now = std::time::Instant::now();
     let mut compression_budget = true;
     let mut icon_changed = false;
+    let mut auto_chat: Option<usize> = None;
     for i in 0..s.panes.len() {
         let group = s.panes[i].group;
         let icon_before = crate::ui::app_icon::pane_app_kind(&s.panes[i]);
@@ -306,6 +313,19 @@ pub(crate) fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             s.notify_action("Session disconnected", tx);
             changed = true;
         }
+        if let Some(command) = s.panes[i].session.take_command_start()
+            && plugins_enabled
+        {
+            s.pending_plugin_events.push((
+                String::from("command_start"),
+                serde_json::json!({
+                    "pane": i,
+                    "tab": group,
+                    "command": command,
+                    "cwd": s.panes[i].session.cwd(),
+                }),
+            ));
+        }
         let pane = &mut s.panes[i];
         if pane.session.title != pane.title {
             pane.title.clone_from(&pane.session.title);
@@ -331,6 +351,18 @@ pub(crate) fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             ));
         }
         let icon_after = crate::ui::app_icon::pane_app_kind(&s.panes[i]);
+        // Launching an ACP agent in the active pane opens the native chat instead of its TUI.
+        if icon_before == crate::ui::app_icon::AppKind::Shell
+            && crate::agent_chat::acp_command(icon_after).is_some()
+            && s.config.agents_as_chat
+            && i == s.active
+            && group == active_group
+            && s.panes[i].session.child_pid().is_some()
+            && !agent_help_invocation(s.panes[i].session.foreground_command())
+            && s.chat_for_pane(i).is_none()
+        {
+            auto_chat = Some(i);
+        }
         {
             // Recency fallback for agents without explicit status: real output only —
             // snapshot replays never count — with the dot limited to unseen output.
@@ -467,6 +499,10 @@ pub(crate) fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             }
         }
     }
+    if auto_chat == Some(s.active) {
+        s.open_agent_chat(tx);
+        changed = true;
+    }
     if let Some(waker) = &s.waker {
         changed |= s.git.poll(&s.panes, s.active, s.zoomed, waker, tx);
     }
@@ -537,9 +573,26 @@ pub(crate) fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     changed
 }
 
+/// `codex --help`, `omp --version`: a help run is not an interactive session.
+fn agent_help_invocation(command: Option<&str>) -> bool {
+    command.is_some_and(|command| {
+        command
+            .split_whitespace()
+            .any(|arg| matches!(arg, "--help" | "-h" | "--version" | "-V" | "help"))
+    })
+}
+
 #[cfg(test)]
 mod tests {
-    use super::should_notify;
+    use super::{agent_help_invocation, should_notify};
+
+    #[test]
+    fn help_and_version_runs_stay_in_the_terminal() {
+        assert!(agent_help_invocation(Some("codex --help")));
+        assert!(agent_help_invocation(Some("omp --version")));
+        assert!(!agent_help_invocation(Some("codex")));
+        assert!(!agent_help_invocation(None));
+    }
 
     #[test]
     fn notifications_fire_for_background_tabs_or_unfocused_windows() {

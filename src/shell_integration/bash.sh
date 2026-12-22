@@ -1,3 +1,23 @@
+
+
+# Typing a bare coding agent opens Kern's native chat instead of its TUI; extra
+# arguments still run the real program. The app sets KERN_AGENTS_AS_CHAT from Settings.
+if [[ ${KERN_AGENTS_AS_CHAT:-0} == 1 && -n ${KERN_EXE:-} ]]; then
+    __kern_agent() {
+        local name=$1
+        shift
+        if (( $# > 0 )); then
+            command "$name" "$@"
+        else
+            "$KERN_EXE" acp "$name"
+        fi
+    }
+    codex() { __kern_agent codex "$@"; }
+    claude() { __kern_agent claude "$@"; }
+    omp() { __kern_agent omp "$@"; }
+    pi() { __kern_agent pi "$@"; }
+fi
+
 # Kern shell integration bootstrap. Bash executes this once as the inherited PROMPT_COMMAND.
 _kern_inherited_prompt=${KERN_ORIG_PROMPT_COMMAND-}
 unset KERN_ORIG_PROMPT_COMMAND

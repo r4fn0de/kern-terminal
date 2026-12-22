@@ -163,6 +163,28 @@ function kern.panes.selection(pane) end
 ---@return string? err
 function kern.panes.cwd(pane) end
 
+---@class PaneActivity
+---@field state "working"|"done"|"blocked"|"error"|"paused"|"idle"
+---@field progress? integer 0-100 when the program reported one
+---@field heuristic boolean true when the state is inferred from output recency
+
+---The live activity signal the tab chrome shows: explicit OSC 7501 / 9;4 first,
+---then the agent recency fallback.
+---@param pane integer
+---@return PaneActivity? activity nil for an idle pane with nothing to report
+function kern.panes.activity(pane) end
+
+---@class PaneProgram
+---@field state string "Working", "Done", "Waiting for answer", …
+---@field app? string the program identity it reported
+---@field title? string
+---@field msg? string
+
+---The pane's highest-priority OSC 7501 program status, when it reports one.
+---@param pane integer
+---@return PaneProgram? program
+function kern.panes.program_status(pane) end
+
 -- ---------------------------------------------------------------- events --
 
 ---@class OutputEvent { pane: integer, tab: integer, text: string }
@@ -173,6 +195,7 @@ function kern.panes.cwd(pane) end
 ---@class ProgramStatusEvent { pane: integer, tab: integer, state: string, title: string, app: string, msg: string }
 ---@class OscCustomEvent { pane: integer, tab: integer, code: string, body: string }
 ---@class ThemeChangeEvent { dark: boolean }
+---@class CommandStartEvent { pane: integer, tab: integer, command: string, cwd: string? }
 
 ---@alias kern.EventName
 ---| "output"          # OutputEvent
@@ -180,6 +203,7 @@ function kern.panes.cwd(pane) end
 ---| "cwd_change"      # CwdChangeEvent
 ---| "bell"            # PaneTabEvent
 ---| "prompt_start"    # PaneTabEvent
+---| "command_start"   # CommandStartEvent
 ---| "tab_open"        # TabEvent
 ---| "tab_close"       # TabEvent
 ---| "pane_focus"      # PaneTabEvent
@@ -235,6 +259,25 @@ function kern.events.off(sub_id) end
 ---@field on_select? fun(e: ModalSelectEvent) list callback
 ---@field on_cancel? fun() any dismissal
 
+---@class PanelLine
+---@field text string
+---@field role? "agent"|"user"|"status"|"note" default "agent"
+---@field tone? BadgeTone pill color for status entries
+---@field badge? string pill text for status entries; empty hides it
+---@field streaming? boolean live entry, drawn with a trailing caret
+
+---@class PanelSpec
+---@field id? string
+---@field title? string
+---@field mode? "dock"|"frame" default "dock"; frame fills the content area
+---@field passive? boolean never take keys until the input row is clicked
+---@field lines? (string|PanelLine)[] transcript, oldest first; the view follows the newest
+---@field placeholder? string shows the input row with this hint; omit for read-only
+---@field hint? string small hint under the input row
+---@field input? string initial input text
+---@field on_submit? fun(e: ModalSubmitEvent) input callback; the input clears, the panel stays
+---@field on_close? fun() Escape or the close button
+
 ---@class kern.ui
 kern.ui = {}
 
@@ -276,6 +319,18 @@ function kern.ui.clear_sidebar_badge(tab, id) end
 function kern.ui.open_modal(spec) end
 
 function kern.ui.close_modal() end
+
+---@param spec PanelSpec
+---@return boolean? ok
+---@return string? err
+function kern.ui.open_panel(spec) end
+
+---@param patch { title?: string, lines?: (string|PanelLine)[], append?: (string|PanelLine)[] }
+---@return boolean? ok
+---@return string? err
+function kern.ui.update_panel(patch) end
+
+function kern.ui.close_panel() end
 
 ---@return boolean? ok
 ---@return string? err
@@ -436,6 +491,36 @@ kern.process = {}
 ---@return string? err "permission denied: process.exec"
 function kern.process.exec(cmd, args, opts, callback) end
 
+---@class SpawnCallbacks
+---@field on_line? fun(e: { handle: integer, stream: "stdout"|"stderr", line: string })
+---@field on_exit? fun(e: { handle: integer, code: integer }) runs after every line
+
+---Starts a long-running child and keeps its stdin open. Requires process.exec.
+---@param cmd string
+---@param args? string[]
+---@param opts? { cwd?: string }
+---@param callbacks? SpawnCallbacks
+---@return integer? handle
+---@return string? err
+function kern.process.spawn(cmd, args, opts, callbacks) end
+
+---@param handle integer
+---@param text string
+---@return boolean? ok
+---@return string? err
+function kern.process.write(handle, text) end
+
+---Closes the child's stdin so it sees EOF.
+---@param handle integer
+---@return boolean? ok
+---@return string? err
+function kern.process.close_stdin(handle) end
+
+---@param handle integer
+---@return boolean? ok
+---@return string? err
+function kern.process.kill(handle) end
+
 -- ----------------------------------------------------------------- http --
 
 ---@class HttpRequest
@@ -474,6 +559,11 @@ function kern.json.encode(value) end
 ---@param text string
 ---@return any
 function kern.json.decode(text) end
+
+---Marks a table as a JSON array, so an empty one encodes as [] and not {}.
+---@param values? any[]
+---@return any[]
+function kern.json.array(values) end
 
 -- ------------------------------------------------------------------- log --
 

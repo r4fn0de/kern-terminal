@@ -313,6 +313,8 @@ pub struct Config {
     pub persistent_sessions: bool,
     /// Installs a launchd agent on macOS that keeps detached shell hosts alive across reboots.
     pub session_supervisor: bool,
+    /// Agents open in the native chat GUI instead of their terminal TUI.
+    pub agents_as_chat: bool,
     /// Program names the OSC 7577 resume action may run.
     pub resume_trust: Vec<String>,
     /// Editor command for file links; `None` uses `$VISUAL`/`$EDITOR` and falls back to the system opener.
@@ -357,6 +359,7 @@ impl Default for Config {
             restore_session: true,
             persistent_sessions: true,
             session_supervisor: true,
+            agents_as_chat: true,
             resume_trust: Vec::new(),
             editor: None,
         }
@@ -492,6 +495,9 @@ impl Config {
                 }
                 "session_supervisor" => {
                     self.session_supervisor = bool_value(value).unwrap_or(self.session_supervisor);
+                }
+                "agents_as_chat" => {
+                    self.agents_as_chat = bool_value(value).unwrap_or(self.agents_as_chat);
                 }
                 "editor" => {
                     self.editor = (!value.is_empty()).then(|| value.to_string());
@@ -706,6 +712,7 @@ impl Config {
             "session_supervisor = {}\n",
             self.session_supervisor
         ));
+        out.push_str(&format!("agents_as_chat = {}\n", self.agents_as_chat));
         if let Some(editor) = &self.editor {
             out.push_str(&format!("editor = {}\n", quoted(editor)));
         }
@@ -999,6 +1006,7 @@ mod tests {
             restore_session: false,
             persistent_sessions: false,
             session_supervisor: false,
+            agents_as_chat: false,
             resume_trust: vec![String::from("claude")],
         };
         let formatted = config.format();
@@ -1018,6 +1026,7 @@ mod tests {
         assert_eq!(round_trip.light_theme_file, config.light_theme_file);
         assert_eq!(round_trip.dark_theme_file, config.dark_theme_file);
         assert_eq!(round_trip.persistent_sessions, config.persistent_sessions);
+        assert_eq!(round_trip.agents_as_chat, config.agents_as_chat);
         assert_eq!(round_trip.opacity, config.opacity);
         assert_eq!(round_trip.solid_window, config.solid_window);
         assert_eq!(round_trip.cursor_style, config.cursor_style);

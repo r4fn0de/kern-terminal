@@ -246,6 +246,7 @@ Control the running Kern terminal:
   list                       panes and tabs
   split                      split the focused pane
   new-tab                    open a tab
+  acp <agent>                open the native chat (omp, pi, codex, claude) in a pane
   close [pane]               close a pane (--force when a command runs)
   focus <pane>               focus a pane
   send [text...]             write text to a pane (stdin when omitted)
@@ -283,6 +284,7 @@ pub fn maybe_run_cli() -> Option<i32> {
             | "ls"
             | "split"
             | "new-tab"
+            | "acp"
             | "close"
             | "focus"
             | "send"
@@ -405,6 +407,14 @@ fn run_cli(command: &str, args: &[String]) -> i32 {
             "list" | "ls" => ("list", json!({})),
             "split" => ("split", json!({})),
             "new-tab" => ("new_tab", json!({})),
+            "acp" => {
+                let Some(agent) = positional.first() else {
+                    return Err(String::from("acp needs an agent: omp, pi, codex or claude"));
+                };
+                let mut args = target(None)?;
+                args["agent"] = json!(agent);
+                ("acp", args)
+            }
             "close" => {
                 let mut args = target(Some(0))?;
                 args["force"] = json!(force);

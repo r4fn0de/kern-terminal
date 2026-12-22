@@ -1,4 +1,5 @@
 pub mod agent_center;
+pub mod agent_chat;
 pub mod app_icon;
 pub mod command_blocks;
 pub mod git_badge;
@@ -8,6 +9,7 @@ pub mod palette;
 pub mod pane_card;
 pub mod panes;
 pub mod plugin_modal;
+pub mod plugin_panel;
 pub mod reorder;
 pub mod session_picker;
 pub mod sidebar;

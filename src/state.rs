@@ -12,7 +12,7 @@ use crate::pane_layout::Axis;
 use crate::platform::open_url;
 use crate::plugins::{
     CommandPaletteState, ContextSnapshot, HostEffect, PaneInfo, PluginManager, PluginModalState,
-    TabInfo,
+    PluginPanelState, TabInfo,
 };
 use crate::program_status::{ProgramState, ProgramSummary};
 use crate::screen::Screen;
@@ -285,8 +285,11 @@ pub struct State {
     pub(crate) next_pane_id: u64,
     /// One-commit suppression of pane presence and travel during ordinary tab switches.
     pub(crate) pane_motion_instant: std::cell::Cell<bool>,
+    /// Session switches land the sidebar instantly; create/close still animate.
+    pub(crate) sidebar_motion_instant: std::cell::Cell<bool>,
     /// The target width and height of the active pane strip, measured by its layout watcher.
-    pub(crate) pane_area: [f32; 2],
+    /// The pane region's last laid-out rect in window coordinates: x, y, width, height.
+    pub(crate) pane_area: [f32; 4],
     /// Display scale, for the pixel size the pty and terminal are told.
     pub(crate) scale: f32,
     pub(crate) zoom: f32,
@@ -377,8 +380,12 @@ pub struct State {
     pub(crate) history_search: Option<HistorySearch>,
     /// The open Agent Center (⌘⇧A), if any.
     pub(crate) agent_center: Option<AgentCenter>,
+    /// The open agent chat, if any.
+    pub(crate) agent_chat: Option<crate::agent_chat::AgentChat>,
     /// The open plugin modal, if any.
     pub(crate) plugin_modal: Option<PluginModalState>,
+    /// The open plugin side panel, if any.
+    pub(crate) plugin_panel: Option<PluginPanelState>,
     /// Set when the theme changed so the next poll can emit `theme_change` with a `Tx`.
     pub(crate) pending_theme_event: bool,
     /// Lifecycle events queued by methods that run without a `Tx`; drained every poll.
@@ -562,7 +569,8 @@ impl State {
             next_group: 1,
             next_pane_id: 1,
             pane_motion_instant: std::cell::Cell::new(false),
-            pane_area: [0.0, 0.0],
+            sidebar_motion_instant: std::cell::Cell::new(false),
+            pane_area: [0.0; 4],
             scale: 2.0,
             zoom: config.zoom,
             caret_opacity: rune::Live::new(1.0),
@@ -608,7 +616,9 @@ impl State {
             hover_cell: None,
             history_search: None,
             agent_center: None,
+            agent_chat: None,
             plugin_modal: None,
+            plugin_panel: None,
             pending_theme_event: false,
             pending_plugin_events: Vec::new(),
             plugin_git_url_edit: TextEdit::default(),
@@ -666,6 +676,31 @@ impl State {
                 } else {
                     None
                 };
+                let activity = pane.activity().map(|(activity, heuristic)| {
+                    use crate::program_status::TabActivity;
+                    let (state, progress) = match activity {
+                        TabActivity::Working(progress) => ("working", progress),
+                        TabActivity::Done => ("done", None),
+                        TabActivity::Blocked => ("blocked", None),
+                        TabActivity::Error => ("error", None),
+                        TabActivity::Paused => ("paused", None),
+                        TabActivity::Idle => ("idle", None),
+                    };
+                    crate::plugins::PaneActivity {
+                        state,
+                        progress,
+                        heuristic,
+                    }
+                });
+                let program =
+                    pane.session
+                        .program_status()
+                        .map(|summary| crate::plugins::PaneProgram {
+                            state: summary.label(),
+                            app: summary.app,
+                            title: summary.title,
+                            msg: summary.msg,
+                        });
                 PaneInfo {
                     id: index,
                     tab: pane.group,
@@ -674,6 +709,8 @@ impl State {
                     weight: pane.weight,
                     zoomed: self.zoomed == Some(index),
                     cwd: pane.session.cwd().map(str::to_string),
+                    activity,
+                    program,
                     screen_text,
                     selection: if index == self.active {
                         selection.clone()
@@ -807,6 +844,25 @@ impl State {
             HostEffect::CloseModal => {
                 self.plugin_modal = None;
             }
+            HostEffect::OpenPanel(spec) => {
+                self.plugin_panel = Some(PluginPanelState::new(*spec));
+            }
+            HostEffect::UpdatePanel(patch) => {
+                if let Some(panel) = &mut self.plugin_panel
+                    && panel.spec.plugin == patch.plugin
+                {
+                    if let Some(title) = patch.title {
+                        panel.spec.title = title;
+                    }
+                    if let Some(lines) = patch.lines {
+                        panel.spec.lines = lines;
+                    }
+                    panel.spec.lines.extend(patch.append);
+                }
+            }
+            HostEffect::ClosePanel => {
+                self.plugin_panel = None;
+            }
             HostEffect::RunCommand { id, args } => {
                 self.refresh_plugin_snapshot();
                 self.plugins.run_command(&id, args);
@@ -837,6 +893,36 @@ impl State {
             self.plugins.invoke_async_callback(callback, value);
         }
         self.plugin_modal = None;
+        let effects = self.plugins.take_effects();
+        self.apply_plugin_effects(effects, tx);
+    }
+
+    /// Runs the submit/close callback of the open plugin panel. Submitting keeps the
+    /// panel open and clears its input; closing drops it.
+    pub(crate) fn fire_panel_callback(
+        &mut self,
+        kind: &str,
+        value: serde_json::Value,
+        tx: &mut Tx,
+    ) {
+        let Some(panel) = &self.plugin_panel else {
+            return;
+        };
+        let callback = match kind {
+            "submit" => panel.spec.on_submit,
+            _ => panel.spec.on_close,
+        };
+        if let Some(callback) = callback {
+            self.refresh_plugin_snapshot();
+            self.plugins.invoke_async_callback(callback, value);
+        }
+        if kind == "submit" {
+            if let Some(panel) = &mut self.plugin_panel {
+                panel.input.clear();
+            }
+        } else {
+            self.plugin_panel = None;
+        }
         let effects = self.plugins.take_effects();
         self.apply_plugin_effects(effects, tx);
     }
@@ -937,6 +1023,84 @@ impl State {
                 })
             })
             .collect()
+    }
+
+    /// The chat bound to pane `index`, if any.
+    pub(crate) fn chat_for_pane(&self, index: usize) -> Option<&crate::agent_chat::AgentChat> {
+        let chat = self.agent_chat.as_ref()?;
+        let pane = self.panes.get(index)?;
+        chat.pane
+            .as_ref()
+            .is_some_and(|token| std::rc::Rc::ptr_eq(token, &pane.token))
+            .then_some(chat)
+    }
+
+    /// Opens or closes the native chat for the active pane's agent. The agent
+    /// must speak ACP; the chat starts in the pane's directory and replaces any
+    /// foreground TUI.
+    pub(crate) fn open_agent_chat(&mut self, tx: &mut Tx) {
+        if self.chat_for_pane(self.active).is_some() {
+            self.agent_chat = None;
+            return;
+        }
+        let kind = crate::ui::app_icon::pane_app_kind(self.pane());
+        if crate::agent_chat::acp_command(kind).is_none() {
+            self.notify_error(
+                format!(
+                    "no coding agent in this pane ({} has no ACP chat; supported: OMP, Pi, Codex, Claude Code)",
+                    kind.display_name()
+                ),
+                tx,
+            );
+            return;
+        }
+        match self.start_agent_chat(kind) {
+            Ok(()) => {
+                self.pane_mut().session.terminate_foreground();
+                tx.focus("agent-chat-field", false);
+            }
+            Err(err) => self.notify_error(err, tx),
+        }
+    }
+
+    /// Starts the native chat for `kind` in the active pane, without touching any
+    /// foreground program: `kern acp <agent>` opens the chat before a TUI ever runs.
+    pub(crate) fn start_agent_chat(
+        &mut self,
+        kind: crate::ui::app_icon::AppKind,
+    ) -> Result<(), String> {
+        let Some((command, args)) = crate::agent_chat::acp_command(kind) else {
+            return Err(format!("{} has no ACP chat", kind.display_name()));
+        };
+        let cwd = self.pane().session.cwd().map(str::to_string).or_else(|| {
+            std::env::current_dir()
+                .ok()
+                .map(|dir| dir.to_string_lossy().into_owned())
+        });
+        let mut chat = crate::agent_chat::AgentChat::start(
+            command,
+            args,
+            cwd.as_deref(),
+            kind.display_name(),
+            self.waker.clone(),
+        )
+        .map_err(|err| format!("agent chat: {err}"))?;
+        chat.pane = Some(self.pane().token.clone());
+        chat.input.focused = true;
+        self.agent_chat = Some(chat);
+        Ok(())
+    }
+
+    /// Drops the chat when its pane is gone.
+    fn prune_agent_chat(&mut self) {
+        if let Some(token) = self.agent_chat.as_ref().and_then(|chat| chat.pane.clone())
+            && !self
+                .panes
+                .iter()
+                .any(|pane| std::rc::Rc::ptr_eq(&pane.token, &token))
+        {
+            self.agent_chat = None;
+        }
     }
 
     /// Focuses the next pane (after the active one, wrapping) that needs attention.
@@ -1206,7 +1370,10 @@ impl State {
         let line = pane.screen.lines.get(y as usize)?;
         let (col, _) = crate::ui::terminal::visual_cell(line, x)?;
         let before = line.cells_text(0, col as u16);
-        before.ends_with(typed).then(|| suffix.to_string())
+        // The shell may draw its own autosuggestion after the cursor (zsh/fish);
+        // ours would land on top of it, so only ghost when the line ends at the cursor.
+        let after = line.cells_text(col as u16, u16::MAX);
+        (before.ends_with(typed) && after.is_empty()).then(|| suffix.to_string())
     }
 
     /// Answers IPC and reports whether the command should animate pane layout.
@@ -1331,6 +1498,27 @@ impl State {
                 self.new_tab();
                 Ok(
                     json!({ "active": self.active, "message": format!("opened tab {}", self.active_group()) }),
+                )
+            }
+            "acp" => {
+                let pane = self.ipc_pane(args)?;
+                let agent = args
+                    .get("agent")
+                    .and_then(serde_json::Value::as_str)
+                    .ok_or("acp needs an agent: omp, pi, codex or claude")?;
+                let kind = crate::agent_chat::acp_kind(agent).ok_or_else(|| {
+                    format!("unknown agent {agent}; supported: omp, pi, codex, claude")
+                })?;
+                // A TUI already running in the target pane is replaced; a plain shell
+                // (`kern acp codex` typed at the prompt) has nothing to terminate.
+                let replace_tui = crate::ui::app_icon::pane_app_kind(&self.panes[pane]).is_agent();
+                self.select(pane);
+                self.start_agent_chat(kind)?;
+                if replace_tui {
+                    self.panes[pane].session.terminate_foreground();
+                }
+                Ok(
+                    json!({ "pane": pane, "agent": agent, "message": format!("opened {agent} chat in pane {pane}") }),
                 )
             }
             "close" => {
@@ -2003,13 +2191,16 @@ impl State {
                 Some(argv) => {
                     session.start_program(waker.clone(), argv, cwd.map(std::path::Path::new))
                 }
-                None => session.start_shell(
-                    waker.clone(),
-                    &self.config.shell(),
-                    Some(at),
-                    cwd.map(std::path::Path::new),
-                    self.config.shell_integration,
-                ),
+                None => {
+                    session.agents_as_chat = self.config.agents_as_chat;
+                    session.start_shell(
+                        waker.clone(),
+                        &self.config.shell(),
+                        Some(at),
+                        cwd.map(std::path::Path::new),
+                        self.config.shell_integration,
+                    )
+                }
             };
             if let Err(err) = result {
                 eprintln!("kern: could not start the program: {err}");
@@ -2094,6 +2285,7 @@ impl State {
         if self.use_persistence() {
             self.panes[index].session.enable_persistence(None);
         }
+        self.panes[index].session.agents_as_chat = self.config.agents_as_chat;
         if let Some(waker) = &self.waker
             && let Err(err) = self.panes[index].session.start_shell(
                 waker.clone(),
@@ -2241,6 +2433,7 @@ impl State {
         target.session_order.clone_from(&self.session_order);
         target.name = Some(name.to_string());
         self.collapsed_sessions.remove(name);
+        self.sidebar_motion_instant.set(true);
         self.replace_workspace(target);
         self.save_workspace();
         Ok(())
@@ -2624,6 +2817,7 @@ impl State {
         if let Some(waker) = &self.waker {
             let shell = self.config.shell();
             for (index, saved) in tabs.iter().flat_map(|tab| &tab.panes).enumerate() {
+                self.panes[index].session.agents_as_chat = self.config.agents_as_chat;
                 self.panes[index].session.defer_shell(
                     waker.clone(),
                     shell.clone(),
@@ -2803,6 +2997,7 @@ impl State {
             layout.remove(closed_ordinal);
         }
         self.panes.remove(closed_index);
+        self.prune_agent_chat();
         for pane in &mut self.panes {
             if pane.group == closed_group && pane.slot > closed_ordinal {
                 pane.slot -= 1;
@@ -2935,6 +3130,7 @@ impl State {
             }
         }
         self.panes.retain(|pane| pane.group != group);
+        self.prune_agent_chat();
         self.layouts.remove(&group);
         self.tabs.remove(&group);
         self.tab_order.retain(|id| *id != group);
@@ -3585,11 +3781,19 @@ impl State {
             .position(|pane| pane.group == group && pane.slot == 0)
     }
 
-    /// Caches the pane strip's target size for the flat absolute pane layout.
+    /// Caches the pane strip's target rect for the flat absolute pane layout.
     pub(crate) fn on_pane_area_layout(&mut self, rect: [f32; 4], tx: &mut Tx) {
-        let next = [rect[2].max(0.0), rect[3].max(0.0)];
-        let changed = (self.pane_area[0] - next[0]).abs() > 0.01
-            || (self.pane_area[1] - next[1]).abs() > 0.01;
+        let next = [
+            rect[0].max(0.0),
+            rect[1].max(0.0),
+            rect[2].max(0.0),
+            rect[3].max(0.0),
+        ];
+        let changed = self
+            .pane_area
+            .iter()
+            .zip(next.iter())
+            .any(|(old, new)| (old - new).abs() > 0.01);
         if changed {
             self.pane_area = next;
         } else {

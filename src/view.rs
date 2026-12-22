@@ -6,13 +6,14 @@ use crate::config::{SIDEBAR_MAX_W, SIDEBAR_MIN_W, TabLayout};
 use crate::state::State;
 use crate::theme::{app_style, elevate_card, terminal_colors_with_custom};
 use crate::ui::agent_center::agent_center;
+use crate::ui::agent_chat::pane_body;
 use crate::ui::history_search::history_search;
 use crate::ui::palette::command_palette;
 use crate::ui::plugin_modal::plugin_modal;
+use crate::ui::plugin_panel::plugin_panel;
 use crate::ui::session_picker::session_picker;
 use crate::ui::sidebar::{session_header, sidebar, sidebar_resize_handle, split_traffic_chrome};
 use crate::ui::tab_bar::horizontal_tab_bar;
-use crate::ui::terminal::pane_grid;
 
 pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let system_dark = cx.system_dark();
@@ -35,6 +36,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .nth(1)
         .is_some();
     let pane_motion_instant = s.pane_motion_instant.get();
+    let sidebar_motion_instant = s.sidebar_motion_instant.get();
 
     let (surface, header_dark) = crate::theme::pane_surface(s, s.pane(), colors, dark);
     let opacity = s.config.terminal_opacity();
@@ -70,7 +72,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
             .min_h(0.0)
             .padding(8.0)
             .pb(0.0)
-            .child(pane_grid(s, s.active, &k, colors));
+            .child(pane_body(s, s.active, &k, colors));
         let header_inset = (!horizontal && !s.config.sidebar).then_some(inset);
         let mut card = col()
             .key("card")
@@ -108,12 +110,14 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         content
     };
     s.pane_motion_instant.set(false);
+    s.sidebar_motion_instant.set(false);
 
     // The tinted window backdrop (a blurred material unless solid) is applied last by
     // `window_surface`; navigation and the terminal card sit above it.
     let footer = crate::ui::status_bar::status_bar(s, dark);
-    // Tab navigation remounts the strip: landing icons and rows instantly beats
-    // crossfading them on every switch, while genuine app changes still animate.
+    // Tab navigation remounts the horizontal strip: landing icons and rows instantly
+    // beats crossfading them on every switch, while genuine app changes still animate.
+    // The sidebar keeps its own enter/exit motion even during navigation.
     let navigation = |strip: rune::El| {
         if pane_motion_instant {
             strip.instant_changes()
@@ -155,7 +159,14 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
             .shrink()
             .min_w(0.0)
             .min_h(0.0)
-            .child(navigation(sidebar(s, &k, pal, inset)))
+            .child({
+                let sidebar = sidebar(s, &k, pal, inset);
+                if sidebar_motion_instant {
+                    sidebar.instant_changes()
+                } else {
+                    sidebar
+                }
+            })
             .child(
                 col()
                     .key("body")
@@ -362,6 +373,11 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         root = root.child(scrim);
         let picker = session_picker(s, &k, width, height);
         root = root.child(k.elevate(picker, &k.elevation.floating));
+    }
+    if s.plugin_panel.is_some() {
+        let (width, height) = cx.window_size();
+        let panel = plugin_panel(s, &k, width, height);
+        root = root.child(k.elevate(panel, &k.elevation.floating));
     }
     if s.plugin_modal.is_some() {
         let (width, height) = cx.window_size();

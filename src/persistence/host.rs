@@ -161,6 +161,7 @@ pub(crate) fn run_host() -> io::Result<()> {
         move || thread.unpark()
     };
     let waker: rune::Waker = std::sync::Arc::new(unpark);
+    session.agents_as_chat = launch.agents_as_chat;
     let started = if launch.shell {
         session.start_shell(
             waker,
@@ -288,6 +289,9 @@ pub(crate) fn run_host() -> io::Result<()> {
                             ClientCommand::Close => {
                                 terminate(&mut session);
                                 return Ok(());
+                            }
+                            ClientCommand::TerminateForeground => {
+                                session.terminate_foreground();
                             }
                         }
                     }

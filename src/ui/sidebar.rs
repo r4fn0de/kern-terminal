@@ -1320,7 +1320,7 @@ pub(crate) fn session_header(
     }
 
     header = header.child(left);
-    let badge_budget = (s.pane_area[0] / 3.0).min(260.0);
+    let badge_budget = (s.pane_area[2] / 3.0).min(260.0);
     if let Some(badge) = crate::ui::git_badge::git_badge(s, s.active, pal, badge_budget) {
         header = header.child(badge);
     }
@@ -1362,7 +1362,7 @@ pub(crate) fn session_header(
         s,
         s.active,
         *pal,
-        s.pane_area[0].max(s.panes[s.active].grid[2]),
+        s.pane_area[2].max(s.panes[s.active].grid[2]),
         false,
     ) {
         header = header.child(button);

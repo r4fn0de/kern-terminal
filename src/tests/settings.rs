@@ -32,6 +32,26 @@ fn settings_sidebar_switches_sections() {
 }
 
 #[test]
+fn settings_agents_section_offers_chat_or_tui() {
+    let mut rt = configured_runtime();
+    rt.key(command_key(Key::Command(',')));
+    rt.frame(1.0 / 60.0);
+    rt.with_window("settings", |settings| {
+        settings.frame(1.5 / 60.0);
+        let (x, y) = settings
+            .find("settings-nav-agents")
+            .expect("agents nav row");
+        settings.pointer_down(x, y);
+        settings.pointer_up(x, y);
+        settings.frame(2.0 / 60.0);
+        assert_eq!(settings.state.settings_section, SettingsSection::Agents);
+        assert!(settings.find("settings-row-agent-launch").is_some());
+        assert!(settings.state.config.agents_as_chat);
+    })
+    .expect("settings shared window");
+}
+
+#[test]
 fn settings_query_filters_rows_across_sections() {
     let mut rt = configured_runtime();
     rt.key(command_key(Key::Command(',')));

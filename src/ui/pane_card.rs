@@ -6,11 +6,11 @@ use rune_kit::Kit;
 use crate::program_status::ProgramState;
 use crate::state::{Pane, State};
 use crate::theme::{ChromePalette, Colors, elevate_card, mix};
+use crate::ui::agent_chat::pane_body;
 use crate::ui::app_icon::{AppKind, pane_app_kind};
 use crate::ui::icons::close_icon;
 use crate::ui::sidebar::{header_row, header_subtitle, header_title, pane_front_icon};
 use crate::ui::tab_bar::compact_tab_title;
-use crate::ui::terminal::pane_grid;
 
 fn home() -> Option<&'static str> {
     static HOME: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
@@ -405,7 +405,7 @@ pub(crate) fn pane_card(
                 .min_w(0.0)
                 .min_h(0.0)
                 .padding(8.0)
-                .child(pane_grid(s, index, k, colors).opacity(if active { 1.0 } else { 0.65 })),
+                .child(pane_body(s, index, k, colors).opacity(if active { 1.0 } else { 0.65 })),
         );
     let card = crate::ui::reorder::pane_drop_target(card, motion_id);
     let card = if let Some(hint) = crate::ui::reorder::hint_overlay(

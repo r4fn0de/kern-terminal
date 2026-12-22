@@ -109,6 +109,11 @@ Ready-to-copy plugins live in [`examples/plugins/`](../../examples/plugins/):
 - **`quick-snippets.lua`**: single-file; a snippet picker modal feeding the shell.
 - **`git-status-badge/`**: structured; branch + dirty state as a clickable header badge.
 - **`jira-links-and-theme/`**: structured; ⌘-clickable ticket links, custom theme, app icon.
+- **`agent-console/`**: structured; one console for the CLI coding agents (Pi, OMP,
+  Codex, Claude Code): an attention badge in the header, a filtered agent list,
+  and a chat. Running an agent opens its chat; when the agent speaks ACP
+  (Agent Client Protocol) the chat is a native full-frame GUI driving the agent
+  itself, otherwise it is a dock over the terminal.
 
 ## Editor autocomplete (LuaLS)
 

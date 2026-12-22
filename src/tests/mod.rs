@@ -12,6 +12,7 @@ use crate::ui::terminal::terminal_line_height;
 use crate::view::view;
 
 mod agent_center;
+mod agent_chat;
 mod commands;
 mod git;
 mod history;
