@@ -92,10 +92,112 @@ pub(crate) struct PendingPermission {
     pub(crate) options: Vec<PermissionOption>,
 }
 
+/// One selectable agent setting (model, thinking effort, mode) from ACP's
+/// `configOptions` (or the older `models` list).
+pub(crate) struct ChatOption {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    /// ACP category: `model`, `thought_level`, `mode` or empty.
+    pub(crate) category: String,
+    pub(crate) current: String,
+    /// `(value, label)` pairs in the agent's order.
+    pub(crate) values: Vec<(String, String)>,
+    /// Came from the legacy `models` list: set with `session/set_model`.
+    pub(crate) legacy_model: bool,
+}
+
+impl ChatOption {
+    pub(crate) fn current_label(&self) -> String {
+        self.values
+            .iter()
+            .find(|(value, _)| *value == self.current)
+            .map(|(_, label)| label.clone())
+            .unwrap_or_else(|| self.current.clone())
+    }
+}
+
+fn collect_select_options(options: &Value, out: &mut Vec<(String, String)>) {
+    for entry in options.as_array().into_iter().flatten() {
+        if let Some(value) = entry.get("value").and_then(Value::as_str) {
+            let label = entry.get("name").and_then(Value::as_str).unwrap_or(value);
+            out.push((value.to_string(), label.to_string()));
+        } else if let Some(group) = entry.get("options") {
+            collect_select_options(group, out);
+        }
+    }
+}
+
+fn parse_config_options(value: &Value) -> Vec<ChatOption> {
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|option| {
+            let id = option.get("id")?.as_str()?.to_string();
+            let mut values = Vec::new();
+            collect_select_options(option.get("options")?, &mut values);
+            if values.is_empty() {
+                return None;
+            }
+            Some(ChatOption {
+                name: option
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or(&id)
+                    .to_string(),
+                category: option
+                    .get("category")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+                current: option
+                    .get("currentValue")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+                values,
+                id,
+                legacy_model: false,
+            })
+        })
+        .collect()
+}
+
+/// The older `models` field of `session/new`: `availableModels` + `currentModelId`.
+fn parse_models(value: &Value) -> Option<ChatOption> {
+    let values: Vec<(String, String)> = value
+        .get("availableModels")?
+        .as_array()?
+        .iter()
+        .filter_map(|model| {
+            let id = model.get("modelId")?.as_str()?;
+            let name = model.get("name").and_then(Value::as_str).unwrap_or(id);
+            Some((id.to_string(), name.to_string()))
+        })
+        .collect();
+    if values.is_empty() {
+        return None;
+    }
+    Some(ChatOption {
+        id: String::from("model"),
+        name: String::from("Model"),
+        category: String::from("model"),
+        current: value
+            .get("currentModelId")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        values,
+        legacy_model: true,
+    })
+}
+
 /// A chat the user can type into: the agent's child process, the transcript so far,
 /// and the JSON-RPC bookkeeping.
 pub(crate) struct AgentChat {
     pub(crate) agent: String,
+    /// The ACP agent's app kind, for the tab's icon; `None` when started by tests.
+    pub(crate) kind: Option<AppKind>,
     pub(crate) entries: Vec<ChatEntry>,
     pub(crate) input: rune::TextEdit,
     /// A prompt is in flight; another is refused until it answers.
@@ -113,6 +215,8 @@ pub(crate) struct AgentChat {
     /// A tool waiting for the user's answer, and the transcript row it draws in.
     pub(crate) permission: Option<PendingPermission>,
     permission_entry: Option<usize>,
+    /// Model, thinking effort and other `configOptions` the agent offers.
+    pub(crate) options: Vec<ChatOption>,
     child: Child,
     stdin: ChildStdin,
     lines: Receiver<String>,
@@ -120,6 +224,8 @@ pub(crate) struct AgentChat {
     pending: HashMap<u64, String>,
     /// Tool-call id to its transcript row, so updates rewrite the same card.
     tools: HashMap<String, usize>,
+    /// When a Ctrl+C armed the exit (a second press within 1.5 s closes).
+    exit_armed: Option<std::time::Instant>,
     /// The live "Thinking…" row and the reasoning accumulated behind it.
     thought_line: Option<usize>,
     thought: String,
@@ -169,6 +275,7 @@ impl AgentChat {
         });
         let mut chat = Self {
             agent: agent.to_string(),
+            kind: None,
             entries: Vec::new(),
             input: rune::TextEdit::default(),
             busy: false,
@@ -180,12 +287,14 @@ impl AgentChat {
             cwd: String::new(),
             permission: None,
             permission_entry: None,
+            options: Vec::new(),
             child,
             stdin,
             lines,
             next_id: 0,
             pending: HashMap::new(),
             tools: HashMap::new(),
+            exit_armed: None,
             thought_line: None,
             thought: String::new(),
         };
@@ -256,6 +365,7 @@ impl AgentChat {
                 "initialize" => self.on_initialize(&message),
                 "session/new" => self.on_session_new(&message),
                 "session/prompt" => self.on_prompt_done(&message),
+                "session/set_config_option" | "session/set_model" => self.on_option_set(&message),
                 _ => {}
             }
             return;
@@ -306,12 +416,63 @@ impl AgentChat {
             .map(str::to_string);
         match session {
             Some(session) => {
+                let result = &message["result"];
+                self.options = parse_config_options(&result["configOptions"]);
+                if !self.options.iter().any(|option| option.category == "model")
+                    && let Some(model) = parse_models(&result["models"])
+                {
+                    self.options.push(model);
+                }
                 self.session = Some(session);
                 self.ready = true;
                 self.status = String::from("Ready");
                 self.tone = "success";
             }
             None => self.fail("the agent opened no session", message),
+        }
+    }
+
+    fn on_option_set(&mut self, message: &Value) {
+        if let Some(error) = message.get("error") {
+            let reason = error
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("the agent refused");
+            self.push(ChatEntry::status(
+                format!("Setting not applied: {reason}"),
+                "warning",
+                "Settings",
+            ));
+            return;
+        }
+        let updated = parse_config_options(&message["/result/configOptions"]);
+        if !updated.is_empty() {
+            self.options = updated;
+        }
+    }
+
+    /// Changes one agent setting (`model`, `thought_level`, ...) and tells the agent.
+    pub(crate) fn select_option(&mut self, id: &str, value: &str) {
+        let Some(session) = self.session.clone() else {
+            return;
+        };
+        let Some(option) = self.options.iter_mut().find(|option| option.id == id) else {
+            return;
+        };
+        if option.current == value {
+            return;
+        }
+        option.current = value.to_string();
+        if option.legacy_model {
+            self.request(
+                "session/set_model",
+                json!({ "sessionId": session, "modelId": value }),
+            );
+        } else {
+            self.request(
+                "session/set_config_option",
+                json!({ "sessionId": session, "configId": id, "value": value }),
+            );
         }
     }
 
@@ -366,6 +527,12 @@ impl AgentChat {
                 self.on_tool_call(kind == "tool_call", &update);
             }
             "plan" => self.push(ChatEntry::status("Plan updated", "neutral", "Plan")),
+            "config_option_update" => {
+                let updated = parse_config_options(&update["configOptions"]);
+                if !updated.is_empty() {
+                    self.options = updated;
+                }
+            }
             "current_mode_update" => {
                 let mode = update
                     .get("currentModeId")
@@ -506,6 +673,33 @@ impl AgentChat {
             entry.badge = badge;
         }
         sent
+    }
+
+    /// Ctrl+C, as the CLIs and Tern do: clears the draft, else stops the turn,
+    /// else a second press within 1.5 s closes the chat. Returns whether to close.
+    pub(crate) fn ctrl_c(&mut self) -> bool {
+        const EXIT_ARM: std::time::Duration = std::time::Duration::from_millis(1500);
+        if !self.input.text.is_empty() {
+            self.input.replace_text(String::new());
+            self.input.set_selection(0, 0);
+            self.exit_armed = None;
+            return false;
+        }
+        if self.busy {
+            self.exit_armed = None;
+            self.cancel();
+            return false;
+        }
+        if self.exit_armed.is_some_and(|at| at.elapsed() < EXIT_ARM) {
+            return true;
+        }
+        self.exit_armed = Some(std::time::Instant::now());
+        self.push(ChatEntry::status(
+            "Press Ctrl+C again to exit",
+            "info",
+            "Chat",
+        ));
+        false
     }
 
     /// Asks the agent to stop the turn in flight (`session/cancel`).
@@ -706,7 +900,8 @@ pub(crate) fn fake_acp_agent(dir: &std::path::Path) -> std::path::PathBuf {
 while IFS= read -r line; do
   case "$line" in
 *'"method":"initialize"'*) printf '%s\n' '{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":1,"agentInfo":{"name":"fake","version":"1.0"}}}' ;;
-*'"method":"session/new"'*) printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"sessionId":"s1"}}' ;;
+*'"method":"session/new"'*) printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"sessionId":"s1","configOptions":[{"id":"model","name":"Model","category":"model","type":"select","currentValue":"a","options":[{"value":"a","name":"Model A"},{"value":"b","name":"Model B"}]},{"id":"effort","name":"Thinking","category":"thought_level","type":"select","currentValue":"medium","options":[{"value":"low","name":"Low"},{"value":"medium","name":"Medium"},{"value":"high","name":"High"}]}]}}' ;;
+*'"method":"session/set_config_option"'*) printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{}}' ;;
 *'"method":"session/prompt"'*) printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"hello"}}}}'; printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"stopReason":"end_turn"}}' ;;
   esac
 done

@@ -586,8 +586,9 @@ fn agent_chat_key(s: &mut State, ev: &KeyEvent) -> bool {
         return false;
     }
     if ev.mods.ctrl && matches!(&ev.key, Key::Text(text) if text == "c") {
-        if let Some(chat) = &mut s.agent_chat {
-            chat.cancel();
+        let close = s.agent_chat.as_mut().is_some_and(|chat| chat.ctrl_c());
+        if close {
+            s.agent_chat = None;
         }
         return true;
     }

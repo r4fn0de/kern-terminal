@@ -395,18 +395,22 @@ pub(crate) fn pane_card(
                 Color::BLACK.alpha(0.10)
             },
         )
-        .on_layout_tx(move |s: &mut State, rect, tx| s.on_card_layout(index, motion_id, rect, tx))
-        .child(pane_header(s, index, header_dark, header_pal))
-        .child(
-            col()
-                .w_full()
-                .grow(1.0)
-                .shrink()
-                .min_w(0.0)
-                .min_h(0.0)
-                .padding(8.0)
-                .child(pane_body(s, index, k, colors).opacity(if active { 1.0 } else { 0.65 })),
-        );
+        .on_layout_tx(move |s: &mut State, rect, tx| s.on_card_layout(index, motion_id, rect, tx));
+    let chat_open = s.chat_for_pane(index).is_some();
+    let mut card = card;
+    if !chat_open {
+        card = card.child(pane_header(s, index, header_dark, header_pal));
+    }
+    let card = card.child(
+        col()
+            .w_full()
+            .grow(1.0)
+            .shrink()
+            .min_w(0.0)
+            .min_h(0.0)
+            .padding(if chat_open { 0.0 } else { 8.0 })
+            .child(pane_body(s, index, k, colors).opacity(if active { 1.0 } else { 0.65 })),
+    );
     let card = crate::ui::reorder::pane_drop_target(card, motion_id);
     let card = if let Some(hint) = crate::ui::reorder::hint_overlay(
         s,

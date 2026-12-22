@@ -100,6 +100,9 @@ pub(crate) fn group_program_status(s: &State, group: usize) -> Option<ProgramSum
 }
 
 pub(crate) fn group_app_kind(s: &State, group: usize) -> AppKind {
+    if let Some(kind) = s.chat_in_group(group).and_then(|chat| chat.kind) {
+        return kind;
+    }
     for pane in s.panes.iter().filter(|pane| pane.group == group) {
         let app = pane.session.current_app();
         let kind = detect_app(app.as_deref(), None, "");
@@ -280,6 +283,9 @@ pub(crate) fn group_front_icon(s: &State, group: usize, slot: &str, size: f32, d
     // A reattaching tab keeps the last icon its live host observably reported instead of
     // flashing a shell while the snapshot is still in flight.
     if let Some(kind) = s.reconnecting_tab_icon(group) {
+        return app_icon(kind, slot, size, dark);
+    }
+    if let Some(kind) = s.chat_in_group(group).and_then(|chat| chat.kind) {
         return app_icon(kind, slot, size, dark);
     }
     if group == s.active_group() && s.panes.iter().filter(|pane| pane.group == group).count() > 1 {

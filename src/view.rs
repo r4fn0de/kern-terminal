@@ -70,7 +70,11 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
             .shrink()
             .min_w(0.0)
             .min_h(0.0)
-            .padding(8.0)
+            .padding(if s.chat_for_pane(s.active).is_some() {
+                0.0
+            } else {
+                8.0
+            })
             .pb(0.0)
             .child(pane_body(s, s.active, &k, colors));
         let header_inset = (!horizontal && !s.config.sidebar).then_some(inset);
@@ -98,7 +102,9 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         if pane_motion_instant {
             card = card.transition(rune::Transition::none());
         }
-        card = card.child(session_header(s, &header_pal, header_dark, header_inset));
+        if s.chat_for_pane(s.active).is_none() {
+            card = card.child(session_header(s, &header_pal, header_dark, header_inset));
+        }
         crate::ui::panes::single_pane_strip(
             s,
             elevate_card(card.child(terminal), &k, dark).h_full(),

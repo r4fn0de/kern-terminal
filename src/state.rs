@@ -1035,6 +1035,16 @@ impl State {
             .then_some(chat)
     }
 
+    /// The chat bound to any pane of tab `group`, if any.
+    pub(crate) fn chat_in_group(&self, group: usize) -> Option<&crate::agent_chat::AgentChat> {
+        let chat = self.agent_chat.as_ref()?;
+        let token = chat.pane.as_ref()?;
+        self.panes
+            .iter()
+            .any(|pane| pane.group == group && std::rc::Rc::ptr_eq(token, &pane.token))
+            .then_some(chat)
+    }
+
     /// Opens or closes the native chat for the active pane's agent. The agent
     /// must speak ACP; the chat starts in the pane's directory and replaces any
     /// foreground TUI.
@@ -1058,6 +1068,7 @@ impl State {
             Ok(()) => {
                 self.pane_mut().session.terminate_foreground();
                 tx.focus("agent-chat-field", false);
+                tx.animated();
             }
             Err(err) => self.notify_error(err, tx),
         }
@@ -1086,6 +1097,7 @@ impl State {
         )
         .map_err(|err| format!("agent chat: {err}"))?;
         chat.pane = Some(self.pane().token.clone());
+        chat.kind = Some(kind);
         chat.input.focused = true;
         self.agent_chat = Some(chat);
         Ok(())
@@ -1391,7 +1403,10 @@ impl State {
                     .unwrap_or(serde_json::Value::Null);
                 match self.run_ipc_command(cmd, &args) {
                     Ok(data) => {
-                        animate = matches!(cmd, "split" | "close" | "zoom" | "resize" | "balance");
+                        animate = matches!(
+                            cmd,
+                            "split" | "close" | "zoom" | "resize" | "balance" | "acp"
+                        );
                         serde_json::json!({ "ok": true, "data": data })
                     }
                     Err(err) => serde_json::json!({ "ok": false, "error": err }),
@@ -2027,6 +2042,7 @@ impl State {
             .tabs
             .get(&group)
             .is_some_and(|meta| meta.custom_name.is_some())
+            || self.chat_in_group(group).is_some()
         {
             return None;
         }
@@ -2048,6 +2064,9 @@ impl State {
             .and_then(|meta| meta.custom_name.as_deref())
         {
             return custom.to_string();
+        }
+        if let Some(chat) = self.chat_in_group(group) {
+            return chat.agent.clone();
         }
         let Some(pane) = self.tab_title_pane(group) else {
             return String::from("shell");

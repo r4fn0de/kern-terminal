@@ -31,6 +31,53 @@ pub(crate) fn load_demo_plugins(s: &mut State) {
     );
 }
 
+fn demo_chat_scene(s: &mut State, entries: Vec<crate::agent_chat::ChatEntry>) {
+    s.pane_mut().session.feed_demo();
+    s.refresh();
+    let mut chat = crate::agent_chat::AgentChat::start(
+        "/bin/sh",
+        &["-c", "sleep 30"],
+        Some("/tmp"),
+        "Claude",
+        None,
+    )
+    .expect("demo chat agent");
+    chat.pane = Some(s.pane().token.clone());
+    chat.ready = true;
+    chat.status = String::from("Ready");
+    chat.tone = "success";
+    chat.cwd = String::from("/tmp");
+    chat.kind = Some(crate::ui::app_icon::AppKind::ClaudeCode);
+    chat.options = vec![
+        crate::agent_chat::ChatOption {
+            id: String::from("model"),
+            name: String::from("Model"),
+            category: String::from("model"),
+            current: String::from("sonnet"),
+            values: vec![
+                (String::from("sonnet"), String::from("Claude Sonnet 4.5")),
+                (String::from("opus"), String::from("Claude Opus 4.1")),
+            ],
+            legacy_model: false,
+        },
+        crate::agent_chat::ChatOption {
+            id: String::from("effort"),
+            name: String::from("Thinking"),
+            category: String::from("thought_level"),
+            current: String::from("medium"),
+            values: vec![
+                (String::from("low"), String::from("Low")),
+                (String::from("medium"), String::from("Medium")),
+                (String::from("high"), String::from("High")),
+            ],
+            legacy_model: false,
+        },
+    ];
+    chat.entries = entries;
+    s.agent_chat = Some(chat);
+    s.refresh();
+}
+
 fn sidebar_demo_scene(s: &mut State) {
     s.pane_mut().session.feed_demo();
     s.pane_mut().title = String::from("user@host:~/code/kern-terminal");
@@ -386,6 +433,57 @@ pub(crate) fn spec() -> AppSpec<State> {
                 );
                 session.feed(footer.as_bytes());
                 s.refresh();
+            }),
+            ("chat", |s: &mut State| {
+                let entry = |text: &str, role: &'static str| crate::agent_chat::ChatEntry {
+                    text: text.into(),
+                    role,
+                    tone: "neutral",
+                    badge: String::new(),
+                    kind: "other",
+                    detail: String::new(),
+                    streaming: false,
+                };
+                let entries = vec![
+                    entry("Fix the failing sidebar test", "user"),
+                    crate::agent_chat::ChatEntry {
+                        text: String::from("Let me look at the test and the code it covers."),
+                        role: "thought",
+                        ..entry("", "thought")
+                    },
+                    crate::agent_chat::ChatEntry {
+                        text: String::from("Read"),
+                        role: "tool",
+                        kind: "read",
+                        detail: String::from("src/tests/sidebar.rs"),
+                        badge: String::from("Done"),
+                        ..entry("", "tool")
+                    },
+                    crate::agent_chat::ChatEntry {
+                        text: String::from("Edit"),
+                        role: "tool",
+                        kind: "edit",
+                        detail: String::from("src/ui/sidebar.rs"),
+                        badge: String::from("Done"),
+                        ..entry("", "edit")
+                    },
+                    crate::agent_chat::ChatEntry {
+                        text: String::from("Run"),
+                        role: "tool",
+                        kind: "execute",
+                        detail: String::from("cargo test sidebar"),
+                        badge: String::from("Failed"),
+                        ..entry("", "execute")
+                    },
+                    entry(
+                        "The assertion counted the cwd suffix twice. I removed the duplicate check and re-ran the suite: all 437 tests pass.",
+                        "agent",
+                    ),
+                ];
+                demo_chat_scene(s, entries);
+            }),
+            ("chat-welcome", |s: &mut State| {
+                demo_chat_scene(s, Vec::new());
             }),
             ("sidebar", |s: &mut State| {
                 sidebar_demo_scene(s);

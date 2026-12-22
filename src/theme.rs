@@ -154,10 +154,43 @@ pub(crate) fn app_style(dark: bool, theme: Option<&CustomTheme>) -> (Kit, Chrome
     } else {
         tone(selected, accent, 0.035)
     };
+    // Layers step away from the palette bg toward its ink, like the chrome above: the
+    // palette-derived layers keep the ink's full chroma at near-white lightness, which
+    // turns light themes into a saturated wash.
+    let layer_01 = if dark {
+        tone(bg, fg, 0.04)
+    } else {
+        tone(bg, fg, 0.05)
+    };
+    let layer_02 = if dark {
+        tone(bg, fg, 0.07)
+    } else {
+        tone(bg, fg, 0.08)
+    };
+    let layer_03 = if dark {
+        tone(bg, fg, 0.10)
+    } else {
+        tone(bg, fg, 0.11)
+    };
+    let layer_04 = if dark {
+        tone(bg, fg, 0.13)
+    } else {
+        tone(bg, fg, 0.15)
+    };
     kit.c.page = if dark { bg } else { tone(bg, fg, 0.035) };
     kit.c.bg_deep = base;
     kit.c.bg_base = panel;
     kit.c.surface_base = selected;
+    kit.c.layer_01 = layer_01;
+    kit.c.layer_02 = layer_02;
+    kit.c.layer_03 = layer_03;
+    kit.c.layer_04 = layer_04;
+    kit.c.surface_weak = layer_01;
+    kit.c.surface_raised = layer_01;
+    kit.c.surface_raised_base = layer_01;
+    kit.c.surface_raised_hover = layer_03;
+    kit.c.surface_disabled = layer_02;
+    kit.c.bg_button_neutral = layer_01;
     // The switch thumb sits on the accent track when on: white, or the deep background when
     // that reads better on a bright accent.
     kit.c.knob_on = if contrast_ratio(Color::WHITE, accent) >= contrast_ratio(bg, accent) {
@@ -169,8 +202,22 @@ pub(crate) fn app_style(dark: bool, theme: Option<&CustomTheme>) -> (Kit, Chrome
     // palettes; keep it a barely visible lift instead.
     kit.c.depth_top = Color::WHITE.alpha(0.12);
 
-    let surfaces = [base, panel, bg, selected, selected_hover, kit.c.page];
+    let surfaces = [
+        base,
+        panel,
+        bg,
+        selected,
+        selected_hover,
+        kit.c.page,
+        layer_01,
+        layer_02,
+        layer_03,
+    ];
     kit.c.text_muted = rune_kit::legible_on_all(kit.c.text_muted, &surfaces, 4.5);
+    let faint_surfaces = [panel, bg, kit.c.page, layer_01, layer_02, layer_03];
+    kit.c.text_faint = rune_kit::legible_on_all(kit.c.text_faint, &faint_surfaces, 4.5);
+    kit.c.icon_muted = kit.c.text_muted;
+    kit.c.icon_faint = kit.c.text_faint;
     let c = &kit.c;
     let status_surfaces = [bg, base];
     let pal = ChromePalette {
@@ -356,6 +403,14 @@ pub(crate) fn pane_surface(
     colors: Colors,
     dark: bool,
 ) -> (Option<Color>, bool) {
+    // The chat draws in the app's theme, not the terminal's TUI surface it replaced.
+    if s.agent_chat
+        .as_ref()
+        .and_then(|chat| chat.pane.as_ref())
+        .is_some_and(|token| std::rc::Rc::ptr_eq(token, &pane.token))
+    {
+        return (None, dark);
+    }
     if s.applied_dark == Some(dark)
         && let Some(rgb @ [r, g, b]) =
             crate::ui::terminal::tui_surface_bg(pane, color_to_srgb_u8(colors.bg))
@@ -741,6 +796,61 @@ mod tests {
                     "{} ansi {index} contrast {ratio:.2}",
                     theme.name
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn app_style_layers_follow_the_palette_and_keep_text_legible() {
+        use crate::config::ThemeMode;
+
+        let mut themes: Vec<Option<CustomTheme>> = vec![None];
+        for mode in [
+            ThemeMode::Glacier,
+            ThemeMode::Parchment,
+            ThemeMode::Sage,
+            ThemeMode::Blossom,
+            ThemeMode::Lagoon,
+            ThemeMode::Ember,
+            ThemeMode::Nord,
+            ThemeMode::Dracula,
+        ] {
+            themes.push(builtin_theme(mode));
+        }
+        for theme in themes {
+            for dark in [false, true] {
+                let matching = theme.as_ref().filter(|theme| theme.dark == dark);
+                let (kit, _) = app_style(dark, matching);
+                let c = &kit.c;
+                let name = matching.map_or("neutral", |theme| theme.name.as_str());
+                // Neutral kits keep their translucent layers; only themed palettes get
+                // opaque tone steps.
+                let Some(theme) = matching else { continue };
+                let bg = color(theme.bg);
+                let fg = color(theme.fg);
+                let expected = tone(bg, fg, if dark { 0.07 } else { 0.08 });
+                assert!(
+                    contrast_ratio(c.layer_02, expected) < 1.01,
+                    "{name} layer_02 should step from the palette, got {}",
+                    c.layer_02.hex()
+                );
+                for (label, ink) in [
+                    ("text", c.text_base),
+                    ("muted", c.text_muted),
+                    ("faint", c.text_faint),
+                ] {
+                    for (surface, under) in [
+                        ("bg_base", c.bg_base),
+                        ("layer_01", c.layer_01),
+                        ("layer_02", c.layer_02),
+                    ] {
+                        let ratio = contrast_ratio(ink, under);
+                        assert!(
+                            ratio >= 4.5,
+                            "{name} dark={dark} {label} on {surface}: {ratio:.2}"
+                        );
+                    }
+                }
             }
         }
     }

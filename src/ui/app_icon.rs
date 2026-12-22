@@ -734,6 +734,16 @@ pub(crate) fn custom_app_icon(reg: &AppIconReg, slot: &str, size: f32, dark: boo
 }
 
 pub(crate) fn app_icon(kind: AppKind, slot: &str, size: f32, dark: bool) -> El {
+    app_badge(kind, slot, size, dark, 11.5, 5.5)
+}
+
+/// The agent's brand badge at any size, with the glyph and corners scaled to it
+/// (for a large avatar rather than the fixed sidebar icon).
+pub(crate) fn agent_avatar(kind: AppKind, slot: &str, size: f32, dark: bool) -> El {
+    app_badge(kind, slot, size, dark, size * 0.52, size * 0.26)
+}
+
+fn app_badge(kind: AppKind, slot: &str, size: f32, dark: bool, glyph_size: f32, radius: f32) -> El {
     let (background, glyph) = badge_colors(kind, dark);
     let shell = matches!(kind, AppKind::Shell);
     let light_surface = matches!(
@@ -764,9 +774,9 @@ pub(crate) fn app_icon(kind: AppKind, slot: &str, size: f32, dark: bool) -> El {
         .motion(icon_motion())
         .transition(icon_replace_transition())
         .transition_motion(icon_motion(), Spring::new(0.22, 0.0))
-        .child(icon(icon_for(kind), 11.5).color(glyph));
+        .child(icon(icon_for(kind), glyph_size).color(glyph));
     let badge = badge_surface(
-        col().key(slot).w(size).h(size).center().radius(5.5),
+        col().key(slot).w(size).h(size).center().radius(radius),
         background,
         shell,
         light_surface,
