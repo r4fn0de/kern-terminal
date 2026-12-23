@@ -42,7 +42,6 @@ fn demo_chat_scene(s: &mut State, entries: Vec<crate::agent_chat::ChatEntry>) {
         None,
     )
     .expect("demo chat agent");
-    chat.pane = Some(s.pane().token.clone());
     chat.ready = true;
     chat.status = String::from("Ready");
     chat.tone = "success";
@@ -74,7 +73,7 @@ fn demo_chat_scene(s: &mut State, entries: Vec<crate::agent_chat::ChatEntry>) {
         },
     ];
     chat.entries = entries;
-    s.agent_chat = Some(chat);
+    s.pane_mut().chat = Some(chat);
     s.refresh();
 }
 

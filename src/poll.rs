@@ -27,11 +27,23 @@ fn should_notify(enabled: bool, group: usize, active_group: usize, window_focuse
 pub(crate) fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
     s.history.refresh();
-    // The native agent chat folds the agent's protocol lines back from its reader thread.
-    if let Some(chat) = &mut s.agent_chat
-        && chat.poll()
+    // The native agent chats fold the agents' protocol lines back from their reader threads.
+    if let Some(id) = s.pending_chat_focus.take()
+        && s.panes
+            .iter()
+            .any(|pane| pane.motion_id == id && pane.chat.is_some())
     {
-        changed = true;
+        tx.focus(format!("agent-chat-field-{id}"), false);
+    }
+    if std::mem::take(&mut s.pending_focus_blur) {
+        tx.blur();
+    }
+    for pane in &mut s.panes {
+        if let Some(chat) = &mut pane.chat
+            && chat.poll()
+        {
+            changed = true;
+        }
     }
     // Per-pane CPU/memory: apply the previous sample and start the next one off-thread so
     // `ps` never stalls a frame.

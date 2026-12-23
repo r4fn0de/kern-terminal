@@ -108,6 +108,8 @@ pub(crate) struct Pane {
     /// Last time a recognized agent without explicit status produced real output;
     /// drives the working fallback for at most four quiet seconds.
     pub(crate) agent_output: Option<Instant>,
+    /// The native agent chat drawn in place of this pane's terminal, if open.
+    pub(crate) chat: Option<crate::agent_chat::AgentChat>,
     /// Unseen agent output (or a finished agent) waiting as a blue dot. Never set
     /// for output the user was watching, never from snapshot replays.
     pub(crate) agent_unread: bool,
@@ -380,8 +382,10 @@ pub struct State {
     pub(crate) history_search: Option<HistorySearch>,
     /// The open Agent Center (⌘⇧A), if any.
     pub(crate) agent_center: Option<AgentCenter>,
-    /// The open agent chat, if any.
-    pub(crate) agent_chat: Option<crate::agent_chat::AgentChat>,
+    /// The chat composer to focus (by pane motion id) on the next frame after a pane switch.
+    pub(crate) pending_chat_focus: Option<u64>,
+    /// Whether the next frame should drop keyboard focus (switching to a terminal pane).
+    pub(crate) pending_focus_blur: bool,
     /// The open plugin modal, if any.
     pub(crate) plugin_modal: Option<PluginModalState>,
     /// The open plugin side panel, if any.
@@ -548,6 +552,7 @@ impl State {
             rss_kb: None,
             agent_output: None,
             agent_unread: false,
+            chat: None,
         };
         State {
             panes: vec![pane],
@@ -616,7 +621,8 @@ impl State {
             hover_cell: None,
             history_search: None,
             agent_center: None,
-            agent_chat: None,
+            pending_chat_focus: None,
+            pending_focus_blur: false,
             plugin_modal: None,
             plugin_panel: None,
             pending_theme_event: false,
@@ -1027,30 +1033,71 @@ impl State {
 
     /// The chat bound to pane `index`, if any.
     pub(crate) fn chat_for_pane(&self, index: usize) -> Option<&crate::agent_chat::AgentChat> {
-        let chat = self.agent_chat.as_ref()?;
-        let pane = self.panes.get(index)?;
-        chat.pane
-            .as_ref()
-            .is_some_and(|token| std::rc::Rc::ptr_eq(token, &pane.token))
-            .then_some(chat)
+        self.panes.get(index)?.chat.as_ref()
     }
 
-    /// The chat bound to any pane of tab `group`, if any.
+    /// The chat bound to pane `motion_id`, if any.
+    pub(crate) fn chat_mut(&mut self, motion_id: u64) -> Option<&mut crate::agent_chat::AgentChat> {
+        self.panes
+            .iter_mut()
+            .find(|pane| pane.motion_id == motion_id)?
+            .chat
+            .as_mut()
+    }
+
+    /// Closes the chat bound to pane `motion_id`, if any.
+    pub(crate) fn close_chat(&mut self, motion_id: u64) {
+        if let Some(pane) = self
+            .panes
+            .iter_mut()
+            .find(|pane| pane.motion_id == motion_id)
+        {
+            pane.chat = None;
+        }
+    }
+
+    /// Focuses the chat pane `motion_id` when a press lands inside its card.
+    pub(crate) fn focus_chat_at(&mut self, motion_id: u64, x: f32, y: f32) {
+        let Some(index) = self
+            .panes
+            .iter()
+            .position(|pane| pane.motion_id == motion_id)
+        else {
+            return;
+        };
+        let rect = self.panes[index].card_rect;
+        if rect[2] > 0.0
+            && rect[3] > 0.0
+            && x >= rect[0]
+            && x <= rect[0] + rect[2]
+            && y >= rect[1]
+            && y <= rect[1] + rect[3]
+        {
+            self.focus(index);
+        }
+    }
+
+    /// The chat bound to any pane of tab `group`, preferring the focused pane.
     pub(crate) fn chat_in_group(&self, group: usize) -> Option<&crate::agent_chat::AgentChat> {
-        let chat = self.agent_chat.as_ref()?;
-        let token = chat.pane.as_ref()?;
+        if let Some(pane) = self.panes.get(self.active)
+            && pane.group == group
+            && pane.chat.is_some()
+        {
+            return pane.chat.as_ref();
+        }
         self.panes
             .iter()
-            .any(|pane| pane.group == group && std::rc::Rc::ptr_eq(token, &pane.token))
-            .then_some(chat)
+            .find(|pane| pane.group == group && pane.chat.is_some())?
+            .chat
+            .as_ref()
     }
 
     /// Opens or closes the native chat for the active pane's agent. The agent
     /// must speak ACP; the chat starts in the pane's directory and replaces any
     /// foreground TUI.
     pub(crate) fn open_agent_chat(&mut self, tx: &mut Tx) {
-        if self.chat_for_pane(self.active).is_some() {
-            self.agent_chat = None;
+        if self.pane().chat.is_some() {
+            self.pane_mut().chat = None;
             return;
         }
         let kind = crate::ui::app_icon::pane_app_kind(self.pane());
@@ -1067,7 +1114,7 @@ impl State {
         match self.start_agent_chat(kind) {
             Ok(()) => {
                 self.pane_mut().session.terminate_foreground();
-                tx.focus("agent-chat-field", false);
+                tx.focus(format!("agent-chat-field-{}", self.pane().motion_id), false);
                 tx.animated();
             }
             Err(err) => self.notify_error(err, tx),
@@ -1096,23 +1143,15 @@ impl State {
             self.waker.clone(),
         )
         .map_err(|err| format!("agent chat: {err}"))?;
-        chat.pane = Some(self.pane().token.clone());
         chat.kind = Some(kind);
-        chat.input.focused = true;
-        self.agent_chat = Some(chat);
-        Ok(())
-    }
-
-    /// Drops the chat when its pane is gone.
-    fn prune_agent_chat(&mut self) {
-        if let Some(token) = self.agent_chat.as_ref().and_then(|chat| chat.pane.clone())
-            && !self
-                .panes
-                .iter()
-                .any(|pane| std::rc::Rc::ptr_eq(&pane.token, &token))
-        {
-            self.agent_chat = None;
+        for pane in &mut self.panes {
+            if let Some(other) = &mut pane.chat {
+                other.input.focused = false;
+            }
         }
+        chat.input.focused = true;
+        self.pane_mut().chat = Some(chat);
+        Ok(())
     }
 
     /// Focuses the next pane (after the active one, wrapping) that needs attention.
@@ -2065,7 +2104,13 @@ impl State {
         {
             return custom.to_string();
         }
-        if let Some(chat) = self.chat_in_group(group) {
+        let chat = if self.active_group() == group {
+            self.tab_title_pane(group)
+                .and_then(|pane| pane.chat.as_ref())
+        } else {
+            self.chat_in_group(group)
+        };
+        if let Some(chat) = chat {
             return chat.agent.clone();
         }
         let Some(pane) = self.tab_title_pane(group) else {
@@ -2249,6 +2294,7 @@ impl State {
             rss_kb: None,
             agent_output: None,
             agent_unread: false,
+            chat: None,
         };
         self.next_pane_id = self.next_pane_id.wrapping_add(1);
         self.tab_meta_mut(group);
@@ -2730,6 +2776,7 @@ impl State {
             rss_kb: None,
             agent_output: None,
             agent_unread: false,
+            chat: None,
         }];
         self.next_pane_id = self.next_pane_id.wrapping_add(1);
         self.active = 0;
@@ -3016,7 +3063,6 @@ impl State {
             layout.remove(closed_ordinal);
         }
         self.panes.remove(closed_index);
-        self.prune_agent_chat();
         for pane in &mut self.panes {
             if pane.group == closed_group && pane.slot > closed_ordinal {
                 pane.slot -= 1;
@@ -3149,7 +3195,6 @@ impl State {
             }
         }
         self.panes.retain(|pane| pane.group != group);
-        self.prune_agent_chat();
         self.layouts.remove(&group);
         self.tabs.remove(&group);
         self.tab_order.retain(|id| *id != group);
@@ -3631,6 +3676,18 @@ impl State {
             }
             self.active = index;
             self.zoomed = None;
+            let target = self.panes[index].motion_id;
+            let has_chat = self.panes[index].chat.is_some();
+            for pane in &mut self.panes {
+                if let Some(chat) = &mut pane.chat {
+                    chat.input.focused = has_chat && pane.motion_id == target;
+                }
+            }
+            if has_chat {
+                self.pending_chat_focus = Some(target);
+            } else {
+                self.pending_focus_blur = true;
+            }
             if self.window_focused {
                 self.panes[index].session.send_focus(true);
             }

@@ -35,7 +35,7 @@ const H4: TextStyle = TextStyle::new(13.0, 550.0).lh(20.0);
 /// The pane's body: the chat when one is bound to it, the terminal otherwise.
 pub(crate) fn pane_body(s: &State, index: usize, k: &Kit, colors: Colors) -> El {
     match s.chat_for_pane(index) {
-        Some(chat) => agent_chat(chat, k),
+        Some(chat) => agent_chat(chat, k, s.panes[index].motion_id),
         None => crate::ui::terminal::pane_grid(s, index, k, colors),
     }
 }
@@ -208,7 +208,13 @@ fn tool_el(index: usize, entry: &ChatEntry, k: &Kit) -> El {
     line
 }
 
-fn permission_el(index: usize, entry: &ChatEntry, pending: &PendingPermission, k: &Kit) -> El {
+fn permission_el(
+    index: usize,
+    entry: &ChatEntry,
+    pending: &PendingPermission,
+    k: &Kit,
+    motion_id: u64,
+) -> El {
     let card = col()
         .key(format!("agent-chat-line-{index}"))
         .w_full()
@@ -261,7 +267,7 @@ fn permission_el(index: usize, entry: &ChatEntry, pending: &PendingPermission, k
                 .hover(k.c.hover)
                 .label(option.name.clone())
                 .on_press(move |s: &mut State, _tx: &mut rune::Tx| {
-                    if let Some(chat) = &mut s.agent_chat {
+                    if let Some(chat) = s.chat_mut(motion_id) {
                         chat.answer_permission(option_index);
                     }
                 })
@@ -306,6 +312,7 @@ fn entry_el(
     md: &MarkdownStyle,
     bubble_md: &MarkdownStyle,
     pending: Option<&PendingPermission>,
+    motion_id: u64,
 ) -> El {
     let key = format!("agent-chat-line-{index}");
     let shown = if entry.streaming && entry.role == "thought" {
@@ -359,7 +366,7 @@ fn entry_el(
             ),
         "tool" => tool_el(index, entry, k),
         "permission" => match pending {
-            Some(pending) => permission_el(index, entry, pending, k),
+            Some(pending) => permission_el(index, entry, pending, k, motion_id),
             None => status_el(index, entry, k),
         },
         "status" => status_el(index, entry, k),
@@ -372,8 +379,8 @@ fn entry_el(
     enter(el, 0.0)
 }
 
-/// The chat filling its pane, bound to the pane's token by `State::open_agent_chat`.
-pub(crate) fn agent_chat(chat: &AgentChat, k: &Kit) -> El {
+/// The chat filling its pane, bound to the pane's motion id by `State::open_agent_chat`.
+pub(crate) fn agent_chat(chat: &AgentChat, k: &Kit, motion_id: u64) -> El {
     let tone = tone_color(chat.tone, k);
     let md = markdown_style(k);
     let bubble_md = bubble_style(&md);
@@ -412,7 +419,7 @@ pub(crate) fn agent_chat(chat: &AgentChat, k: &Kit) -> El {
                 .radius(7.0)
                 .hover(k.c.hover)
                 .label("Close chat")
-                .on_press(|s: &mut State, _tx: &mut rune::Tx| s.agent_chat = None)
+                .on_press(move |s: &mut State, _tx: &mut rune::Tx| s.close_chat(motion_id))
                 .child(icons::close_icon(14.0, k.c.text_muted)),
         );
 
@@ -440,7 +447,7 @@ pub(crate) fn agent_chat(chat: &AgentChat, k: &Kit) -> El {
             .iter()
             .filter(|option| option.category == "model" || option.category == "thought_level")
         {
-            bottom = bottom.child(option_chip(option, k));
+            bottom = bottom.child(option_chip(option, k, motion_id));
         }
         if chat.busy {
             bottom = bottom.child(
@@ -452,8 +459,8 @@ pub(crate) fn agent_chat(chat: &AgentChat, k: &Kit) -> El {
                     .fill(k.c.text_base)
                     .hover(k.c.text_base.alpha(0.85))
                     .label("Stop agent")
-                    .on_press(|s: &mut State, _tx: &mut rune::Tx| {
-                        if let Some(chat) = &mut s.agent_chat {
+                    .on_press(move |s: &mut State, _tx: &mut rune::Tx| {
+                        if let Some(chat) = s.chat_mut(motion_id) {
                             chat.cancel();
                         }
                     })
@@ -477,8 +484,8 @@ pub(crate) fn agent_chat(chat: &AgentChat, k: &Kit) -> El {
                         k.c.layer_02
                     })
                     .label("Send")
-                    .on_press(|s: &mut State, _tx: &mut rune::Tx| {
-                        if let Some(chat) = &mut s.agent_chat {
+                    .on_press(move |s: &mut State, _tx: &mut rune::Tx| {
+                        if let Some(chat) = s.chat_mut(motion_id) {
                             chat.submit();
                         }
                     })
@@ -517,12 +524,14 @@ pub(crate) fn agent_chat(chat: &AgentChat, k: &Kit) -> El {
             .transition_motion(tok::motion::SNAPPY, tok::motion::SNAP)
             .child(auto_grow(
                 text_input(&chat.input, MD)
-                    .key("agent-chat-field")
+                    .key(format!("agent-chat-field-{motion_id}"))
                     .w_full()
                     .color(k.c.text_base)
                     .placeholder(format!("Ask {}…", chat.agent), k.c.text_faint)
                     .label(format!("Ask {}", chat.agent))
-                    .on_edit(|s: &mut State| &mut s.agent_chat.as_mut().expect("chat open").input),
+                    .on_edit(move |s: &mut State| {
+                        &mut s.chat_mut(motion_id).expect("chat open").input
+                    }),
                 1,
                 8,
             ))
@@ -598,7 +607,9 @@ pub(crate) fn agent_chat(chat: &AgentChat, k: &Kit) -> El {
             } else {
                 None
             };
-            lines = lines.child(entry_el(index, entry, k, &md, &bubble_md, pending));
+            lines = lines.child(entry_el(
+                index, entry, k, &md, &bubble_md, pending, motion_id,
+            ));
         }
         enter(
             col()
@@ -622,6 +633,9 @@ pub(crate) fn agent_chat(chat: &AgentChat, k: &Kit) -> El {
         .h_full()
         .min_w(0.0)
         .min_h(0.0)
+        .on_any_press(move |s: &mut State, _button, ev, _tx| {
+            s.focus_chat_at(motion_id, ev.window_x, ev.window_y);
+        })
         .child(header)
         .child(el().w_full().h(1.0).fill(k.c.border_muted))
         .child(body);
@@ -633,7 +647,7 @@ pub(crate) fn agent_chat(chat: &AgentChat, k: &Kit) -> El {
 
 /// A composer chip showing an agent setting's current value; pressing it opens
 /// the list of values as a popup menu anchored to the chip.
-fn option_chip(option: &ChatOption, k: &Kit) -> El {
+fn option_chip(option: &ChatOption, k: &Kit, motion_id: u64) -> El {
     let thinking = option.category == "thought_level";
     let key = if thinking {
         "agent-chat-thinking"
@@ -666,7 +680,7 @@ fn option_chip(option: &ChatOption, k: &Kit) -> El {
             let id = id.clone();
             tx.popup_menu(menu, key, move |s: &mut State, picked, _tx| {
                 let Some(picked) = picked else { return };
-                if let Some(chat) = &mut s.agent_chat {
+                if let Some(chat) = s.chat_mut(motion_id) {
                     chat.select_option(&id, picked);
                 }
             });

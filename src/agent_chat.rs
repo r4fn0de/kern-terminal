@@ -5,7 +5,6 @@
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::rc::Rc;
 use std::sync::mpsc::{Receiver, channel};
 
 use rune::Waker;
@@ -208,8 +207,6 @@ pub(crate) struct AgentChat {
     /// Why the chat is where it is: `connecting`, `ready`, `exited`.
     pub(crate) status: String,
     pub(crate) tone: &'static str,
-    /// The pane this chat is drawn in; `None` before it is bound to one.
-    pub(crate) pane: Option<Rc<()>>,
     /// The working directory the agent was started in, echoed in `session/new`.
     pub(crate) cwd: String,
     /// A tool waiting for the user's answer, and the transcript row it draws in.
@@ -283,7 +280,6 @@ impl AgentChat {
             session: None,
             status: String::from("Connecting…"),
             tone: "info",
-            pane: None,
             cwd: String::new(),
             permission: None,
             permission_entry: None,

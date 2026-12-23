@@ -404,11 +404,7 @@ pub(crate) fn pane_surface(
     dark: bool,
 ) -> (Option<Color>, bool) {
     // The chat draws in the app's theme, not the terminal's TUI surface it replaced.
-    if s.agent_chat
-        .as_ref()
-        .and_then(|chat| chat.pane.as_ref())
-        .is_some_and(|token| std::rc::Rc::ptr_eq(token, &pane.token))
-    {
+    if pane.chat.is_some() {
         return (None, dark);
     }
     if s.applied_dark == Some(dark)

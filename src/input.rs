@@ -586,18 +586,18 @@ fn agent_chat_key(s: &mut State, ev: &KeyEvent) -> bool {
         return false;
     }
     if ev.mods.ctrl && matches!(&ev.key, Key::Text(text) if text == "c") {
-        let close = s.agent_chat.as_mut().is_some_and(|chat| chat.ctrl_c());
+        let close = s.pane_mut().chat.as_mut().is_some_and(|chat| chat.ctrl_c());
         if close {
-            s.agent_chat = None;
+            s.pane_mut().chat = None;
         }
         return true;
     }
     if matches!(&ev.key, Key::Escape) {
-        s.agent_chat = None;
+        s.pane_mut().chat = None;
         return true;
     }
     if matches!(&ev.key, Key::Enter) && !ev.mods.shift {
-        if let Some(chat) = &mut s.agent_chat {
+        if let Some(chat) = &mut s.pane_mut().chat {
             chat.submit();
         }
         return true;

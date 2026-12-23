@@ -100,7 +100,14 @@ pub(crate) fn group_program_status(s: &State, group: usize) -> Option<ProgramSum
 }
 
 pub(crate) fn group_app_kind(s: &State, group: usize) -> AppKind {
-    if let Some(kind) = s.chat_in_group(group).and_then(|chat| chat.kind) {
+    let chat_kind = if s.active_group() == group {
+        s.tab_title_pane(group)
+            .and_then(|pane| pane.chat.as_ref())
+            .and_then(|chat| chat.kind)
+    } else {
+        s.chat_in_group(group).and_then(|chat| chat.kind)
+    };
+    if let Some(kind) = chat_kind {
         return kind;
     }
     for pane in s.panes.iter().filter(|pane| pane.group == group) {
@@ -267,6 +274,9 @@ pub(super) fn header_subtitle(name: String, pal: &ChromePalette) -> El {
 
 /// A pane-specific front icon: a plugin-registered custom icon wins over built-in detection.
 pub(super) fn pane_front_icon(s: &State, pane: &Pane, slot: &str, size: f32, dark: bool) -> El {
+    if let Some(kind) = pane.chat.as_ref().and_then(|chat| chat.kind) {
+        return app_icon(kind, slot, size, dark);
+    }
     let command = pane
         .session
         .foreground_command()
@@ -285,7 +295,14 @@ pub(crate) fn group_front_icon(s: &State, group: usize, slot: &str, size: f32, d
     if let Some(kind) = s.reconnecting_tab_icon(group) {
         return app_icon(kind, slot, size, dark);
     }
-    if let Some(kind) = s.chat_in_group(group).and_then(|chat| chat.kind) {
+    let chat_kind = if group == s.active_group() {
+        s.tab_title_pane(group)
+            .and_then(|pane| pane.chat.as_ref())
+            .and_then(|chat| chat.kind)
+    } else {
+        s.chat_in_group(group).and_then(|chat| chat.kind)
+    };
+    if let Some(kind) = chat_kind {
         return app_icon(kind, slot, size, dark);
     }
     if group == s.active_group() && s.panes.iter().filter(|pane| pane.group == group).count() > 1 {

@@ -6,7 +6,7 @@ fn wait_ready(rt: &mut rune::Runtime<State>) -> bool {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     while std::time::Instant::now() < deadline {
         rt.frame(1.0 / 60.0);
-        if rt.state.agent_chat.as_ref().is_some_and(|chat| chat.ready) {
+        if rt.state.pane().chat.as_ref().is_some_and(|chat| chat.ready) {
             return true;
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
@@ -28,9 +28,8 @@ fn agent_chat_renders_routes_keys_and_closes() {
             None,
         )
         .unwrap();
-        chat.pane = Some(s.pane().token.clone());
         chat.input.focused = true;
-        s.agent_chat = Some(chat);
+        s.pane_mut().chat = Some(chat);
     });
     rt.frame(0.0);
     assert!(rt.find("agent-chat").is_some(), "the chat fills the frame");
@@ -55,14 +54,15 @@ fn agent_chat_renders_routes_keys_and_closes() {
     rt.frame(1.0 / 60.0);
     assert_eq!(
         rt.state
-            .agent_chat
+            .pane()
+            .chat
             .as_ref()
             .map(|chat| chat.input.text.as_str()),
         Some("hi")
     );
     rt.key(bare_key(Key::Enter));
     rt.frame(1.0 / 60.0);
-    let chat = rt.state.agent_chat.as_ref().expect("still open");
+    let chat = rt.state.pane().chat.as_ref().expect("still open");
     assert!(
         chat.input.text.is_empty(),
         "the composer clears after sending"
@@ -83,7 +83,93 @@ fn agent_chat_renders_routes_keys_and_closes() {
     // Escape closes it and the terminal gets the keys again.
     rt.key(bare_key(Key::Escape));
     rt.frame(1.0 / 60.0);
-    assert!(rt.state.agent_chat.is_none(), "Escape closes the chat");
+    assert!(rt.state.pane().chat.is_none(), "Escape closes the chat");
+}
+
+#[test]
+fn agent_chat_works_in_each_split_pane_independently() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = crate::agent_chat::fake_acp_agent(dir.path());
+    let mut rt = configured_runtime();
+    let start_chat = |s: &mut State| {
+        let mut chat = AgentChat::start(
+            "sh",
+            &[script.to_str().unwrap()],
+            Some("/tmp"),
+            "Fake",
+            None,
+        )
+        .unwrap();
+        chat.input.focused = true;
+        s.pane_mut().chat = Some(chat);
+    };
+    rt.update(|s, _| start_chat(s));
+    rt.update(|s, _| {
+        s.split();
+        start_chat(s);
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while std::time::Instant::now() < deadline
+        && !rt
+            .state
+            .panes
+            .iter()
+            .all(|pane| pane.chat.as_ref().is_some_and(|chat| chat.ready))
+    {
+        rt.frame(1.0 / 60.0);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.panes.len(), 2);
+    assert!(
+        rt.state
+            .panes
+            .iter()
+            .all(|pane| pane.chat.as_ref().is_some_and(|chat| chat.ready)),
+        "both split panes finish the ACP handshake"
+    );
+    let roots: Vec<_> = rt
+        .elements()
+        .into_iter()
+        .filter(|el| el.key.as_deref() == Some("agent-chat"))
+        .map(|el| el.rect)
+        .collect();
+    assert_eq!(roots.len(), 2, "one chat per split pane");
+    assert!(
+        (roots[0][0] - roots[1][0]).abs() > 50.0,
+        "the chats sit side by side: {roots:?}"
+    );
+
+    // The tab title follows the focused split's chat.
+    rt.update(|s, _| {
+        s.panes[0].chat.as_mut().unwrap().agent = String::from("First");
+        s.panes[1].chat.as_mut().unwrap().agent = String::from("Second");
+    });
+    // Typing goes to the focused pane's composer only.
+    rt.update(|s, _| s.focus(0));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.tab_display_title(0), "First");
+    rt.update(|s, _| s.focus(1));
+    assert_eq!(rt.state.active, 1, "pane 1 focused");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.tab_display_title(0), "Second");
+    for key in [text_key("h"), text_key("i")] {
+        rt.key(key);
+    }
+    rt.frame(1.0 / 60.0);
+    let texts: Vec<_> = rt
+        .state
+        .panes
+        .iter()
+        .map(|pane| pane.chat.as_ref().unwrap().input.text.clone())
+        .collect();
+    assert_eq!(texts, vec![String::new(), String::from("hi")]);
+
+    // Closing the focused chat leaves the other pane's chat alive.
+    rt.key(bare_key(Key::Escape));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.panes[0].chat.is_some());
+    assert!(rt.state.panes[1].chat.is_none());
 }
 
 #[test]
@@ -93,7 +179,7 @@ fn agent_chat_entrance_cascades_header_body_and_dock() {
     let mut rt = configured_runtime();
     rt.frame(1.0 / 60.0);
     rt.update(|s, tx| {
-        let mut chat = AgentChat::start(
+        let chat = AgentChat::start(
             "sh",
             &[script.to_str().unwrap()],
             Some("/tmp"),
@@ -101,8 +187,7 @@ fn agent_chat_entrance_cascades_header_body_and_dock() {
             None,
         )
         .unwrap();
-        chat.pane = Some(s.pane().token.clone());
-        s.agent_chat = Some(chat);
+        s.pane_mut().chat = Some(chat);
         // `update` is an unprompted commit, where rune lands entrances at once.
         tx.animated();
     });
@@ -167,7 +252,7 @@ fn acp_ipc_rejects_unknown_or_missing_agents() {
         .state
         .answer_ipc(r#"{"cmd":"acp","args":{"agent":"nope"}}"#);
     assert!(unknown.contains("unknown agent nope"), "{unknown}");
-    assert!(rt.state.agent_chat.is_none());
+    assert!(rt.state.pane().chat.is_none());
 }
 
 #[test]
@@ -180,7 +265,7 @@ fn a_demo_foreground_agent_does_not_open_a_chat() {
     });
     rt.frame(1.0 / 60.0);
     assert!(
-        rt.state.agent_chat.is_none(),
+        rt.state.pane().chat.is_none(),
         "only a live pane with a real child opens the chat"
     );
 }
@@ -199,16 +284,16 @@ fn agent_chat_model_and_thinking_chips_switch_config_options() {
             None,
         )
         .unwrap();
-        chat.pane = Some(s.pane().token.clone());
         chat.input.focused = true;
-        s.agent_chat = Some(chat);
+        s.pane_mut().chat = Some(chat);
     });
     assert!(wait_ready(&mut rt), "the ACP handshake completes");
     rt.frame(1.0 / 60.0);
 
     let current = |rt: &rune::Runtime<State>, id: &str| {
         rt.state
-            .agent_chat
+            .pane()
+            .chat
             .as_ref()
             .unwrap()
             .options
@@ -258,9 +343,8 @@ fn agent_chat_ctrl_c_clears_stops_then_exits() {
             None,
         )
         .unwrap();
-        chat.pane = Some(s.pane().token.clone());
         chat.input.focused = true;
-        s.agent_chat = Some(chat);
+        s.pane_mut().chat = Some(chat);
     });
     assert!(wait_ready(&mut rt), "the ACP handshake completes");
     rt.frame(1.0 / 60.0);
@@ -281,7 +365,8 @@ fn agent_chat_ctrl_c_clears_stops_then_exits() {
     rt.frame(1.0 / 60.0);
     let chat = rt
         .state
-        .agent_chat
+        .pane()
+        .chat
         .as_ref()
         .expect("draft clear keeps the chat");
     assert!(chat.input.text.is_empty(), "Ctrl+C clears the draft");
@@ -289,7 +374,12 @@ fn agent_chat_ctrl_c_clears_stops_then_exits() {
     // Idle: the first press arms the exit, the second closes the chat and kills the agent.
     rt.key(ctrl_c());
     rt.frame(1.0 / 60.0);
-    let chat = rt.state.agent_chat.as_ref().expect("first press only arms");
+    let chat = rt
+        .state
+        .pane()
+        .chat
+        .as_ref()
+        .expect("first press only arms");
     assert!(
         chat.entries
             .iter()
@@ -298,7 +388,7 @@ fn agent_chat_ctrl_c_clears_stops_then_exits() {
     rt.key(ctrl_c());
     rt.frame(1.0 / 60.0);
     assert!(
-        rt.state.agent_chat.is_none(),
+        rt.state.pane().chat.is_none(),
         "second Ctrl+C exits the chat"
     );
 }
@@ -318,9 +408,8 @@ fn agent_chat_hides_the_pane_header_and_names_the_tab() {
         )
         .unwrap();
         chat.kind = Some(crate::ui::app_icon::AppKind::Omp);
-        chat.pane = Some(s.pane().token.clone());
         chat.input.focused = true;
-        s.agent_chat = Some(chat);
+        s.pane_mut().chat = Some(chat);
     });
     assert!(wait_ready(&mut rt), "the ACP handshake completes");
     rt.frame(1.0 / 60.0);
@@ -343,7 +432,7 @@ fn agent_chat_hides_the_pane_header_and_names_the_tab() {
     for _ in 0..5 {
         rt.frame(1.0 / 60.0);
     }
-    assert!(rt.state.agent_chat.is_none());
+    assert!(rt.state.pane().chat.is_none());
     assert!(
         rt.find("session-header").is_some(),
         "the session header returns with the terminal"
@@ -364,9 +453,8 @@ fn agent_chat_user_bubble_pads_symmetrically_and_wraps_within_max_width() {
             None,
         )
         .unwrap();
-        chat.pane = Some(s.pane().token.clone());
         chat.input.focused = true;
-        s.agent_chat = Some(chat);
+        s.pane_mut().chat = Some(chat);
     });
     assert!(wait_ready(&mut rt));
     let entry = |text: &str| crate::agent_chat::ChatEntry {
@@ -379,7 +467,7 @@ fn agent_chat_user_bubble_pads_symmetrically_and_wraps_within_max_width() {
         streaming: false,
     };
     rt.update(|s, _| {
-        let chat = s.agent_chat.as_mut().unwrap();
+        let chat = s.pane_mut().chat.as_mut().unwrap();
         chat.entries.push(entry("Oi"));
         chat.entries.push(entry(
             "uma mensagem bem mais longa para ver como a bolha quebra linha dentro do limite de largura",
