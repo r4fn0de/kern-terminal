@@ -142,6 +142,7 @@ pub(crate) fn ensure_supervisor_agent() {
         {
             return;
         }
+        // SAFETY: getuid is always safe to call; it has no preconditions and cannot fail.
         let uid = unsafe { libc::getuid() };
         let domain = format!("gui/{uid}");
         let _ = std::process::Command::new("launchctl")

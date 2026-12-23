@@ -6,12 +6,61 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{Receiver, sync_channel};
 
 use rune::Waker;
 use serde_json::{Value, json};
 
 use crate::ui::terminal::app_icon::AppKind;
+
+/// Longest line accepted from the agent's stdout; longer lines are drained and dropped.
+const MAX_LINE_BYTES: usize = 1024 * 1024;
+
+/// Lines buffered between the reader thread and the UI poll.
+const MAX_QUEUED_LINES: usize = 256;
+
+enum LineRead {
+    Line,
+    Oversize,
+    Eof,
+}
+
+/// Reads one newline-terminated line (without the newline) into `buf`, bounded to
+/// `MAX_LINE_BYTES`. An over-long line is consumed to its end and reported as
+/// `Oversize` rather than accumulated.
+fn read_bounded_line(reader: &mut impl BufRead, buf: &mut Vec<u8>) -> std::io::Result<LineRead> {
+    let mut oversize = false;
+    loop {
+        let available = reader.fill_buf()?;
+        if available.is_empty() {
+            return Ok(if oversize {
+                LineRead::Oversize
+            } else if buf.is_empty() {
+                LineRead::Eof
+            } else {
+                LineRead::Line
+            });
+        }
+        let newline = available.iter().position(|&b| b == b'\n');
+        let chunk_len = newline.unwrap_or(available.len());
+        if !oversize {
+            if buf.len() + chunk_len > MAX_LINE_BYTES {
+                oversize = true;
+                buf.clear();
+            } else {
+                buf.extend_from_slice(&available[..chunk_len]);
+            }
+        }
+        reader.consume(chunk_len + usize::from(newline.is_some()));
+        if newline.is_some() {
+            return Ok(if oversize {
+                LineRead::Oversize
+            } else {
+                LineRead::Line
+            });
+        }
+    }
+}
 
 /// The ACP entry of an agent, when it has one: the native chat is offered only then.
 /// Agents without a built-in ACP mode run through their published adapter on `npx`
@@ -414,12 +463,39 @@ impl AgentChat {
             .stdin
             .take()
             .ok_or_else(|| String::from("the agent has no stdin"))?;
-        let (tx, lines) = channel();
+        let (tx, lines) = sync_channel(MAX_QUEUED_LINES);
         std::thread::spawn(move || {
-            for line in BufReader::new(stdout).lines() {
-                let Ok(line) = line else { break };
-                if tx.send(line).is_err() {
-                    return;
+            let mut reader = BufReader::new(stdout);
+            let mut buf = Vec::new();
+            let mut reported_oversize = false;
+            loop {
+                buf.clear();
+                match read_bounded_line(&mut reader, &mut buf) {
+                    Ok(LineRead::Eof) => break,
+                    Ok(LineRead::Oversize) => {
+                        if reported_oversize {
+                            continue;
+                        }
+                        reported_oversize = true;
+                        let notice = format!(
+                            "agent output line exceeded {MAX_LINE_BYTES} bytes and was dropped"
+                        );
+                        if tx.send(notice).is_err() {
+                            return;
+                        }
+                    }
+                    Ok(LineRead::Line) => {
+                        if buf.last() == Some(&b'\r') {
+                            buf.pop();
+                        }
+                        let Ok(line) = std::str::from_utf8(&buf) else {
+                            break;
+                        };
+                        if tx.send(line.to_string()).is_err() {
+                            return;
+                        }
+                    }
+                    Err(_) => break,
                 }
                 if let Some(waker) = &waker {
                     waker();
@@ -563,7 +639,7 @@ impl AgentChat {
                 })
             })
             .collect();
-        sessions.sort_by(|a, b| b.updated.cmp(&a.updated));
+        sessions.sort_by_key(|s| std::cmp::Reverse(s.updated));
         sessions
     }
 
@@ -732,8 +808,13 @@ impl AgentChat {
         let Ok(raw) = serde_json::to_string(&stored) else {
             return;
         };
-        let _ = std::fs::create_dir_all(dir);
-        let _ = std::fs::write(&path, raw);
+        if let Err(err) = crate::platform::fsutil::write_private_file(&path, raw) {
+            eprintln!(
+                "kern: could not save chat history {}: {err}",
+                path.display()
+            );
+            return;
+        }
         self.active_history = Some(path);
         self.dirty = false;
         self.last_save = std::time::Instant::now();

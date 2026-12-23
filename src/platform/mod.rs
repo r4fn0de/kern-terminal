@@ -65,10 +65,14 @@ mod mac_notify {
             return false;
         };
         // SAFETY: AppKit singleton accessors return live objects; nil checks follow.
+        // SAFETY: `mainBundle` is the process-lifetime NSBundle singleton; the receiver is
+        // a live class object and the result is null-checked immediately.
         let main_bundle: *mut AnyObject = unsafe { msg_send![bundle_cls, mainBundle] };
         if main_bundle.is_null() {
             return false;
         }
+        // SAFETY: `main_bundle` is the live NSBundle singleton (non-null above) and
+        // `bundleIdentifier` returns a live or null object, checked immediately.
         let ident: *mut AnyObject = unsafe { msg_send![main_bundle, bundleIdentifier] };
         if ident.is_null() {
             return false;
@@ -76,6 +80,8 @@ mod mac_notify {
         let Some(center_cls) = AnyClass::get(c"UNUserNotificationCenter") else {
             return false;
         };
+        // SAFETY: `currentNotificationCenter` returns the process-lifetime
+        // UNUserNotificationCenter singleton; the result is null-checked immediately.
         let center: *mut AnyObject = unsafe { msg_send![center_cls, currentNotificationCenter] };
         if center.is_null() {
             return false;
@@ -83,6 +89,9 @@ mod mac_notify {
         install_delegate(center);
 
         if AUTH.load(Ordering::Acquire) == GRANTED {
+            // SAFETY: `center` is the live process-lifetime `UNUserNotificationCenter`
+            // singleton from `currentNotificationCenter` (non-null, checked above); `deliver`
+            // only sends valid UserNotifications selectors to it and to objects it creates.
             unsafe { deliver(center, title, body) };
         } else {
             PENDING
@@ -114,16 +123,40 @@ mod mac_notify {
     }
 
     fn request(center: *mut AnyObject) {
-        let center_addr = center as usize;
         let block = RcBlock::new(move |granted: Bool, _: *mut AnyObject| {
-            let granted = granted.as_bool();
-            AUTH.store(if granted { GRANTED } else { DENIED }, Ordering::Release);
-            let pending = std::mem::take(&mut *PENDING.lock().unwrap());
-            if granted {
-                for (title, body) in pending {
-                    unsafe { deliver(center_addr as *mut AnyObject, &title, &body) }
+            // The block2 trampoline is `extern "C-unwind"`: it does not catch panics, so a
+            // panic here would unwind across the UserNotifications framework's foreign
+            // frames. Catch it and treat a failure as a dropped notification.
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let granted = granted.as_bool();
+                AUTH.store(if granted { GRANTED } else { DENIED }, Ordering::Release);
+                // A poisoned mutex must never panic inside this foreign callback; the
+                // pending queue it guards is recoverable from a poisoned state.
+                let pending =
+                    std::mem::take(&mut *PENDING.lock().unwrap_or_else(|e| e.into_inner()));
+                if granted {
+                    // The center is re-fetched here instead of carrying the raw pointer
+                    // (as an integer) into the block: `currentNotificationCenter` returns
+                    // the process-lifetime singleton, so re-fetching it is always live
+                    // and needs no retain across the async boundary.
+                    let Some(center_cls) = AnyClass::get(c"UNUserNotificationCenter") else {
+                        return;
+                    };
+                    // SAFETY: `currentNotificationCenter` returns the process-lifetime
+                    // UNUserNotificationCenter singleton; the result is null-checked
+                    // immediately below.
+                    let center: *mut AnyObject =
+                        unsafe { msg_send![center_cls, currentNotificationCenter] };
+                    if !center.is_null() {
+                        for (title, body) in pending {
+                            // SAFETY: `center` is the live singleton re-fetched and
+                            // null-checked above; `deliver` only sends valid
+                            // UserNotifications selectors to it and to objects it creates.
+                            unsafe { deliver(center, &title, &body) }
+                        }
+                    }
                 }
-            }
+            }));
         });
         // SAFETY: `center` is live; options = Badge|Sound|Alert (1|2|4).
         unsafe {
@@ -135,7 +168,19 @@ mod mac_notify {
         }
     }
 
+    /// Posts a notification request to `center`.
+    ///
+    /// # Safety
+    ///
+    /// `center` must point to a live `UNUserNotificationCenter` for the duration of the
+    /// call (the process-lifetime singleton from `currentNotificationCenter`). The message
+    /// sends below rely on the UserNotifications API's selector/argument signatures, and
+    /// `content` is retained by `new` and released exactly once here, so callers must not
+    /// release it.
     unsafe fn deliver(center: *mut AnyObject, title: &str, body: &str) {
+        // SAFETY: `center` is a live `UNUserNotificationCenter` per the caller contract
+        // above; every selector and argument matches the UserNotifications API, and the
+        // `content` object created by `new` is released exactly once at the end.
         unsafe {
             let Some(content_cls) = AnyClass::get(c"UNMutableNotificationContent") else {
                 return;

@@ -606,10 +606,8 @@ fn agent_chat_history_recalls_sent_prompts() {
 
     for prompt in ["first question", "second question"] {
         for ch in prompt.chars() {
-            for key in [ch.to_string()] {
-                let key = text_key(&key);
-                rt.key(key);
-            }
+            let key = text_key(&ch.to_string());
+            rt.key(key);
         }
         rt.key(Key::Enter.into());
         rt.frame(1.0 / 60.0);

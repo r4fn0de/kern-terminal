@@ -4,6 +4,7 @@
 //! before the URL so a hostile string can never become a flag. Git plugins that declare
 //! sensitive permissions stay `PendingApproval` until the user reviews them in Settings.
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 
@@ -96,11 +97,30 @@ pub fn install_from_git(url_input: &str, plugins_dir: &Path) -> Result<PluginId,
     result
 }
 
-fn finish_install(tmp: &Path, plugins_dir: &Path) -> Result<PluginId, String> {
-    let manifest_text = std::fs::read_to_string(tmp.join("plugin.toml"))
+/// Upper bound for a repository's `plugin.toml`, which is attacker-controlled.
+const MAX_MANIFEST_BYTES: u64 = 256 * 1024;
+
+fn read_manifest_limited(path: &Path) -> Result<String, String> {
+    let file =
+        std::fs::File::open(path).map_err(|_| String::from("repository has no plugin.toml"))?;
+    let mut text = String::new();
+    file.take(MAX_MANIFEST_BYTES + 1)
+        .read_to_string(&mut text)
         .map_err(|_| String::from("repository has no plugin.toml"))?;
+    if text.len() as u64 > MAX_MANIFEST_BYTES {
+        return Err(String::from("plugin.toml is too large"));
+    }
+    Ok(text)
+}
+
+fn finish_install(tmp: &Path, plugins_dir: &Path) -> Result<PluginId, String> {
+    let manifest_text = read_manifest_limited(&tmp.join("plugin.toml"))?;
     let manifest = PluginManifest::parse(&manifest_text)?;
-    if !tmp.join(&manifest.entry).is_file() {
+    let entry = tmp.join(&manifest.entry);
+    let (Ok(tmp_canon), Ok(entry_canon)) = (tmp.canonicalize(), entry.canonicalize()) else {
+        return Err(format!("entry point {} missing", manifest.entry));
+    };
+    if !entry_canon.starts_with(&tmp_canon) || !entry_canon.is_file() {
         return Err(format!("entry point {} missing", manifest.entry));
     }
     if !valid_plugin_id(&manifest.id) {

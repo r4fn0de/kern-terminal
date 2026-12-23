@@ -2,11 +2,16 @@
 //!
 //! The file is re-read only when its size or mtime changes, so polling costs one `stat`.
 
+use std::collections::VecDeque;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 /// Most recent entries kept from the history file.
 const MAX_COMMANDS: usize = 5000;
+
+/// Most bytes read from the end of the history file.
+const MAX_HISTORY_BYTES: u64 = 4 * 1024 * 1024;
 
 /// Cached shell history, oldest command first.
 #[derive(Default)]
@@ -58,7 +63,7 @@ impl HistoryCache {
         }
         self.modified = modified;
         self.len = len;
-        if let Ok(bytes) = std::fs::read(path) {
+        if let Ok(bytes) = read_history_tail(path) {
             self.commands = parse_history(&bytes, path);
         }
     }
@@ -128,6 +133,25 @@ fn history_path() -> Option<PathBuf> {
     }
 }
 
+/// Reads at most the last `MAX_HISTORY_BYTES` of the history file, dropping any partial
+/// first line when the file was truncated.
+fn read_history_tail(path: &Path) -> std::io::Result<Vec<u8>> {
+    let mut file = std::fs::File::open(path)?;
+    let len = file.metadata()?.len();
+    let skip = len.saturating_sub(MAX_HISTORY_BYTES);
+    if skip > 0 {
+        file.seek(SeekFrom::Start(skip))?;
+    }
+    let mut bytes = Vec::with_capacity((len - skip) as usize);
+    file.take(MAX_HISTORY_BYTES).read_to_end(&mut bytes)?;
+    if skip > 0
+        && let Some(newline) = bytes.iter().position(|&b| b == b'\n')
+    {
+        bytes.drain(..=newline);
+    }
+    Ok(bytes)
+}
+
 /// Parses zsh (extended and plain), bash and fish history files into commands, oldest first.
 fn parse_history(bytes: &[u8], path: &Path) -> Vec<String> {
     let text = String::from_utf8_lossy(bytes);
@@ -135,7 +159,7 @@ fn parse_history(bytes: &[u8], path: &Path) -> Vec<String> {
         .file_name()
         .and_then(|name| name.to_str())
         .is_some_and(|name| name.contains("fish_history"));
-    let mut commands: Vec<String> = Vec::new();
+    let mut commands: VecDeque<String> = VecDeque::new();
     if fish {
         for line in text.lines() {
             let Some(rest) = line.strip_prefix("- cmd: ") else {
@@ -144,10 +168,10 @@ fn parse_history(bytes: &[u8], path: &Path) -> Vec<String> {
             let cmd = rest.replace("\\n", "\n");
             push_command(&mut commands, cmd);
         }
-        return commands;
+        return commands.into_iter().collect();
     }
     let mut current: Option<String> = None;
-    let flush = |commands: &mut Vec<String>, current: &mut Option<String>| {
+    let flush = |commands: &mut VecDeque<String>, current: &mut Option<String>| {
         if let Some(cmd) = current.take() {
             push_command(commands, cmd);
         }
@@ -190,18 +214,17 @@ fn parse_history(bytes: &[u8], path: &Path) -> Vec<String> {
         }
     }
     flush(&mut commands, &mut current);
-    commands
+    commands.into_iter().collect()
 }
 
-fn push_command(commands: &mut Vec<String>, cmd: String) {
+fn push_command(commands: &mut VecDeque<String>, cmd: String) {
     let cmd = cmd.trim_end().to_string();
     if cmd.is_empty() {
         return;
     }
-    commands.push(cmd);
+    commands.push_back(cmd);
     if commands.len() > MAX_COMMANDS {
-        let drop = commands.len() - MAX_COMMANDS;
-        commands.drain(..drop);
+        commands.pop_front();
     }
 }
 

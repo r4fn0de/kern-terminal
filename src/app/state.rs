@@ -521,11 +521,14 @@ pub(crate) fn terminal_snapshot_config_changed(before: &Config, after: &Config) 
 pub(crate) fn save_config_async(config: &Config) {
     let for_worker = config.clone();
     if rune::task::spawn("kern-save-config", move || {
-        let _ = for_worker.save();
+        if let Err(err) = for_worker.save() {
+            eprintln!("kern: could not save the settings: {err}");
+        }
     })
     .is_err()
+        && let Err(err) = config.save()
     {
-        let _ = config.save();
+        eprintln!("kern: could not save the settings: {err}");
     }
 }
 
@@ -1328,12 +1331,8 @@ impl State {
     pub(crate) fn update_config(&mut self, f: impl FnOnce(&mut Config)) {
         let mut config = self.config.clone();
         f(&mut config);
-        config.font_size = config.font_size.clamp(10.0, 24.0);
-        config.font_weight = config.font_weight.clamp(100.0, 900.0);
-        config.line_height = config.line_height.clamp(0.8, 2.0);
-        config.opacity = config.opacity.clamp(0.60, 1.00);
-        config.sidebar_width = config.sidebar_width.clamp(SIDEBAR_MIN_W, SIDEBAR_MAX_W);
         config.zoom = self.zoom;
+        config.sanitize();
         self.apply_preferences(config);
     }
 
@@ -3951,13 +3950,24 @@ impl State {
             return false;
         };
         let [_, _, w, h] = pane.grid;
-        if w <= 0.0 || h <= 0.0 || self.cell[0] <= 0.0 {
+        let sane_grid = w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0;
+        let sane_cell = self.cell[0].is_finite()
+            && self.cell[1].is_finite()
+            && self.cell[0] > 0.0
+            && self.cell[1] > 0.0
+            && self.scale.is_finite()
+            && self.scale > 0.0;
+        if !sane_grid || !sane_cell {
             return false;
         }
-        let cols = (w / self.cell[0]).floor().max(1.0) as u16;
-        let rows = (h / self.cell[1]).floor().max(1.0) as u16;
-        let cell_w = (self.cell[0] * self.scale).round() as u32;
-        let cell_h = (self.cell[1] * self.scale).round() as u32;
+        let cols = (w / self.cell[0]).floor().clamp(1.0, u16::MAX as f32) as u16;
+        let rows = (h / self.cell[1]).floor().clamp(1.0, u16::MAX as f32) as u16;
+        let cell_w = (self.cell[0] * self.scale)
+            .round()
+            .clamp(1.0, u32::MAX as f32) as u32;
+        let cell_h = (self.cell[1] * self.scale)
+            .round()
+            .clamp(1.0, u32::MAX as f32) as u32;
         if cols == pane.session.cols
             && rows == pane.session.rows
             && pane.session.cell_px() == (cell_w, cell_h)
@@ -3980,6 +3990,9 @@ impl State {
     }
 
     pub(crate) fn set_zoom(&mut self, zoom: f32) {
+        if !zoom.is_finite() {
+            return;
+        }
         let zoom = (zoom * 10.0).round().clamp(5.0, 30.0) / 10.0;
         if zoom == self.zoom {
             return;
@@ -4462,7 +4475,9 @@ impl State {
 }
 
 /// Applies settings that can change the font, the zoom and the pty geometry.
-pub(crate) fn apply_config(s: &mut State, config: Config) {
+pub(crate) fn apply_config(s: &mut State, mut config: Config) {
+    // Defense in depth: never let non-finite or out-of-range floats reach the geometry.
+    config.sanitize();
     // `Family::Named` wants a `'static` name; leak it only when the family changes.
     let family_changed = match (&config.font, s.family) {
         (None, None) => false,

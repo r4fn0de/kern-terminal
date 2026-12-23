@@ -1983,14 +1983,17 @@ impl Session {
         let (width, height) = (image.width().ok()?, image.height().ok()?);
         let format = image.format().ok()?;
         let data = image.data().ok()?;
-        let channels = match format {
+        let channels: u64 = match format {
             ImageFormat::Rgb => 3,
             ImageFormat::Rgba => 4,
             ImageFormat::GrayAlpha => 2,
             ImageFormat::Gray => 1,
             _ => return None,
         };
-        if width == 0 || height == 0 || data.len() < (width * height * channels) as usize {
+        let needed = u64::from(width)
+            .checked_mul(u64::from(height))
+            .and_then(|pixels| pixels.checked_mul(channels))?;
+        if width == 0 || height == 0 || needed > data.len() as u64 {
             return None;
         }
         let (sx, sy) = (
@@ -2002,10 +2005,15 @@ impl Session {
         if sw == 0 || sh == 0 {
             return None;
         }
-        let mut rgba = Vec::with_capacity((sw * sh * 4) as usize);
+        let capacity = (sw as usize)
+            .checked_mul(sh as usize)
+            .and_then(|pixels| pixels.checked_mul(4))?;
+        let mut rgba = Vec::with_capacity(capacity);
+        let channels = channels as usize;
         for y in sy..sy + sh {
             for x in sx..sx + sw {
-                let offset = ((y * width + x) * channels) as usize;
+                let pixel = u64::from(y) * u64::from(width) + u64::from(x);
+                let offset = usize::try_from(pixel).ok()?.checked_mul(channels)?;
                 match format {
                     ImageFormat::Rgb => rgba.extend_from_slice(&[
                         data[offset],

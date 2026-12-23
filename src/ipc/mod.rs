@@ -4,6 +4,7 @@
 pub(crate) mod server;
 
 use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::io::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -47,6 +48,31 @@ fn dev_ino(path: &std::path::Path) -> Option<(u64, u64)> {
         .map(|meta| (meta.dev(), meta.ino()))
 }
 
+/// An open directory fd for the socket's parent, used so every reclaim/chmod operation
+/// resolves only the basename inside that one directory instead of re-walking the full
+/// path (and any symlink planted in a shared parent) after each check.
+#[cfg(unix)]
+fn socket_dir_fd(path: &std::path::Path) -> Option<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
+    std::fs::File::options()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY)
+        .open(parent)
+        .ok()
+}
+
+/// The socket's basename as a NUL-terminated C string for the `*at` calls above.
+#[cfg(unix)]
+fn socket_base_cstring(path: &std::path::Path) -> Option<std::ffi::CString> {
+    use std::os::unix::ffi::OsStrExt;
+    path.file_name()
+        .and_then(|name| std::ffi::CString::new(name.as_bytes()).ok())
+}
+
 impl Server {
     pub fn start(waker: Waker) -> std::io::Result<Server> {
         let path = socket_path().ok_or_else(|| {
@@ -79,36 +105,79 @@ impl Server {
         {
             crate::platform::fsutil::ensure_private_dir(parent)?;
         }
+        // Reclaim and chmod operate relative to a directory fd for the socket's parent:
+        // the basename is resolved inside that one directory instead of re-walking the
+        // full path after every check, so an attacker who can write a shared parent can
+        // no longer redirect the operations through a swapped full path.
+        let dir_fd = socket_dir_fd(&path);
+        let base_name = socket_base_cstring(&path);
         // A crashed owner leaves its socket behind. Reclaim it only when it is a plain
         // socket (never a regular file or a symlink) and a connect is actively refused —
         // a live owner keeps the socket and this instance runs without one.
-        if let Ok(meta) = std::fs::symlink_metadata(&path) {
-            use std::os::unix::fs::FileTypeExt;
-            let plain_socket = meta.file_type().is_socket() && !meta.file_type().is_symlink();
-            if plain_socket {
-                match UnixStream::connect(&path) {
-                    Err(err) if err.kind() == std::io::ErrorKind::ConnectionRefused => {
-                        std::fs::remove_file(&path)?;
-                    }
+        if let (Some(dir), Some(name)) = (&dir_fd, base_name.as_deref()) {
+            // SAFETY: `libc::stat` contains only plain integer fields, valid when zeroed.
+            let mut st: libc::stat = unsafe { std::mem::zeroed() };
+            // SAFETY: `st` is valid writable memory for one `stat` record and `name` is a
+            // NUL-terminated basename; `AT_SYMLINK_NOFOLLOW` makes this an lstat relative
+            // to the already-open parent directory fd.
+            let entry_kind = (unsafe {
+                libc::fstatat(
+                    dir.as_raw_fd(),
+                    name.as_ptr(),
+                    &mut st,
+                    libc::AT_SYMLINK_NOFOLLOW,
+                )
+            } == 0)
+                .then_some(st.st_mode & libc::S_IFMT);
+            match entry_kind {
+                Some(libc::S_IFSOCK) => {
                     // Live, permission-denied, or anything unexpected: never delete.
-                    _ => {}
+                    let stale = matches!(
+                        UnixStream::connect(&path),
+                        Err(err) if err.kind() == std::io::ErrorKind::ConnectionRefused
+                    );
+                    if stale {
+                        // SAFETY: `name` is a NUL-terminated basename inside the open
+                        // parent directory fd; unlinkat removes exactly that entry.
+                        if unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), 0) } != 0 {
+                            return Err(std::io::Error::last_os_error());
+                        }
+                    }
                 }
-            } else if meta.file_type().is_symlink() || meta.file_type().is_file() {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::AlreadyExists,
-                    format!(
-                        "{} exists and is not a socket; refusing to remove it",
-                        path.display()
-                    ),
-                ));
+                Some(libc::S_IFLNK | libc::S_IFREG) => {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::AlreadyExists,
+                        format!(
+                            "{} exists and is not a socket; refusing to remove it",
+                            path.display()
+                        ),
+                    ));
+                }
+                // Missing, or anything else exotic: leave it to bind below.
+                _ => {}
             }
         }
         let listener = UnixListener::bind(&path)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            // The socket accepts writes to the user's shell: owner-only.
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+            // The socket accepts writes to the user's shell: owner-only. The chmod stays
+            // dirfd-relative so the basename is resolved inside the opened parent, never
+            // through a swapped full path.
+            match (&dir_fd, base_name.as_deref()) {
+                (Some(dir), Some(name)) => {
+                    // SAFETY: `name` is a NUL-terminated basename inside the open parent
+                    // directory fd and 0o600 only restricts access to the owner.
+                    if unsafe { libc::fchmodat(dir.as_raw_fd(), name.as_ptr(), 0o600, 0) } != 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                }
+                // No usable directory fd (unusual parent): the old path-based chmod,
+                // accepting the small residual race rather than skipping the hardening.
+                _ => {
+                    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+                }
+            }
         }
         let socket_id = dev_ino(&path);
         let (tx, rx) = channel();

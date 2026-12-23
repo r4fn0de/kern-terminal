@@ -2,7 +2,7 @@
 //! `.lua` scripts with `-- @kern-*` headers, and the persisted `plugins.toml` registry.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
@@ -56,6 +56,20 @@ impl PluginManifest {
         let manifest: PluginManifest = toml::from_str(text).map_err(|e| e.to_string())?;
         if manifest.id.trim().is_empty() {
             return Err(String::from("plugin.toml: missing id"));
+        }
+        if manifest.entry.trim().is_empty() {
+            return Err(String::from("plugin.toml: missing entry"));
+        }
+        // The entrypoint must stay inside the plugin directory: only plain path segments
+        // are allowed, never absolute/rooted paths, prefixes, `.` or `..`.
+        if !Path::new(&manifest.entry)
+            .components()
+            .all(|component| matches!(component, Component::Normal(_)))
+        {
+            return Err(format!(
+                "plugin.toml: unsafe entry path {:?}",
+                manifest.entry
+            ));
         }
         Ok(manifest)
     }
@@ -252,14 +266,19 @@ pub fn discover_plugins(dir: &Path) -> Vec<DiscoveredPlugin> {
                 continue;
             };
             let entry_path = path.join(&manifest.entry);
-            if entry_path.is_file() {
-                out.push(DiscoveredPlugin {
-                    manifest,
-                    dir: path,
-                    entry_path,
-                    single_file: false,
-                });
+            let (Ok(canon_dir), Ok(canon_entry)) = (path.canonicalize(), entry_path.canonicalize())
+            else {
+                continue;
+            };
+            if !canon_entry.starts_with(&canon_dir) || !canon_entry.is_file() {
+                continue;
             }
+            out.push(DiscoveredPlugin {
+                manifest,
+                dir: path,
+                entry_path: canon_entry,
+                single_file: false,
+            });
         } else if path.extension().is_some_and(|ext| ext == "lua")
             && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
         {

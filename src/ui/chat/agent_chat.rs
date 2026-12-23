@@ -560,9 +560,9 @@ pub(crate) fn agent_chat(
                     .color(k.c.text_base)
                     .placeholder(format!("Ask {}…", chat.agent), k.c.text_faint)
                     .label(format!("Ask {}", chat.agent))
-                    .on_edit(move |s: &mut State| {
-                        &mut s.chat_mut(motion_id).expect("chat open").input
-                    }),
+                    .on_edit_opt(rune::edit_access_opt(move |s: &mut State| {
+                        s.chat_mut(motion_id).map(|chat| &mut chat.input)
+                    })),
                 1,
                 8,
             ))

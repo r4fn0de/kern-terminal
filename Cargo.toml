@@ -2,6 +2,7 @@
 name = "kern-terminal"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.99.1"
 publish = false
 description = "A native GPU-accelerated terminal for macOS, built with Rune"
 license = "MIT"
@@ -38,6 +39,10 @@ block2 = "0.6"
 [features]
 # Headless agent tooling (--snap, --tree, --script) in release builds; debug builds always have it.
 tooling = ["rune/tooling"]
+
+[lints.clippy]
+# Every `unsafe` block must carry a `// SAFETY:` justification for reviewers.
+undocumented_unsafe_blocks = "deny"
 
 # Rune patches these crates through its root [patch.crates-io]; a dependency's [patch]
 # doesn't reach this workspace, so repeat the table at the same rev.

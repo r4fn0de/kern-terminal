@@ -10,6 +10,8 @@ use std::str::FromStr;
 pub(crate) const SIDEBAR_DEFAULT_W: f32 = 224.0;
 pub(crate) const SIDEBAR_MIN_W: f32 = 170.0;
 pub(crate) const SIDEBAR_MAX_W: f32 = 380.0;
+pub(crate) const ZOOM_MIN: f32 = 0.5;
+pub(crate) const ZOOM_MAX: f32 = 3.0;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ThemeMode {
@@ -390,6 +392,25 @@ fn limit_string(value: Option<usize>) -> String {
     value.map_or_else(|| String::from("unlimited"), |v| v.to_string())
 }
 
+/// Parses a float setting, rejecting non-finite values (`NaN`, `inf`) before clamping:
+/// `f32::clamp` passes NaN through, so a non-finite parse keeps the previous value.
+fn parse_bounded(value: &str, min: f32, max: f32) -> Option<f32> {
+    value
+        .parse::<f32>()
+        .ok()
+        .filter(|v| v.is_finite())
+        .map(|v| v.clamp(min, max))
+}
+
+/// Clamps a float setting into range, falling back to `fallback` for non-finite values.
+fn bounded(value: f32, min: f32, max: f32, fallback: f32) -> f32 {
+    if value.is_finite() {
+        value.clamp(min, max)
+    } else {
+        fallback
+    }
+}
+
 fn bool_value(value: &str) -> Option<bool> {
     match value.trim().to_ascii_lowercase().as_str() {
         "true" | "yes" | "1" | "on" => Some(true),
@@ -465,27 +486,21 @@ impl Config {
                         .then(|| value.to_string());
                 }
                 "font_size" => {
-                    self.font_size = value
-                        .parse()
-                        .map(|size: f32| size.clamp(10.0, 24.0))
-                        .unwrap_or(self.font_size);
+                    self.font_size = parse_bounded(value, 10.0, 24.0).unwrap_or(self.font_size);
                 }
                 "font_weight" => {
-                    self.font_weight = value
-                        .parse()
-                        .map(|weight: f32| weight.clamp(100.0, 900.0))
-                        .unwrap_or(self.font_weight);
+                    self.font_weight =
+                        parse_bounded(value, 100.0, 900.0).unwrap_or(self.font_weight);
                 }
                 "line_height" => {
-                    self.line_height = value
-                        .parse()
-                        .map(|height: f32| height.clamp(0.8, 2.0))
-                        .unwrap_or(self.line_height);
+                    self.line_height = parse_bounded(value, 0.8, 2.0).unwrap_or(self.line_height);
                 }
                 "window" => {
                     self.window = window_value(value).or(self.window);
                 }
-                "zoom" => self.zoom = value.parse().unwrap_or(self.zoom),
+                "zoom" => {
+                    self.zoom = parse_bounded(value, ZOOM_MIN, ZOOM_MAX).unwrap_or(self.zoom);
+                }
                 "shell" => {
                     self.shell = (!value.is_empty()).then(|| value.to_string());
                 }
@@ -548,10 +563,7 @@ impl Config {
                     }
                 }
                 "opacity" => {
-                    self.opacity = value
-                        .parse()
-                        .map(|opacity: f32| opacity.clamp(0.60, 1.00))
-                        .unwrap_or(self.opacity);
+                    self.opacity = parse_bounded(value, 0.60, 1.00).unwrap_or(self.opacity);
                 }
                 "solid_window" => {
                     self.solid_window = bool_value(value).unwrap_or(self.solid_window);
@@ -638,7 +650,7 @@ impl Config {
         }
         out.push_str(&format!(
             "opacity = {:.2}\n",
-            self.opacity.clamp(0.60, 1.00)
+            bounded(self.opacity, 0.60, 1.00, 0.95)
         ));
         out.push_str(&format!("solid_window = {}\n", self.solid_window));
         out.push_str(&format!("cursor_style = {}\n", self.cursor_style.as_str()));
@@ -671,7 +683,12 @@ impl Config {
         out.push_str(&format!("sidebar = {}\n", self.sidebar));
         out.push_str(&format!(
             "sidebar_width = {:.0}\n",
-            self.sidebar_width.clamp(SIDEBAR_MIN_W, SIDEBAR_MAX_W)
+            bounded(
+                self.sidebar_width,
+                SIDEBAR_MIN_W,
+                SIDEBAR_MAX_W,
+                SIDEBAR_DEFAULT_W
+            )
         ));
         match &self.font {
             Some(font) => out.push_str(&format!("font = {}\n", quoted(font))),
@@ -679,15 +696,15 @@ impl Config {
         }
         out.push_str(&format!(
             "font_size = {:.0}\n",
-            self.font_size.clamp(10.0, 24.0)
+            bounded(self.font_size, 10.0, 24.0, 13.0)
         ));
         out.push_str(&format!(
             "font_weight = {:.0}\n",
-            self.font_weight.clamp(100.0, 900.0)
+            bounded(self.font_weight, 100.0, 900.0, 400.0)
         ));
         out.push_str(&format!(
             "line_height = {:.2}\n",
-            self.line_height.clamp(0.8, 2.0)
+            bounded(self.line_height, 0.8, 2.0, 1.0)
         ));
         if let Some(window) = &self.window {
             out.push_str(&format!(
@@ -701,7 +718,10 @@ impl Config {
                 u8::from(window.full_screen),
             ));
         }
-        out.push_str(&format!("zoom = {:.2}\n", self.zoom));
+        out.push_str(&format!(
+            "zoom = {:.2}\n",
+            bounded(self.zoom, ZOOM_MIN, ZOOM_MAX, 1.0)
+        ));
         if let Some(shell) = &self.shell {
             out.push_str(&format!("shell = {}\n", quoted(shell)));
         }
@@ -738,13 +758,29 @@ impl Config {
         crate::platform::fsutil::write_private_file(&path, self.format())
     }
 
+    /// Clamps the float preferences into their supported ranges, restoring defaults for
+    /// non-finite values so degenerate settings never reach the terminal geometry.
+    pub(crate) fn sanitize(&mut self) {
+        self.font_size = bounded(self.font_size, 10.0, 24.0, 13.0);
+        self.font_weight = bounded(self.font_weight, 100.0, 900.0, 400.0);
+        self.line_height = bounded(self.line_height, 0.8, 2.0, 1.0);
+        self.opacity = bounded(self.opacity, 0.60, 1.00, 0.95);
+        self.zoom = bounded(self.zoom, ZOOM_MIN, ZOOM_MAX, 1.0);
+        self.sidebar_width = bounded(
+            self.sidebar_width,
+            SIDEBAR_MIN_W,
+            SIDEBAR_MAX_W,
+            SIDEBAR_DEFAULT_W,
+        );
+    }
+
     /// The opacity terminals render with: a solid window is fully opaque while the saved
     /// opacity preference is left untouched for when solid is turned off again.
     pub(crate) fn terminal_opacity(&self) -> f32 {
         if self.solid_window {
             1.0
         } else {
-            self.opacity.clamp(0.60, 1.00)
+            bounded(self.opacity, 0.60, 1.00, 0.95)
         }
     }
 
@@ -1085,6 +1121,69 @@ mod tests {
         assert!(!config.plugins_enabled);
         assert!(!config.plugin_hot_reload);
         assert_eq!(config.custom_theme.as_deref(), Some("dracula"));
+    }
+
+    #[test]
+    fn non_finite_floats_keep_the_previous_value() {
+        let mut config = Config::default();
+        config.apply(
+            "font_size = 15\nfont_weight = 600\nline_height = 1.25\nopacity = 0.8\nzoom = 2\n",
+        );
+        for bad in ["NaN", "nan", "inf", "-inf", "infinity", "1e40"] {
+            config.apply(&format!(
+                "font_size = {bad}\nfont_weight = {bad}\nline_height = {bad}\nopacity = {bad}\nzoom = {bad}\n"
+            ));
+            assert!(config.font_size.is_finite(), "font_size for {bad}");
+            assert!(config.font_weight.is_finite(), "font_weight for {bad}");
+            assert!(config.line_height.is_finite(), "line_height for {bad}");
+            assert!(config.opacity.is_finite(), "opacity for {bad}");
+            assert!(config.zoom.is_finite(), "zoom for {bad}");
+        }
+        assert_eq!(config.font_size, 15.0);
+        assert_eq!(config.font_weight, 600.0);
+        assert_eq!(config.line_height, 1.25);
+        assert_eq!(config.opacity, 0.8);
+        assert_eq!(config.zoom, 2.0);
+    }
+
+    #[test]
+    fn zoom_is_clamped_to_the_supported_range() {
+        let mut config = Config::default();
+        config.apply("zoom = 0\n");
+        assert_eq!(config.zoom, ZOOM_MIN);
+        config.apply("zoom = 0.01\n");
+        assert_eq!(config.zoom, ZOOM_MIN);
+        config.apply("zoom = 42\n");
+        assert_eq!(config.zoom, ZOOM_MAX);
+        config.apply("zoom = 1.5\n");
+        assert_eq!(config.zoom, 1.5);
+        let mut defaults = Config::default();
+        defaults.apply("zoom = NaN\n");
+        assert_eq!(defaults.zoom, 1.0);
+    }
+
+    #[test]
+    fn sanitize_restores_defaults_for_non_finite_values() {
+        let mut config = Config {
+            font_size: f32::NAN,
+            font_weight: f32::INFINITY,
+            line_height: f32::NAN,
+            opacity: f32::NEG_INFINITY,
+            zoom: f32::NAN,
+            sidebar_width: f32::NAN,
+            ..Config::default()
+        };
+        config.sanitize();
+        assert_eq!(config.font_size, 13.0);
+        assert_eq!(config.font_weight, 400.0);
+        assert_eq!(config.line_height, 1.0);
+        assert_eq!(config.opacity, 0.95);
+        assert_eq!(config.zoom, 1.0);
+        assert_eq!(config.sidebar_width, SIDEBAR_DEFAULT_W);
+        // A sanitized config never persists non-finite values.
+        assert!(!config.format().contains("NaN"));
+        assert!(!config.format().contains("inf"));
+        assert!(config.terminal_opacity().is_finite());
     }
     #[test]
     fn theme_files_round_trip_with_spaces_and_validate_names() {

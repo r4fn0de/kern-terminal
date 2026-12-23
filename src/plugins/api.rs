@@ -6,10 +6,11 @@
 //! `u64` ids, so registration state stays `Copy`-friendly and immune to ownership issues.
 
 use std::cell::RefCell;
-use std::io::Write as _;
+use std::io::{Read as _, Write as _};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::mpsc::Sender;
+use std::sync::{Arc, Condvar, Mutex};
 
 use mlua::{Lua, LuaSerdeExt, MultiValue, Table, Value};
 use rune::Waker;
@@ -117,7 +118,62 @@ fn parse_hex_color(input: &str) -> Option<[u8; 3]> {
     Some([r, g, b])
 }
 
+/// Maximum table nesting accepted when converting a Lua value to JSON. Both the
+/// conversion and the eventual recursive drop/serialization of the resulting
+/// `serde_json::Value` are bounded by this.
+const MAX_JSON_DEPTH: usize = 64;
+
+/// Iterative depth/cycle check over a Lua value's tables. Using an explicit
+/// worklist keeps the check itself from recursing on the Rust stack.
+fn table_depth_exceeds(value: &Value, max_depth: usize) -> bool {
+    enum Work {
+        Enter(Table, usize),
+        Exit(*const std::ffi::c_void),
+    }
+
+    let mut work = Vec::new();
+    if let Value::Table(table) = value {
+        work.push(Work::Enter(table.clone(), 1));
+    }
+    let mut path = std::collections::HashSet::new();
+    while let Some(item) = work.pop() {
+        match item {
+            Work::Exit(ptr) => {
+                path.remove(&ptr);
+            }
+            Work::Enter(table, depth) => {
+                if depth > max_depth {
+                    return true;
+                }
+                let ptr = table.to_pointer();
+                if !path.insert(ptr) {
+                    // A cycle: mlua's serializer rejects it too, so bail out early.
+                    return true;
+                }
+                work.push(Work::Exit(ptr));
+                let mut children = Vec::new();
+                for pair in table.pairs::<Value, Value>() {
+                    let Ok((key, value)) = pair else { continue };
+                    if let Value::Table(child) = key {
+                        children.push(child);
+                    }
+                    if let Value::Table(child) = value {
+                        children.push(child);
+                    }
+                }
+                for child in children {
+                    work.push(Work::Enter(child, depth + 1));
+                }
+            }
+        }
+    }
+    false
+}
+
 fn lua_to_json(value: &Value) -> Option<serde_json::Value> {
+    if table_depth_exceeds(value, MAX_JSON_DEPTH) {
+        return None;
+    }
     serde_json::to_value(value).ok()
 }
 
@@ -152,7 +208,7 @@ fn panel_lines(value: Option<Table>) -> mlua::Result<Vec<PanelLine>> {
                 role: opt_string(&spec, "role"),
                 tone: opt_string(&spec, "tone"),
                 badge: opt_string(&spec, "badge"),
-                streaming: spec.get::<Option<bool>>("streaming")?.unwrap_or(false),
+                streaming: spec.raw_get::<Option<bool>>("streaming")?.unwrap_or(false),
             }),
             _ => {}
         }
@@ -162,7 +218,7 @@ fn panel_lines(value: Option<Table>) -> mlua::Result<Vec<PanelLine>> {
 
 fn opt_string(table: &Table, key: &str) -> String {
     table
-        .get::<Option<String>>(key)
+        .raw_get::<Option<String>>(key)
         .ok()
         .flatten()
         .unwrap_or_default()
@@ -254,6 +310,100 @@ fn run_process(
     }
 }
 
+/// Longest line accepted from a plugin child process; longer lines are drained and dropped.
+const MAX_PROCESS_LINE_BYTES: usize = 256 * 1024;
+
+/// Maximum `ProcessLine` events a single child process may have queued for the UI.
+const MAX_QUEUED_PROCESS_LINES: usize = 64;
+
+enum LineRead {
+    Line,
+    Oversize,
+    Eof,
+}
+
+/// Reads one newline-terminated line (without the newline) into `buf`, bounded to
+/// `MAX_PROCESS_LINE_BYTES`. An over-long line is consumed to its end and reported
+/// as `Oversize` rather than accumulated.
+fn read_bounded_line(
+    reader: &mut impl std::io::BufRead,
+    buf: &mut Vec<u8>,
+) -> std::io::Result<LineRead> {
+    let mut oversize = false;
+    loop {
+        let available = reader.fill_buf()?;
+        if available.is_empty() {
+            return Ok(if oversize {
+                LineRead::Oversize
+            } else if buf.is_empty() {
+                LineRead::Eof
+            } else {
+                LineRead::Line
+            });
+        }
+        let newline = available.iter().position(|&b| b == b'\n');
+        let chunk_len = newline.unwrap_or(available.len());
+        if !oversize {
+            if buf.len() + chunk_len > MAX_PROCESS_LINE_BYTES {
+                oversize = true;
+                buf.clear();
+            } else {
+                buf.extend_from_slice(&available[..chunk_len]);
+            }
+        }
+        reader.consume(chunk_len + usize::from(newline.is_some()));
+        if newline.is_some() {
+            return Ok(if oversize {
+                LineRead::Oversize
+            } else {
+                LineRead::Line
+            });
+        }
+    }
+}
+
+/// Bounds the number of queued `ProcessLine` events for one child process. The
+/// reader blocks once the UI is `MAX_QUEUED_PROCESS_LINES` lines behind, which
+/// backpressures the child through its pipe instead of growing memory.
+struct LinePermits {
+    free: Mutex<usize>,
+    released: Condvar,
+}
+
+impl LinePermits {
+    fn new() -> Self {
+        Self {
+            free: Mutex::new(MAX_QUEUED_PROCESS_LINES),
+            released: Condvar::new(),
+        }
+    }
+
+    /// Waits for a free slot; returns false if none frees up within a bounded wait.
+    fn acquire(&self) -> bool {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut free = self.free.lock().unwrap_or_else(|err| err.into_inner());
+        while *free == 0 {
+            let now = std::time::Instant::now();
+            if now >= deadline {
+                return false;
+            }
+            let (guard, _) = self
+                .released
+                .wait_timeout(free, deadline - now)
+                .unwrap_or_else(|err| err.into_inner());
+            free = guard;
+        }
+        *free -= 1;
+        true
+    }
+
+    fn release(&self) {
+        let mut free = self.free.lock().unwrap_or_else(|err| err.into_inner());
+        *free = (*free + 1).min(MAX_QUEUED_PROCESS_LINES);
+        self.released.notify_one();
+    }
+}
+
 /// Reads one child stream on its own thread: every line becomes a `ProcessLine`
 /// event, and EOF a `ProcessClosed` marker the exit callback waits for.
 fn spawn_reader<R: std::io::Read + Send + 'static>(
@@ -262,23 +412,42 @@ fn spawn_reader<R: std::io::Read + Send + 'static>(
     stream: u8,
     tx: Sender<PluginAsyncEvent>,
     waker: Option<rune::Waker>,
+    permits: Option<Arc<LinePermits>>,
 ) {
     std::thread::spawn(move || {
-        let reader = std::io::BufReader::new(pipe);
-        for line in std::io::BufRead::lines(reader) {
-            let Ok(line) = line else { break };
-            if tx
-                .send(PluginAsyncEvent::ProcessLine {
-                    handle,
-                    stream,
-                    line,
-                })
-                .is_err()
-            {
-                return;
-            }
-            if let Some(waker) = &waker {
-                waker();
+        let mut reader = std::io::BufReader::new(pipe);
+        let mut buf = Vec::new();
+        loop {
+            buf.clear();
+            match read_bounded_line(&mut reader, &mut buf) {
+                Ok(LineRead::Eof) => break,
+                Ok(LineRead::Oversize) => continue,
+                Ok(LineRead::Line) => {
+                    let Some(permits) = &permits else { continue };
+                    if buf.last() == Some(&b'\r') {
+                        buf.pop();
+                    }
+                    let Ok(line) = String::from_utf8(std::mem::take(&mut buf)) else {
+                        break;
+                    };
+                    if !permits.acquire() {
+                        break;
+                    }
+                    if tx
+                        .send(PluginAsyncEvent::ProcessLine {
+                            handle,
+                            stream,
+                            line,
+                        })
+                        .is_err()
+                    {
+                        return;
+                    }
+                    if let Some(waker) = &waker {
+                        waker();
+                    }
+                }
+                Err(_) => break,
             }
         }
         let _ = tx.send(PluginAsyncEvent::ProcessClosed { handle, stream });
@@ -286,6 +455,28 @@ fn spawn_reader<R: std::io::Read + Send + 'static>(
             waker();
         }
     });
+}
+
+/// Maximum HTTP response body buffered for `kern.http.request`.
+const MAX_HTTP_BODY_BYTES: usize = 8 * 1024 * 1024;
+
+fn read_http_body(response: ureq::Response) -> Result<String, String> {
+    let declared = response
+        .header("Content-Length")
+        .and_then(|value| value.trim().parse::<u64>().ok());
+    if declared.is_some_and(|len| len > MAX_HTTP_BODY_BYTES as u64) {
+        return Err(format!("response body exceeds {MAX_HTTP_BODY_BYTES} bytes"));
+    }
+    let mut body = String::new();
+    response
+        .into_reader()
+        .take(MAX_HTTP_BODY_BYTES as u64 + 1)
+        .read_to_string(&mut body)
+        .map_err(|err| format!("could not read response body: {err}"))?;
+    if body.len() > MAX_HTTP_BODY_BYTES {
+        return Err(format!("response body exceeds {MAX_HTTP_BODY_BYTES} bytes"));
+    }
+    Ok(body)
 }
 
 fn run_http(
@@ -309,13 +500,20 @@ fn run_http(
     match result {
         Ok(response) => {
             let status = response.status();
-            let body = response.into_string().unwrap_or_default();
-            ((200..400).contains(&status), status, body, String::new())
+            match read_http_body(response) {
+                Ok(body) => ((200..400).contains(&status), status, body, String::new()),
+                Err(err) => (false, status, String::new(), err),
+            }
         }
-        Err(ureq::Error::Status(status, response)) => {
-            let body = response.into_string().unwrap_or_default();
-            (false, status, body, format!("http status {status}"))
-        }
+        Err(ureq::Error::Status(status, response)) => match read_http_body(response) {
+            Ok(body) => (false, status, body, format!("http status {status}")),
+            Err(err) => (
+                false,
+                status,
+                String::new(),
+                format!("http status {status}: {err}"),
+            ),
+        },
         Err(err) => (false, 0, String::new(), err.to_string()),
     }
 }
@@ -984,8 +1182,11 @@ pub fn build_kern_table(lua: &Lua, ctx: &ApiContext) -> mlua::Result<Table> {
                 if let Some(err) = denied(&ctx, Permission::Ui) {
                     return nil_err(lua, &err);
                 }
-                let on_click = spec
-                    .get::<Option<mlua::Function>>("on_click")?
+                let on_click_fn = spec.raw_get::<Option<mlua::Function>>("on_click")?;
+                let text = opt_string(&spec, "text");
+                let tone = opt_string(&spec, "tone");
+                let tooltip = opt_string(&spec, "tooltip");
+                let on_click = on_click_fn
                     .map(|f| store_fn(lua, &ctx.shared, f))
                     .transpose()?;
                 if let Some(cb) = on_click {
@@ -998,9 +1199,9 @@ pub fn build_kern_table(lua: &Lua, ctx: &ApiContext) -> mlua::Result<Table> {
                     id,
                     HeaderBadge {
                         plugin: ctx.plugin_id.clone(),
-                        text: opt_string(&spec, "text"),
-                        tone: opt_string(&spec, "tone"),
-                        tooltip: opt_string(&spec, "tooltip"),
+                        text,
+                        tone,
+                        tooltip,
                         on_click,
                     },
                 );
@@ -1026,12 +1227,14 @@ pub fn build_kern_table(lua: &Lua, ctx: &ApiContext) -> mlua::Result<Table> {
                 if let Some(err) = denied(&ctx, Permission::Ui) {
                     return nil_err(lua, &err);
                 }
+                let text = opt_string(&spec, "text");
+                let tone = opt_string(&spec, "tone");
                 ctx.shared.borrow_mut().sidebar_badges.insert(
                     (tab, id),
                     SidebarBadge {
                         plugin: ctx.plugin_id.clone(),
-                        text: opt_string(&spec, "text"),
-                        tone: opt_string(&spec, "tone"),
+                        text,
+                        tone,
                     },
                 );
                 Ok(ok_true())
@@ -1056,8 +1259,15 @@ pub fn build_kern_table(lua: &Lua, ctx: &ApiContext) -> mlua::Result<Table> {
                 if let Some(err) = denied(&ctx, Permission::Ui) {
                     return nil_err(lua, &err);
                 }
-                let on_click = spec
-                    .get::<Option<mlua::Function>>("on_click")?
+                let on_click_fn = spec.raw_get::<Option<mlua::Function>>("on_click")?;
+                let align = match opt_string(&spec, "align").as_str() {
+                    "right" => String::from("right"),
+                    _ => String::from("left"),
+                };
+                let text = opt_string(&spec, "text");
+                let tone = opt_string(&spec, "tone");
+                let tooltip = opt_string(&spec, "tooltip");
+                let on_click = on_click_fn
                     .map(|f| store_fn(lua, &ctx.shared, f))
                     .transpose()?;
                 if let Some(cb) = on_click {
@@ -1066,17 +1276,13 @@ pub fn build_kern_table(lua: &Lua, ctx: &ApiContext) -> mlua::Result<Table> {
                         .callbacks
                         .insert(cb, ctx.plugin_id.clone());
                 }
-                let align = match opt_string(&spec, "align").as_str() {
-                    "right" => String::from("right"),
-                    _ => String::from("left"),
-                };
                 ctx.shared.borrow_mut().status_items.insert(
                     id,
                     StatusItem {
                         plugin: ctx.plugin_id.clone(),
-                        text: opt_string(&spec, "text"),
-                        tone: opt_string(&spec, "tone"),
-                        tooltip: opt_string(&spec, "tooltip"),
+                        text,
+                        tone,
+                        tooltip,
                         align,
                         on_click,
                     },
@@ -1228,16 +1434,17 @@ pub fn build_kern_table(lua: &Lua, ctx: &ApiContext) -> mlua::Result<Table> {
                 if let Some(err) = denied(&ctx, Permission::Ui) {
                     return nil_err(lua, &err);
                 }
-                let lines = match patch.get::<Option<Table>>("lines")? {
+                let lines = match patch.raw_get::<Option<Table>>("lines")? {
                     Some(list) => Some(panel_lines(Some(list))?),
                     None => None,
                 };
-                let append = panel_lines(patch.get::<Option<Table>>("append")?)?;
+                let append = panel_lines(patch.raw_get::<Option<Table>>("append")?)?;
+                let title = patch.raw_get::<Option<String>>("title")?;
                 ctx.effects
                     .borrow_mut()
                     .push(HostEffect::UpdatePanel(PanelPatch {
                         plugin: ctx.plugin_id.clone(),
-                        title: patch.get::<Option<String>>("title")?,
+                        title,
                         lines,
                         append,
                     }));
@@ -1720,6 +1927,7 @@ pub fn build_kern_table(lua: &Lua, ctx: &ApiContext) -> mlua::Result<Table> {
                     let stdout = child.stdout.take();
                     let stderr = child.stderr.take();
                     let stdin = child.stdin.take();
+                    let permits = Arc::new(LinePermits::new());
                     let mut on_line = None;
                     let mut on_exit = None;
                     for key in ["on_line", "on_exit"] {
@@ -1727,6 +1935,21 @@ pub fn build_kern_table(lua: &Lua, ctx: &ApiContext) -> mlua::Result<Table> {
                             .as_ref()
                             .and_then(|t| t.get::<Option<mlua::Function>>(key).ok().flatten())
                         {
+                            let f = if key == "on_line" {
+                                let permits = permits.clone();
+                                lua.create_function(move |_, args: MultiValue| {
+                                    struct Release(Arc<LinePermits>);
+                                    impl Drop for Release {
+                                        fn drop(&mut self) {
+                                            self.0.release();
+                                        }
+                                    }
+                                    let _release = Release(permits.clone());
+                                    f.call::<MultiValue>(args)
+                                })?
+                            } else {
+                                f
+                            };
                             let cb = store_fn(lua, &ctx.shared, f)?;
                             ctx.shared
                                 .borrow_mut()
@@ -1754,11 +1977,26 @@ pub fn build_kern_table(lua: &Lua, ctx: &ApiContext) -> mlua::Result<Table> {
                     );
                     // Reader threads deliver every line, then a closed marker: the
                     // exit callback only runs once both streams are drained.
+                    let line_permits = on_line.map(|_| permits.clone());
                     if let Some(stdout) = stdout {
-                        spawn_reader(stdout, handle, 1, ctx.async_tx.clone(), ctx.waker.clone());
+                        spawn_reader(
+                            stdout,
+                            handle,
+                            1,
+                            ctx.async_tx.clone(),
+                            ctx.waker.clone(),
+                            line_permits.clone(),
+                        );
                     }
                     if let Some(stderr) = stderr {
-                        spawn_reader(stderr, handle, 2, ctx.async_tx.clone(), ctx.waker.clone());
+                        spawn_reader(
+                            stderr,
+                            handle,
+                            2,
+                            ctx.async_tx.clone(),
+                            ctx.waker.clone(),
+                            line_permits,
+                        );
                     }
                     Ok(single(Value::Integer(handle as i64)))
                 },
@@ -2354,5 +2592,62 @@ mod tests {
         }
         h.run("kern.ui.clear_status('clock')").unwrap();
         assert!(!h.shared.borrow().status_items.contains_key("clock"));
+    }
+
+    #[test]
+    fn deeply_nested_tables_are_rejected_by_lua_to_json() {
+        let h = harness(&[Permission::Storage]);
+        let encoded: Value = h.eval(
+            "local t = {} for _ = 1, 200 do t = { t } end
+             return kern.json.encode(t)",
+        );
+        assert!(matches!(encoded, Value::Nil));
+
+        let shallow: String = h.eval(
+            "local t = {} for _ = 1, 10 do t = { t } end
+             return kern.json.encode(t)",
+        );
+        assert!(shallow.starts_with('['), "{shallow}");
+
+        let (result, err): (Value, String) = h
+            .sandbox
+            .lua
+            .load(
+                "local t = {} for _ = 1, 200 do t = { t } end
+                 local ok, err = kern.storage.set('deep', t)
+                 return ok, err",
+            )
+            .set_environment(h.env.clone())
+            .eval()
+            .unwrap();
+        assert!(matches!(result, Value::Nil));
+        assert!(err.contains("not serializable"), "{err}");
+    }
+
+    #[test]
+    fn spec_metamethods_cannot_reenter_refcell_borrows() {
+        let h = harness(&[Permission::Ui]);
+        h.run(
+            "kern.ui.set_header_badge('x', setmetatable({}, {
+                 __index = function() kern.log.info('reentered') return 'v' end,
+             }))
+             kern.ui.set_sidebar_badge(0, 's', setmetatable({}, {
+                 __index = function() kern.log.info('reentered') end,
+             }))
+             kern.ui.set_status('st', setmetatable({}, {
+                 __index = function() kern.log.info('reentered') end,
+             }))
+             kern.ui.update_panel(setmetatable({}, {
+                 __index = function() kern.ui.toast('reentered') end,
+             }))",
+        )
+        .unwrap();
+        assert!(h.shared.borrow().header_badges["x"].text.is_empty());
+        assert!(
+            h.effects
+                .borrow()
+                .iter()
+                .all(|effect| !matches!(effect, HostEffect::Toast(_)))
+        );
     }
 }

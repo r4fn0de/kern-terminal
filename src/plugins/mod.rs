@@ -1033,18 +1033,14 @@ impl PluginManager {
         let mut granted = Permission::local_safe_defaults();
         // Sensitive permissions come only from an explicit manifest request combined with
         // a stored approval, except for local single-file scripts, which default-grant
-        // their requested set: they are the user's own quick automation.
+        // their requested set: they are the user's own quick automation. A structured
+        // plugin with no registry entry (e.g. a directory left behind after a failed
+        // removal) gets no sensitive permissions until the user approves them.
         for perm in &plugin.manifest.permissions {
             if !perm.is_sensitive()
                 || plugin.single_file
                 || state.is_some_and(|state| state.approved_permissions.contains(perm))
             {
-                granted.insert(*perm);
-            } else if matches!(
-                state.map(|state| &state.source),
-                Some(manifest::PluginSource::Local) | None
-            ) {
-                // Local structured plugins are user-installed by hand: honor their manifest.
                 granted.insert(*perm);
             }
         }
@@ -1054,20 +1050,24 @@ impl PluginManager {
         PermissionSet { granted, denied }
     }
 
-    /// Whether a Git-installed plugin declares sensitive permissions the user has not
-    /// approved yet: it stays inert until reviewed in Settings.
+    /// Whether a structured plugin declares sensitive permissions the user has not
+    /// approved yet: it stays inert until reviewed in Settings. A missing registry entry
+    /// is treated as unapproved rather than auto-granted.
     fn needs_approval(&self, plugin: &DiscoveredPlugin) -> bool {
-        let Some(state) = self.registry.plugins.get(&plugin.manifest.id) else {
-            return false;
-        };
-        if !matches!(state.source, manifest::PluginSource::Git { .. }) {
+        if plugin.single_file {
             return false;
         }
+        let approved = self
+            .registry
+            .plugins
+            .get(&plugin.manifest.id)
+            .map(|state| state.approved_permissions.as_slice())
+            .unwrap_or(&[]);
         plugin
             .manifest
             .permissions
             .iter()
-            .any(|perm| perm.is_sensitive() && !state.approved_permissions.contains(perm))
+            .any(|perm| perm.is_sensitive() && !approved.contains(perm))
     }
 
     pub fn load_discovered(&mut self, plugin: DiscoveredPlugin) {
@@ -1133,7 +1133,13 @@ impl PluginManager {
             .collect();
         entry.denied_permissions = snapshot.denied.iter().copied().collect();
         entry.enabled = !matches!(loaded.status, PluginStatus::Disabled);
-        let _ = self.registry.save();
+        if let Err(err) = self.registry.save() {
+            self.log(
+                id,
+                LogLevel::Error,
+                format!("could not persist plugin state: {err}"),
+            );
+        }
     }
 
     /// Reads and runs the entrypoint in its isolated environment, then `setup(ctx)`.
@@ -1424,7 +1430,13 @@ impl PluginManager {
                                     self.registry.plugins.entry(plugin.clone()).or_default();
                                 entry.source = installer::git_source(&url);
                                 entry.enabled = true;
-                                let _ = self.registry.save();
+                                if let Err(err) = self.registry.save() {
+                                    self.log(
+                                        &plugin,
+                                        LogLevel::Error,
+                                        format!("could not persist plugin state: {err}"),
+                                    );
+                                }
                             }
                             self.log(&plugin, LogLevel::Info, String::from("installed from git"));
                         }
@@ -1642,7 +1654,13 @@ impl PluginManager {
         }
         if let Some(entry) = self.registry.plugins.get_mut(id) {
             entry.enabled = enabled;
-            let _ = self.registry.save();
+            if let Err(err) = self.registry.save() {
+                self.log(
+                    id,
+                    LogLevel::Error,
+                    format!("could not persist plugin state: {err}"),
+                );
+            }
         }
     }
 
@@ -1656,7 +1674,13 @@ impl PluginManager {
                 entry.approved_permissions.push(perm);
             }
             entry.denied_permissions.retain(|p| p != &perm);
-            let _ = self.registry.save();
+            if let Err(err) = self.registry.save() {
+                self.log(
+                    id,
+                    LogLevel::Error,
+                    format!("could not persist plugin state: {err}"),
+                );
+            }
         }
         let was_pending = self
             .plugins
@@ -1678,7 +1702,13 @@ impl PluginManager {
             if !entry.denied_permissions.contains(&perm) {
                 entry.denied_permissions.push(perm);
             }
-            let _ = self.registry.save();
+            if let Err(err) = self.registry.save() {
+                self.log(
+                    id,
+                    LogLevel::Error,
+                    format!("could not persist plugin state: {err}"),
+                );
+            }
         }
     }
 
@@ -1844,13 +1874,48 @@ impl PluginManager {
 
     /// Removes a plugin: unload, delete files, drop the registry entry.
     pub fn remove(&mut self, id: &str) {
+        #[cfg(test)]
+        let removal_error: Option<String> = None;
+        #[cfg(not(test))]
+        let removal_error: Option<String> = {
+            let single_file = self
+                .plugins
+                .get(id)
+                .is_some_and(|loaded| loaded.single_file);
+            match manifest::plugins_dir() {
+                Some(dir) if !single_file => installer::remove_plugin(id, &dir).err(),
+                _ => None,
+            }
+        };
+        if let Some(err) = removal_error {
+            self.log(
+                id,
+                LogLevel::Error,
+                format!("could not remove plugin files: {err}"),
+            );
+            self.unload_plugin(id);
+            // Keep the plugin disabled in the registry so a surviving directory can
+            // never reload with its declared permissions auto-granted.
+            let entry = self.registry.plugins.entry(id.to_string()).or_default();
+            entry.enabled = false;
+            if let Err(err) = self.registry.save() {
+                self.log(
+                    id,
+                    LogLevel::Error,
+                    format!("could not persist plugin state: {err}"),
+                );
+            }
+            return;
+        }
         self.unload_plugin(id);
         self.plugins.remove(id);
         self.registry.plugins.remove(id);
-        let _ = self.registry.save();
-        #[cfg(not(test))]
-        if let Some(dir) = manifest::plugins_dir() {
-            let _ = installer::remove_plugin(id, &dir);
+        if let Err(err) = self.registry.save() {
+            self.log(
+                id,
+                LogLevel::Error,
+                format!("could not persist plugin state: {err}"),
+            );
         }
     }
 

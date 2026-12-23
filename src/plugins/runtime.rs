@@ -17,6 +17,9 @@ pub const CALLBACK_TABLE: &str = "kern_plugin_callbacks";
 pub const INTERACTIVE_BUDGET_MS: u64 = 50;
 /// The budget for loading and `setup()`, which may legitimately do more work.
 pub const SETUP_BUDGET_MS: u64 = 500;
+/// Cap on a plugin's Lua heap so a single native allocation (`string.rep`, `table.concat`)
+/// cannot exhaust process memory before the instruction watchdog can run.
+pub const MAX_PLUGIN_MEMORY_BYTES: usize = 64 * 1024 * 1024;
 
 pub struct Sandbox {
     pub lua: Lua,
@@ -34,6 +37,7 @@ impl Sandbox {
                 | StdLib::PACKAGE,
             LuaOptions::default(),
         )?;
+        lua.set_memory_limit(MAX_PLUGIN_MEMORY_BYTES)?;
         // Defense in depth: none of these libraries are loaded, but nil them explicitly so
         // a future stdlib change can never silently re-expose them.
         let globals = lua.globals();

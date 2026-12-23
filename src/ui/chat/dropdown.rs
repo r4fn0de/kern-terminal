@@ -64,11 +64,6 @@ impl Dropdown {
         }
     }
 
-    pub(crate) fn width(mut self, width: f32) -> Self {
-        self.width = width;
-        self
-    }
-
     pub(crate) fn item(mut self, item: DropdownItem) -> Self {
         self.items.push(item);
         self
@@ -89,8 +84,10 @@ impl Dropdown {
         on_pick: impl Fn(&mut State, &str, &mut Tx) + 'static,
         on_close: impl Fn(&mut State, &mut Tx) + 'static,
     ) -> El {
-        let on_pick: Rc<dyn Fn(&mut State, &str, &mut Tx)> = Rc::new(on_pick);
-        let on_close: Rc<dyn Fn(&mut State, &mut Tx)> = Rc::new(on_close);
+        type PickFn = Rc<dyn Fn(&mut State, &str, &mut Tx)>;
+        type CloseFn = Rc<dyn Fn(&mut State, &mut Tx)>;
+        let on_pick: PickFn = Rc::new(on_pick);
+        let on_close: CloseFn = Rc::new(on_close);
         let mut list = col().w_full().gap(2.0);
         for (index, item) in self.items.into_iter().enumerate() {
             let pick = Rc::clone(&on_pick);
