@@ -1021,7 +1021,8 @@ fn card(key: &str, title: &str, rows: Vec<El>, k: &Kit) -> El {
         .w_full()
         .fill(k.c.bg_base)
         .radius(10.0)
-        .border(1.0, k.c.border_base);
+        .border(1.0, k.c.border_base)
+        .clip_rounded(10.0);
     let count = rows.len();
     for (index, row_el) in rows.into_iter().enumerate() {
         if index > 0 {
@@ -1293,6 +1294,16 @@ fn plugin_row_label(title: &str, detail: &str, k: &Kit) -> El {
         )
 }
 
+fn toggle_plugin_details(id: String) -> impl Fn(&mut State) + 'static {
+    move |s: &mut State| {
+        if s.plugin_expanded.as_deref() == Some(id.as_str()) {
+            s.plugin_expanded = None;
+        } else {
+            s.plugin_expanded = Some(id.clone());
+        }
+    }
+}
+
 fn plugin_permission_row(
     plugin: &str,
     perm: crate::plugins::Permission,
@@ -1300,19 +1311,25 @@ fn plugin_permission_row(
     k: &Kit,
 ) -> El {
     let plugin = plugin.to_string();
-    let sensitive = perm.is_sensitive();
+    let mut label = row().grow(1.0).gap(6.0).center_y().child(
+        text(perm.to_string())
+            .font(TextStyle::new(12.0, 480.0))
+            .color(k.c.text_base),
+    );
+    if perm.is_sensitive() {
+        label = label.child(
+            text("Sensitive")
+                .font(TextStyle::new(10.0, 500.0))
+                .color(k.c.text_faint),
+        );
+    }
     row()
         .key(format!("plugin-perm-{plugin}-{perm}"))
         .w_full()
-        .min_h(30.0)
-        .px(14.0)
+        .min_h(28.0)
         .center_y()
         .gap(10.0)
-        .child(plugin_row_label(
-            &perm.to_string(),
-            if sensitive { "Sensitive" } else { "Safe" },
-            k,
-        ))
+        .child(label)
         .child(switch_control(
             format!("{perm} permission"),
             granted,
@@ -1331,142 +1348,180 @@ fn plugin_card(info: &crate::plugins::PluginInfo, s: &State, k: &Kit) -> El {
     let id = info.id.clone();
     let key = format!("plugin-{}", info.id);
     let enabled = !matches!(info.status, crate::plugins::PluginStatus::Disabled);
-    let mut rows: Vec<El> = Vec::new();
+    let expanded = s.plugin_expanded.as_deref() == Some(info.id.as_str());
+    let description = if info.description.is_empty() {
+        info.id.clone()
+    } else {
+        info.description.clone()
+    };
 
-    // Header row: name/version/description, source + status pills, enable switch.
-    let mut header = row()
-        .key(format!("{key}-header"))
+    let mut title_line = row().gap(6.0).center_y().child(
+        text(info.name.clone())
+            .font(TextStyle::new(13.0, 600.0))
+            .color(k.c.text_base),
+    );
+    if !info.version.is_empty() {
+        title_line = title_line.child(
+            text(format!("v{}", info.version))
+                .font(TextStyle::new(11.0, 450.0))
+                .color(k.c.text_muted),
+        );
+    }
+    title_line = title_line.child(plugin_status_pill(&info.status, k, format!("{key}-status")));
+
+    let header = row()
+        .key(format!("{key}-row"))
         .w_full()
-        .min_h(56.0)
-        .px(14.0)
-        .py(10.0)
+        .px(12.0)
         .gap(10.0)
         .center_y()
+        .hover(k.c.hover)
         .child(
             col()
+                .w(28.0)
+                .h(28.0)
+                .center()
+                .radius(7.0)
+                .fill(k.c.layer_02)
+                .child(puzzle_icon(14.0, k.c.text_muted)),
+        )
+        .child(
+            col()
+                .key(format!("{key}-header"))
                 .grow(1.0)
                 .shrink()
                 .min_w(0.0)
                 .gap(2.0)
+                .py(10.0)
+                .role("button")
+                .label(format!("Toggle {} details", info.name))
+                .on_press(toggle_plugin_details(id.clone()))
+                .child(title_line)
                 .child(
-                    row()
-                        .gap(6.0)
-                        .center_y()
-                        .child(
-                            text(info.name.clone())
-                                .font(TextStyle::new(13.0, 600.0))
-                                .color(k.c.text_base),
-                        )
-                        .child(
-                            text(if info.version.is_empty() {
-                                String::new()
-                            } else {
-                                format!("v{}", info.version)
-                            })
-                            .font(TextStyle::new(11.0, 450.0))
-                            .color(k.c.text_muted),
-                        )
-                        .child(plugin_pill(
-                            if info.is_git { "Git" } else { "Local" },
-                            if info.is_git {
-                                k.c.info.bg
-                            } else {
-                                k.c.layer_03
-                            },
-                            if info.is_git {
-                                k.c.info.fg
-                            } else {
-                                k.c.text_muted
-                            },
-                            format!("{key}-source"),
-                        ))
-                        .child(plugin_status_pill(&info.status, k, format!("{key}-status"))),
-                )
+                    text(description)
+                        .font(TextStyle::new(11.5, 400.0))
+                        .color(k.c.text_muted)
+                        .truncate(),
+                ),
+        )
+        .child({
+            let id_switch = id.clone();
+            switch_control(
+                format!("Enable {}", info.name),
+                enabled,
+                move |s: &mut State| {
+                    s.plugins.set_enabled(&id_switch, !enabled);
+                },
+                k,
+            )
+        })
+        .child(
+            row()
+                .key(format!("{key}-chevron"))
+                .w(22.0)
+                .h(22.0)
+                .center()
+                .radius(5.0)
+                .role("button")
+                .label(if expanded {
+                    format!("Collapse {}", info.name)
+                } else {
+                    format!("Expand {}", info.name)
+                })
+                .on_press(toggle_plugin_details(id.clone()))
                 .child(
-                    text(if info.description.is_empty() {
-                        info.id.clone()
-                    } else {
-                        info.description.clone()
-                    })
-                    .font(TextStyle::new(11.5, 400.0))
-                    .color(k.c.text_muted)
-                    .truncate(),
-                )
-                .child(
-                    text({
-                        let mut bits = Vec::new();
-                        if !info.author.is_empty() {
-                            bits.push(info.author.clone());
-                        }
-                        bits.push(if info.single_file {
-                            String::from("single-file script")
+                    icon(
+                        if expanded {
+                            &glyphs::CHEVRON_DOWN
                         } else {
-                            info.dir.clone()
-                        });
-                        bits.join(" · ")
-                    })
-                    .font(TextStyle::new(10.5, 400.0))
-                    .color(k.c.text_faint)
-                    .truncate(),
+                            &glyphs::CARET_RIGHT
+                        },
+                        11.0,
+                    )
+                    .color(k.c.text_muted),
                 ),
         );
-    {
-        let id_switch = id.clone();
-        header = header.child(switch_control(
-            format!("Enable {}", info.name),
-            enabled,
-            move |s: &mut State| {
-                s.plugins.set_enabled(&id_switch, !enabled);
-            },
-            k,
-        ));
-    }
-    rows.push(header);
 
-    // Action row: Reload / Update / Remove.
-    {
-        let id_reload = id.clone();
+    let mut block = col()
+        .key(format!("settings-plugin-{}", info.id))
+        .w_full()
+        .child(header);
+
+    if !expanded {
+        return block;
+    }
+
+    let mut details = col()
+        .key(format!("{key}-details"))
+        .w_full()
+        .pb(12.0)
+        .pl(50.0)
+        .pr(12.0)
+        .gap(10.0);
+
+    // Meta line: version, source, author, install path.
+    let mut bits = Vec::new();
+    if !info.version.is_empty() {
+        bits.push(format!("v{}", info.version));
+    }
+    bits.push(if info.is_git {
+        String::from("Git")
+    } else {
+        String::from("Local")
+    });
+    if !info.author.is_empty() {
+        bits.push(info.author.clone());
+    }
+    bits.push(if info.single_file {
+        String::from("single-file script")
+    } else {
+        info.dir.clone()
+    });
+    details = details.child(
+        text(bits.join(" · "))
+            .font(TextStyle::new(11.0, 420.0))
+            .color(k.c.text_faint)
+            .truncate(),
+    );
+
+    // Actions: Reload / Update / Remove.
+    let mut actions = row()
+        .key(format!("{key}-actions"))
+        .gap(6.0)
+        .center_y()
+        .child({
+            let id_reload = id.clone();
+            Button::new("Reload")
+                .on_press(move |s: &mut State| {
+                    s.plugins.reload_plugin(&id_reload);
+                })
+                .build(k)
+        });
+    if info.is_git {
         let id_update = id.clone();
-        let id_remove = id.clone();
-        let mut actions = row()
-            .key(format!("{key}-actions"))
-            .w_full()
-            .min_h(40.0)
-            .px(14.0)
-            .py(9.0)
-            .gap(8.0)
-            .center_y()
-            .child(
-                Button::new("Reload")
-                    .on_press(move |s: &mut State| {
-                        s.plugins.reload_plugin(&id_reload);
-                    })
-                    .build(k),
-            );
-        if info.is_git {
-            actions = actions.child(
-                Button::new("Update")
-                    .on_press(move |s: &mut State| {
-                        s.plugins.update_git_async(&id_update);
-                        s.plugin_install_status = Some(String::from("Updating…"));
-                    })
-                    .build(k),
-            );
-        }
-        actions = actions
-            .child(el().grow(1.0).min_w(0.0).a11y_hidden())
-            .child(
-                Button::new("Remove")
-                    .variant(ButtonVariant::Danger)
-                    .on_press(move |s: &mut State| {
-                        s.plugins.remove(&id_remove);
-                    })
-                    .build(k),
-            );
-        rows.push(actions);
+        actions = actions.child(
+            Button::new("Update")
+                .on_press(move |s: &mut State| {
+                    s.plugins.update_git_async(&id_update);
+                    s.plugin_install_status = Some(String::from("Updating…"));
+                })
+                .build(k),
+        );
     }
+    actions = actions
+        .child(el().grow(1.0).min_w(0.0).a11y_hidden())
+        .child({
+            let id_remove = id.clone();
+            Button::new("Remove")
+                .variant(ButtonVariant::Danger)
+                .on_press(move |s: &mut State| {
+                    s.plugins.remove(&id_remove);
+                })
+                .build(k)
+        });
+    details = details.child(actions);
 
-    // Permissions rows: everything the plugin asked for or holds, in stable order.
+    // Permissions: everything the plugin asked for or holds, in stable order.
     let shown: Vec<crate::plugins::Permission> = crate::plugins::Permission::ALL
         .iter()
         .copied()
@@ -1476,18 +1531,12 @@ fn plugin_card(info: &crate::plugins::PluginInfo, s: &State, k: &Kit) -> El {
                 || info.denied.contains(perm)
         })
         .collect();
-    if !shown.is_empty() {
-        for perm in shown {
-            let granted = info.granted.contains(&perm) && !info.denied.contains(&perm);
-            rows.push(plugin_permission_row(&info.id, perm, granted, k));
-        }
-    } else {
-        rows.push(
+    if shown.is_empty() {
+        details = details.child(
             row()
                 .key(format!("{key}-perms-none"))
                 .w_full()
-                .min_h(28.0)
-                .px(14.0)
+                .min_h(24.0)
                 .center_y()
                 .child(
                     text("No extra permissions requested")
@@ -1495,97 +1544,107 @@ fn plugin_card(info: &crate::plugins::PluginInfo, s: &State, k: &Kit) -> El {
                         .color(k.c.text_muted),
                 ),
         );
+    } else {
+        details = details.child(
+            text("Permissions")
+                .font(TextStyle::new(11.0, 550.0))
+                .color(k.c.text_muted),
+        );
+        for perm in shown {
+            let granted = info.granted.contains(&perm) && !info.denied.contains(&perm);
+            details = details.child(plugin_permission_row(&info.id, perm, granted, k));
+        }
     }
 
     // Logs toggle + entries.
-    {
-        let expanded = s.plugin_expanded_logs.contains(&info.id);
+    let logs_open = s.plugin_expanded_logs.contains(&info.id);
+    let log_count = s.plugins.logs(&info.id).len();
+    details = details.child({
         let id_logs = id.clone();
-        let log_count = s.plugins.logs(&info.id).len();
-        rows.push(
-            row()
-                .key(format!("{key}-logs-toggle"))
-                .w_full()
-                .min_h(32.0)
-                .px(14.0)
-                .center_y()
-                .gap(8.0)
-                .hover(k.c.hover)
-                .label("Toggle plugin logs")
-                .on_press(move |s: &mut State| {
-                    if expanded {
-                        s.plugin_expanded_logs.remove(&id_logs);
-                    } else {
-                        s.plugin_expanded_logs.insert(id_logs.clone());
-                    }
-                })
-                .child(
-                    text(if expanded { "▾ Logs" } else { "▸ Logs" })
-                        .font(TextStyle::new(11.5, 550.0))
-                        .color(k.c.text_base),
-                )
-                .child(
-                    text(format!("{log_count}"))
-                        .font(TextStyle::new(10.5, 450.0))
-                        .color(k.c.text_muted),
-                ),
-        );
-        if expanded {
-            let entries = s.plugins.logs(&info.id);
-            let mut logs_col = col()
-                .key(format!("{key}-logs"))
-                .w_full()
-                .px(14.0)
-                .pb(8.0)
-                .gap(3.0);
-            if entries.is_empty() {
-                logs_col = logs_col.child(
-                    text("No log entries yet")
-                        .font(TextStyle::new(11.0, 420.0))
-                        .color(k.c.text_muted),
-                );
-            } else {
-                for entry in entries.iter().rev().take(30) {
-                    let (tag, ink) = match entry.level {
-                        crate::plugins::LogLevel::Info => ("info", k.c.text_muted),
-                        crate::plugins::LogLevel::Warn => ("warn", k.c.warning.fg),
-                        crate::plugins::LogLevel::Error => ("error", k.c.danger.fg),
-                    };
-                    let age = crate::ui::chrome::sidebar::format_age(entry.at.elapsed());
-                    logs_col = logs_col.child(
-                        text(format!("[{tag}] {age} · {}", entry.message))
-                            .font(TextStyle::new(10.5, 440.0).family(Family::SystemMono))
-                            .color(ink)
-                            .wrap()
-                            .w_full(),
-                    );
+        row()
+            .key(format!("{key}-logs-toggle"))
+            .w_full()
+            .min_h(26.0)
+            .gap(6.0)
+            .center_y()
+            .hover(k.c.hover)
+            .role("button")
+            .label("Toggle plugin logs")
+            .on_press(move |s: &mut State| {
+                if logs_open {
+                    s.plugin_expanded_logs.remove(&id_logs);
+                } else {
+                    s.plugin_expanded_logs.insert(id_logs.clone());
                 }
+            })
+            .child(
+                icon(
+                    if logs_open {
+                        &glyphs::CHEVRON_DOWN
+                    } else {
+                        &glyphs::CARET_RIGHT
+                    },
+                    10.0,
+                )
+                .color(k.c.text_muted),
+            )
+            .child(
+                text("Logs")
+                    .font(TextStyle::new(12.0, 500.0))
+                    .color(k.c.text_base),
+            )
+            .child(
+                text(format!("{log_count}"))
+                    .font(TextStyle::new(10.5, 450.0))
+                    .color(k.c.text_muted),
+            )
+    });
+    if logs_open {
+        let entries = s.plugins.logs(&info.id);
+        let mut logs_col = col().key(format!("{key}-logs")).w_full().gap(3.0);
+        if entries.is_empty() {
+            logs_col = logs_col.child(
+                text("No log entries yet")
+                    .font(TextStyle::new(11.0, 420.0))
+                    .color(k.c.text_muted),
+            );
+        } else {
+            for entry in entries.iter().rev().take(30) {
+                let (tag, ink) = match entry.level {
+                    crate::plugins::LogLevel::Info => ("info", k.c.text_muted),
+                    crate::plugins::LogLevel::Warn => ("warn", k.c.warning.fg),
+                    crate::plugins::LogLevel::Error => ("error", k.c.danger.fg),
+                };
+                let age = crate::ui::chrome::sidebar::format_age(entry.at.elapsed());
+                logs_col = logs_col.child(
+                    text(format!("[{tag}] {age} · {}", entry.message))
+                        .font(TextStyle::new(10.5, 440.0).family(Family::SystemMono))
+                        .color(ink)
+                        .wrap()
+                        .w_full(),
+                );
             }
-            rows.push(logs_col);
         }
+        details = details.child(logs_col);
     }
 
     // Last error line for faulted/errored plugins.
     if let crate::plugins::PluginStatus::Error(message)
     | crate::plugins::PluginStatus::Faulted(message) = &info.status
     {
-        rows.push(
-            row()
-                .key(format!("{key}-error"))
-                .w_full()
-                .px(14.0)
-                .pb(8.0)
-                .child(
-                    text(message.clone())
-                        .font(TextStyle::new(10.5, 440.0).family(Family::SystemMono))
-                        .color(k.c.danger.fg)
-                        .wrap()
-                        .w_full(),
-                ),
+        details = details.child(
+            row().key(format!("{key}-error")).w_full().child(
+                text(message.clone())
+                    .font(TextStyle::new(10.5, 440.0).family(Family::SystemMono))
+                    .color(k.c.danger.fg)
+                    .wrap()
+                    .w_full(),
+            ),
         );
     }
 
-    card(&format!("settings-plugin-{}", info.id), &info.name, rows, k)
+    block = block.child(details);
+    block
 }
 
 fn plugins_content(s: &State, k: &Kit) -> Vec<El> {
@@ -1746,12 +1805,12 @@ fn plugins_content(s: &State, k: &Kit) -> Vec<El> {
 
     let mut out = vec![install_card, controls];
 
-    // Installed plugins.
+    // Installed plugins: one compact row each, details expanded on demand.
     let infos = s.plugins.plugin_infos();
     if infos.is_empty() {
         out.push(card(
             "plugins-empty",
-            "Installed Plugins",
+            "Installed",
             vec![
                 col()
                     .key("plugins-empty-state")
@@ -1775,9 +1834,8 @@ fn plugins_content(s: &State, k: &Kit) -> Vec<El> {
             k,
         ));
     } else {
-        for info in &infos {
-            out.push(plugin_card(info, s, k));
-        }
+        let rows: Vec<El> = infos.iter().map(|info| plugin_card(info, s, k)).collect();
+        out.push(card("plugins-installed", "Installed", rows, k));
     }
     out
 }

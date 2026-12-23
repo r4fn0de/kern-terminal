@@ -79,7 +79,7 @@ impl ChromePalette {
 pub(crate) fn chrome_palette(dark: bool) -> ChromePalette {
     if dark {
         ChromePalette {
-            sidebar_bg: color([20, 20, 24]).alpha(0.86),
+            sidebar_bg: color([20, 20, 24]).alpha(0.78),
             card_bg: color([35, 35, 40]),
             card_border: Color::WHITE.alpha(0.06),
             row_selected: color([44, 44, 50]),
@@ -96,7 +96,7 @@ pub(crate) fn chrome_palette(dark: bool) -> ChromePalette {
         }
     } else {
         ChromePalette {
-            sidebar_bg: color([236, 238, 244]).alpha(0.88),
+            sidebar_bg: color([236, 238, 244]).alpha(0.80),
             card_bg: color([255, 255, 255]),
             card_border: Color::BLACK.alpha(0.06),
             row_selected: color([255, 255, 255]),
@@ -221,7 +221,7 @@ pub(crate) fn app_style(dark: bool, theme: Option<&CustomTheme>) -> (Kit, Chrome
     let c = &kit.c;
     let status_surfaces = [bg, base];
     let pal = ChromePalette {
-        sidebar_bg: base.alpha(if dark { 0.64 } else { 0.68 }),
+        sidebar_bg: base.alpha(if dark { 0.56 } else { 0.60 }),
         card_bg: bg,
         card_border: c.border_base,
         row_selected: selected,

@@ -295,10 +295,17 @@ fn settings_plugins_page_renders_plugins_permissions_and_logs() {
             "plugins-controls-enabled",
             "plugins-controls-hot-reload",
             "plugin-demo-header",
-            "plugin-perm-demo-pty.write",
+            "settings-plugin-demo",
         ] {
             assert!(settings.find(key).is_some(), "missing element {key}");
         }
+        // Details stay collapsed until the row is opened.
+        assert!(settings.find("plugin-perm-demo-pty.write").is_none());
+        settings.update(|s, _| {
+            s.plugin_expanded = Some(String::from("demo"));
+        });
+        settings.frame(3.0 / 60.0);
+        assert!(settings.find("plugin-perm-demo-pty.write").is_some());
 
         // The toggle row renders; expanding the section shows the demo plugin's entries.
         // (The row sits below the fold of the small settings window, so expansion is

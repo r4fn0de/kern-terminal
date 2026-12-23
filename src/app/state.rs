@@ -405,6 +405,7 @@ pub struct State {
     pub(crate) plugin_git_url_edit: TextEdit,
     /// Settings → Plugins: plugins whose logs section is expanded.
     pub(crate) plugin_expanded_logs: std::collections::HashSet<String>,
+    pub(crate) plugin_expanded: Option<String>,
     /// Settings → Plugins: the last install attempt's status line.
     pub(crate) plugin_install_status: Option<String>,
     /// Per-pane CPU/memory sampling: last request time, sender, and in-flight result.
@@ -641,6 +642,7 @@ impl State {
             pending_plugin_events: Vec::new(),
             plugin_git_url_edit: TextEdit::default(),
             plugin_expanded_logs: std::collections::HashSet::new(),
+            plugin_expanded: None,
             plugin_install_status: None,
             last_usage_sample: std::time::Instant::now(),
             usage_rx: None,
