@@ -83,7 +83,7 @@ fn ipc_block_output_errors_after_the_block_expires() {
 
 #[test]
 fn resume_runs_only_a_trusted_program() {
-    use crate::resume::ResumeRecord;
+    use crate::terminal::resume::ResumeRecord;
 
     let mut state = State::new();
     state.panes[0].session.set_resume(Some(ResumeRecord {
@@ -165,9 +165,9 @@ fn search_scans_whole_scrollback_in_bounded_steps() {
     assert!(rt.state.pane().session.history_rows() > 11_000);
 
     rt.update(|s, _| {
-        s.search = Some(crate::state::Search {
+        s.search = Some(crate::app::state::Search {
             query: String::from("café naïve"),
-            ..crate::state::Search::default()
+            ..crate::app::state::Search::default()
         });
         s.find_matches();
     });
@@ -228,9 +228,9 @@ fn search_navigates_hits_across_chunks_in_both_directions() {
         }
         s.pane_mut().session.feed(&bytes);
         s.refresh();
-        s.search = Some(crate::state::Search {
+        s.search = Some(crate::app::state::Search {
             query: String::from("target hit"),
-            ..crate::state::Search::default()
+            ..crate::app::state::Search::default()
         });
         s.find_matches();
     });
@@ -307,9 +307,9 @@ fn search_scan_cancels_on_query_edit_output_resize_and_pane_switch() {
         }
         s.pane_mut().session.feed(&bytes);
         s.refresh();
-        s.search = Some(crate::state::Search {
+        s.search = Some(crate::app::state::Search {
             query: String::from("needle"),
-            ..crate::state::Search::default()
+            ..crate::app::state::Search::default()
         });
         s.next_match(true);
         assert!(
@@ -402,9 +402,9 @@ fn search_in_alternate_screen_only_sees_alternate_text() {
         rt.frame(frame as f64 * 0.02);
     }
     rt.update(|s, _| {
-        s.search = Some(crate::state::Search {
+        s.search = Some(crate::app::state::Search {
             query: String::from("needle"),
-            ..crate::state::Search::default()
+            ..crate::app::state::Search::default()
         });
         s.next_match(true);
         while s.advance_search() {}

@@ -235,7 +235,7 @@ fn live_tab_title_updates_in_realtime_over_persistent_mirror() {
 /// titles and busy state are live state, not output-side effects.
 #[test]
 fn live_tab_foreground_frames_repaint_without_output() {
-    use crate::session::persistent::ServerFrame;
+    use crate::terminal::persistent::ServerFrame;
 
     let (conn, server, _cmds) = crate::persistence::client::test_connection();
     let mut rt = configured_runtime();
@@ -246,7 +246,7 @@ fn live_tab_foreground_frames_repaint_without_output() {
         .session
         .install_link(String::from("abababababababababababab"), conn);
     // A genuine snapshot from an idle shell: no title, only the OSC 7 directory.
-    let mut host = crate::session::Session::new(80, 24).unwrap();
+    let mut host = crate::terminal::Session::new(80, 24).unwrap();
     host.enable_snapshot_encoding();
     host.seed_cwd(Some("/tmp/Project"));
     let (bytes, meta) = host.encode_snapshot().unwrap();
@@ -361,8 +361,8 @@ fn live_tab_foreground_frames_repaint_without_output() {
 
 #[test]
 fn busy_title_icon_survives_tab_and_session_changes() {
-    use crate::session::persistent::ServerFrame;
-    use crate::workspace::Workspace;
+    use crate::app::workspace::Workspace;
+    use crate::terminal::persistent::ServerFrame;
     let id = "abababababababababababab";
     let (conn, server, _cmds) = crate::persistence::client::test_connection();
     let mut rt = configured_runtime();
@@ -370,7 +370,7 @@ fn busy_title_icon_survives_tab_and_session_changes() {
         .pane_mut()
         .session
         .install_link(id.to_owned(), conn);
-    let mut host = crate::session::Session::new(80, 24).unwrap();
+    let mut host = crate::terminal::Session::new(80, 24).unwrap();
     host.enable_snapshot_encoding();
     host.title = "pnpm dev".into();
     let (bytes, mut meta) = host.encode_snapshot().unwrap();

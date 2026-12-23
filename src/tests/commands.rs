@@ -126,7 +126,7 @@ fn osc11_background_adapts_terminal_card_surface() {
     let mut rt = configured_runtime();
     rt.frame(0.0);
     rt.update(|s, _| {
-        let (fg, bg, cursor, ansi) = crate::theme::terminal_theme_bytes(true);
+        let (fg, bg, cursor, ansi) = crate::config::theme::terminal_theme_bytes(true);
         s.pane_mut().session.apply_theme(true, fg, bg, cursor, ansi);
         s.refresh();
     });
@@ -520,11 +520,11 @@ fn poll_clear_invalidates_row_dependent_ui_state_and_search() {
     });
     state.pane_mut().block_selection = Some((1, String::from("stale")));
     state.pane_mut().hovered_prompt = Some(1);
-    state.search = Some(crate::state::Search {
+    state.search = Some(crate::app::state::Search {
         query: String::from("needle"),
         hits: vec![0],
         scanned: String::from("needle"),
-        ..crate::state::Search::default()
+        ..crate::app::state::Search::default()
     });
     state.matches = vec![(0, 0, 3)];
     state.pane_mut().session.feed(b"\x1b[3J\x1b[H\x1b[2J");

@@ -15,7 +15,7 @@ use super::{
     ClientCommand, Info, Launch, Reply, Request, ServerEvent, read_json, read_payload, session_dir,
     socket_path, valid_id, write_frame, write_hello,
 };
-use crate::session::persistent::{ClientFrame, ServerFrame};
+use crate::terminal::persistent::{ClientFrame, ServerFrame};
 
 /// How long a blocking connect handshake may take on the worker thread.
 const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
@@ -349,7 +349,7 @@ pub(crate) fn attach_in(dir: &std::path::Path, id: &str, waker: Waker) -> io::Re
 /// wrapper. Never use a lingering title without a live foreground job.
 #[cfg(target_os = "macos")]
 pub(super) fn with_legacy_icon(mut info: Info) -> Info {
-    use crate::ui::app_icon::{AppKind, detect_app};
+    use crate::ui::terminal::app_icon::{AppKind, detect_app};
     match info.icon.as_deref() {
         None => {
             if let Some(command) = crate::platform::tty_foreground_command(info.pid) {

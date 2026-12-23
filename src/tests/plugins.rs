@@ -35,7 +35,7 @@ fn command_shift_p_opens_palette_and_enter_runs_plugin_command() {
         rt.state.palette.as_ref().map(|p| p.query.as_str()),
         Some("hello")
     );
-    let entries = crate::input::palette_entries(&rt.state);
+    let entries = crate::app::input::palette_entries(&rt.state);
     assert_eq!(entries.len(), 1, "only Insert Hello survives the filter");
 
     rt.key(bare_key(Key::Enter));

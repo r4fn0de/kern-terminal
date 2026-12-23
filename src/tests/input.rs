@@ -291,7 +291,7 @@ fn command_control_arrows_resize_columns_and_rows() {
 #[test]
 fn inline_history_completion_yields_to_a_shell_drawn_suggestion() {
     let mut state = State::new();
-    state.history = crate::history::HistoryCache::from_commands(vec!["codex run".into()]);
+    state.history = crate::terminal::history::HistoryCache::from_commands(vec!["codex run".into()]);
     state.pane_mut().session.type_input(b"c");
     state.pane_mut().session.feed(b"c");
     // zsh-autosuggestions has already ghosted its own completion after the cursor.
@@ -308,7 +308,7 @@ fn inline_history_completion_yields_to_a_shell_drawn_suggestion() {
 #[test]
 fn inline_history_completion_shows_and_accepts_with_tab() {
     let mut state = State::new();
-    state.history = crate::history::HistoryCache::from_commands(vec![
+    state.history = crate::terminal::history::HistoryCache::from_commands(vec![
         "cd Documents/Developer/landing-pages/linen".into(),
     ]);
     state.pane_mut().session.type_input(b"cd Docume");

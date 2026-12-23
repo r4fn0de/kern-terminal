@@ -591,7 +591,7 @@ fn settings_appearance_midnight_applies_its_own_terminal_palette() {
     assert_eq!(rt.state.applied_dark, Some(false));
     assert_eq!(
         rt.state.panes[0].screen.default_bg,
-        crate::theme::terminal_theme_bytes(false).1,
+        crate::config::theme::terminal_theme_bytes(false).1,
         "system follows the light OS"
     );
 }
@@ -621,15 +621,15 @@ fn settings_midnight_frame_follows_light_tui_surface_until_alt_exit() {
     });
     rt.frame(0.0);
     // The colors the view actually resolves under Midnight.
-    let colors = crate::theme::terminal_colors_with_custom(
+    let colors = crate::config::theme::terminal_colors_with_custom(
         &rune_kit::Kit::neutral(true),
         true,
         rt.state.terminal_theme(true).as_ref(),
     );
     let (surface, header_dark) =
-        crate::theme::pane_surface(&rt.state, rt.state.pane(), colors, true);
+        crate::config::theme::pane_surface(&rt.state, rt.state.pane(), colors, true);
     assert_eq!(
-        surface.map(crate::theme::color_to_srgb_u8),
+        surface.map(crate::config::theme::color_to_srgb_u8),
         Some(light),
         "light TUI surface extends over the frame even under forced Midnight"
     );
@@ -641,7 +641,7 @@ fn settings_midnight_frame_follows_light_tui_surface_until_alt_exit() {
     });
     rt.frame(0.0);
     let (surface, header_dark) =
-        crate::theme::pane_surface(&rt.state, rt.state.pane(), colors, true);
+        crate::config::theme::pane_surface(&rt.state, rt.state.pane(), colors, true);
     assert_eq!(
         surface, None,
         "alt-screen exit returns the frame to Midnight"
@@ -692,7 +692,7 @@ fn settings_appearance_force_light_on_dark_os_reset_and_new_panes() {
     );
     assert_eq!(
         rt.state.panes[0].screen.default_bg,
-        crate::theme::terminal_theme_bytes(false).1
+        crate::config::theme::terminal_theme_bytes(false).1
     );
 
     // A pane spawned under the override inherits the configured theme.
@@ -706,7 +706,7 @@ fn settings_appearance_force_light_on_dark_os_reset_and_new_panes() {
             .last_theme
             .as_ref()
             .map(|theme| theme.bg),
-        Some(crate::theme::terminal_theme_bytes(false).1),
+        Some(crate::config::theme::terminal_theme_bytes(false).1),
         "new pane inherits forced light"
     );
 
@@ -800,7 +800,7 @@ fn settings_theme_cards_remember_system_palettes_and_reset() {
     assert_eq!(rt.state.config.dark_theme, ThemeMode::Dark);
     assert_eq!(
         rt.state.panes[0].screen.default_bg,
-        crate::theme::terminal_theme_bytes(true).1,
+        crate::config::theme::terminal_theme_bytes(true).1,
         "reset restores the default System palettes"
     );
 }
@@ -891,8 +891,8 @@ fn settings_theme_cards_retint_app_chrome() {
     .expect("settings shared window");
 }
 
-fn file_test_catalog() -> crate::theme_files::Catalog {
-    crate::theme_files::Catalog::load(
+fn file_test_catalog() -> crate::config::theme_files::Catalog {
+    crate::config::theme_files::Catalog::load(
         &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/themes"),
     )
 }
@@ -1036,7 +1036,7 @@ fn theme_file_reloads_update_panes_and_plugin_themes_keep_priority() {
     rt.frame(0.3);
     assert_eq!(
         rt.state.panes[0].screen.default_bg,
-        crate::theme::terminal_theme_bytes(true).1,
+        crate::config::theme::terminal_theme_bytes(true).1,
         "a deleted file falls back to the built-in dark palette"
     );
 
@@ -1069,7 +1069,7 @@ fn theme_file_reloads_update_panes_and_plugin_themes_keep_priority() {
     rt.state.config.theme = ThemeMode::System;
 
     // A matching plugin theme keeps priority over the file.
-    let plugin = crate::theme::CustomTheme {
+    let plugin = crate::config::theme::CustomTheme {
         name: String::from("plug"),
         dark: true,
         fg: [230, 230, 230],

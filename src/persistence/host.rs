@@ -15,7 +15,7 @@ use super::{
     ClientCommand, HANDSHAKE_TIMEOUT, Info, Launch, Reply, Request, ServerEvent, read_json,
     read_magic, session_dir, socket_path, valid_id, write_frame, write_json,
 };
-use crate::session::Session;
+use crate::terminal::Session;
 
 /// Foreground and resume state refresh cadence, attached or not — advancing the clock on
 /// every tick keeps continuous output from starving metadata and detached idle hosts from
@@ -43,7 +43,7 @@ struct Attachment {
     writer: UnixStream,
     /// The last foreground state and resume record this client was told about.
     foreground: Option<(bool, Option<String>)>,
-    resume: Option<crate::resume::ResumeRecord>,
+    resume: Option<crate::terminal::resume::ResumeRecord>,
 }
 
 impl Drop for Attachment {
@@ -439,7 +439,7 @@ fn host_info(launch: &Launch, session: &mut Session, attached: bool) -> Info {
     // use it while the PTY is busy, just like the attached mirror.
     session.refresh_foreground_command();
     let busy = !launch.shell || session.foreground_job();
-    let kind = crate::ui::app_icon::detect_app(
+    let kind = crate::ui::terminal::app_icon::detect_app(
         session.current_app().as_deref(),
         session.foreground_command(),
         if busy { &session.title } else { "" },

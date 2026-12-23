@@ -1,15 +1,15 @@
 use rune::{AppSpec, Key, KeyEvent, Mods};
 
+use crate::app::input::{on_ime, on_key, on_key_capture};
+use crate::app::pane_layout::{Axis, Layout};
+use crate::app::poll::poll;
+use crate::app::scenes::{load_demo_plugins, spec};
+use crate::app::state::{Search, Selection, State};
+use crate::app::view::view;
 use crate::config::{CommandIndicators, CursorShape, TabLayout, ThemeMode};
-use crate::input::{on_ime, on_key, on_key_capture};
-use crate::pane_layout::{Axis, Layout};
-use crate::poll::poll;
-use crate::scenes::{load_demo_plugins, spec};
-use crate::screen::Caret;
-use crate::settings::SettingsSection;
-use crate::state::{Search, Selection, State};
+use crate::terminal::screen::Caret;
+use crate::ui::settings::SettingsSection;
 use crate::ui::terminal::terminal_line_height;
-use crate::view::view;
 
 mod agent_center;
 mod agent_chat;
@@ -146,7 +146,7 @@ fn command_key(key: Key) -> KeyEvent {
     }
 }
 
-fn feed_command_blocks(session: &mut crate::session::Session, commands: usize, lines: usize) {
+fn feed_command_blocks(session: &mut crate::terminal::Session, commands: usize, lines: usize) {
     session.feed(b"\x1b]133;A\x07");
     for command in 0..commands {
         let mut bytes =
@@ -163,8 +163,8 @@ fn git_fixture(
     cwd: &str,
     branch: Option<&str>,
     worktree: Option<&str>,
-) -> crate::git_status::GitStatus {
-    crate::git_status::GitStatus {
+) -> crate::platform::git_status::GitStatus {
+    crate::platform::git_status::GitStatus {
         root: cwd.to_string(),
         branch: branch.map(str::to_string),
         head: String::from("a1b2c3d"),
@@ -175,7 +175,7 @@ fn git_fixture(
     }
 }
 
-fn git_runtime(cwd: &str, status: crate::git_status::GitStatus) -> rune::Runtime<State> {
+fn git_runtime(cwd: &str, status: crate::platform::git_status::GitStatus) -> rune::Runtime<State> {
     let cwd = cwd.to_string();
     let mut rt = configured_runtime();
     rt.update(move |s, _| {
@@ -600,8 +600,8 @@ fn persistent_state() -> (State, tempfile::TempDir) {
 }
 
 /// Builds a workspace pane entry carrying a session id.
-fn saved_persistent(cwd: &str, id: &str) -> crate::workspace::SavedPane {
-    crate::workspace::SavedPane {
+fn saved_persistent(cwd: &str, id: &str) -> crate::app::workspace::SavedPane {
+    crate::app::workspace::SavedPane {
         cwd: Some(cwd.to_string()),
         weight: 1.0,
         resume: None,

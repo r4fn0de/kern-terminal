@@ -205,7 +205,7 @@ fn write_store(
     data_dir: &std::path::Path,
     store: serde_json::Map<String, serde_json::Value>,
 ) -> std::io::Result<()> {
-    crate::fsutil::write_private_file(
+    crate::platform::fsutil::write_private_file(
         &data_dir.join("store.json"),
         serde_json::to_string(&serde_json::Value::Object(store)).unwrap_or_default(),
     )
@@ -1319,7 +1319,7 @@ pub fn build_kern_table(lua: &Lua, ctx: &ApiContext) -> mlua::Result<Table> {
                         }
                     }
                 }
-                let theme = crate::theme::CustomTheme {
+                let theme = crate::config::theme::CustomTheme {
                     name: name.clone(),
                     dark: palette.get::<Option<bool>>("dark")?.unwrap_or(true),
                     fg: color_of("fg").unwrap_or([230, 230, 234]),

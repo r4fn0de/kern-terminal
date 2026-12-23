@@ -19,8 +19,8 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::resume::ResumeRecord;
-use crate::session::CommandBlock;
+use crate::terminal::CommandBlock;
+use crate::terminal::resume::ResumeRecord;
 
 /// Every connection starts with this magic; a mismatch is never a kern peer.
 pub(crate) const MAGIC: &[u8; 8] = b"KERNPTY1";
@@ -138,7 +138,7 @@ pub(crate) fn ensure_supervisor_agent() {
             return;
         }
         if std::fs::create_dir_all(&dir).is_err()
-            || crate::fsutil::write_private_file(&path, plist).is_err()
+            || crate::platform::fsutil::write_private_file(&path, plist).is_err()
         {
             return;
         }
@@ -182,7 +182,7 @@ pub(crate) fn save_spec_in(dir: &Path, launch: &Launch) -> io::Result<()> {
     std::fs::create_dir_all(dir)?;
     let path = spec_path(dir, &launch.id)?;
     let text = serde_json::to_string_pretty(launch).map_err(io::Error::other)?;
-    crate::fsutil::write_private_file(&path, text)
+    crate::platform::fsutil::write_private_file(&path, text)
 }
 
 /// Removes a session's persisted launch spec; missing files are fine.
@@ -232,7 +232,7 @@ pub(crate) struct Info {
     /// Explicit terminal-reported activity (OSC 7501 / 9;4). Hosts older than this
     /// field simply omit it; nothing is ever synthesized here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub activity: Option<crate::program_status::TabActivity>,
+    pub activity: Option<crate::terminal::program_status::TabActivity>,
 }
 
 /// Terminal colors in the host, so snapshots and detached output match the GUI theme.
@@ -312,8 +312,11 @@ pub(crate) struct AttachMeta {
     pub current_elapsed: Option<std::time::Duration>,
     pub clear_command: bool,
     pub resume: Option<ResumeRecord>,
-    pub program_status: Vec<(Option<String>, crate::program_status::ProgramRecord)>,
-    pub osc_scanner: crate::program_status::OscScanner,
+    pub program_status: Vec<(
+        Option<String>,
+        crate::terminal::program_status::ProgramRecord,
+    )>,
+    pub osc_scanner: crate::terminal::program_status::OscScanner,
     pub foreground_busy: bool,
     pub foreground_command: Option<String>,
 }
@@ -929,7 +932,7 @@ mod tests {
         let connection = client::attach_in(&dir, &id, waker).expect("reattach");
         connection
             .cmd_tx
-            .try_send(crate::session::persistent::ClientFrame {
+            .try_send(crate::terminal::persistent::ClientFrame {
                 header: ClientCommand::Input(
                     b"echo post-reattach
 "
@@ -947,16 +950,16 @@ mod tests {
         let start = std::time::Instant::now();
         while start.elapsed() < std::time::Duration::from_millis(5000) {
             match connection.events.try_recv() {
-                Ok(crate::session::persistent::ServerFrame::Snapshot(bytes, meta)) => {
+                Ok(crate::terminal::persistent::ServerFrame::Snapshot(bytes, meta)) => {
                     saw_snapshot = true;
                     assert!(!bytes.is_empty());
                     assert_eq!(meta.program_status.len(), 0);
                     snapshot_bytes = bytes;
                 }
-                Ok(crate::session::persistent::ServerFrame::Output(bytes)) => {
+                Ok(crate::terminal::persistent::ServerFrame::Output(bytes)) => {
                     output.push_str(&String::from_utf8_lossy(&bytes));
                 }
-                Ok(crate::session::persistent::ServerFrame::Exited) => break,
+                Ok(crate::terminal::persistent::ServerFrame::Exited) => break,
                 Ok(_) => {}
                 Err(_) => std::thread::sleep(std::time::Duration::from_millis(20)),
             }
@@ -982,7 +985,7 @@ mod tests {
         // An explicit close terminates the shell, the host, and the socket file.
         connection
             .cmd_tx
-            .try_send(crate::session::persistent::ClientFrame {
+            .try_send(crate::terminal::persistent::ClientFrame {
                 header: ClientCommand::Close,
                 payload: Vec::new(),
             })
@@ -1035,7 +1038,7 @@ mod tests {
         // Attach through a session mirror and terminate while the flood pours.
         let waker: rune::Waker = std::sync::Arc::new(|| {});
         let connection = client::attach_in(&dir, &id, waker).expect("attach");
-        let mut session = crate::session::Session::new(80, 24).expect("mirror");
+        let mut session = crate::terminal::Session::new(80, 24).expect("mirror");
         session.install_link(id.clone(), connection);
         let start = std::time::Instant::now();
         while start.elapsed() < std::time::Duration::from_millis(3000) {

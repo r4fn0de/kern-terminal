@@ -208,7 +208,7 @@ impl PluginRegistry {
                 return Ok(());
             };
             let text = toml::to_string_pretty(self).map_err(std::io::Error::other)?;
-            crate::fsutil::write_private_file(&path, text)
+            crate::platform::fsutil::write_private_file(&path, text)
         }
     }
 }

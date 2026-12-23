@@ -655,7 +655,7 @@ pub struct PluginShared {
     /// `(tab_group, badge_id)` -> badge.
     pub sidebar_badges: HashMap<(usize, String), SidebarBadge>,
     pub status_items: HashMap<String, StatusItem>,
-    pub themes: HashMap<String, crate::theme::CustomTheme>,
+    pub themes: HashMap<String, crate::config::theme::CustomTheme>,
     pub active_theme: Option<String>,
     pub icons: Vec<AppIconReg>,
     pub link_matchers: Vec<LinkMatcher>,
@@ -1683,7 +1683,7 @@ impl PluginManager {
     }
 
     /// The registered custom theme that is currently applied, if any.
-    pub fn active_custom_theme(&self) -> Option<crate::theme::CustomTheme> {
+    pub fn active_custom_theme(&self) -> Option<crate::config::theme::CustomTheme> {
         let shared = self.shared.borrow();
         let name = shared.active_theme.as_ref()?;
         shared.themes.get(name).cloned()

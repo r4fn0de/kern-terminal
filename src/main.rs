@@ -1,52 +1,35 @@
 //! kern: a terminal in Rune, with the VT side done by libghostty-vt.
 //!
-//! `session` owns a shell's pty and the terminal that interprets it, `screen` is the owned copy
-//! of what the terminal shows. The app shell is split into state, input, theme, and UI modules.
+//! `terminal` owns a shell's pty, the terminal that interprets it, and the owned copy of
+//! what it shows. The app shell is split into app state, config, platform, IPC, plugins,
+//! persistence, chat, and UI modules.
 
-mod agent_chat;
+mod app;
+mod chat;
 mod config;
-mod fsutil;
-mod git_status;
-mod history;
-mod input;
 mod ipc;
-mod keymap;
-mod pane_layout;
 mod persistence;
 mod platform;
 mod plugins;
-mod poll;
-mod program_status;
-mod resume;
-mod scenes;
-mod screen;
-mod server;
-mod session;
-mod settings;
-mod shell_integration;
-mod state;
+mod terminal;
 #[cfg(test)]
 mod tests;
-mod theme;
-mod theme_files;
 mod ui;
-mod view;
-mod workspace;
 
+use crate::app::input::{on_ime, on_key_capture};
+use crate::app::state::apply_config;
 use crate::config::{Config, TabLayout};
-use crate::input::{on_ime, on_key_capture};
-use crate::state::apply_config;
 use rune::{MenuItem, Tx, Waker};
 
-pub use state::State;
+pub(crate) use app::state::State;
 pub(crate) use ui::terminal::font;
 
 fn setup(s: &mut State, waker: Waker) {
     startup_mark("setup");
     // Startup IO belongs here rather than in `init`, which must stay instant.
     apply_config(s, LAUNCH_CONFIG.get().cloned().unwrap_or_else(Config::load));
-    if let Some(dir) = theme_files::directory() {
-        s.theme_files = theme_files::Catalog::load(&dir);
+    if let Some(dir) = crate::config::theme_files::directory() {
+        s.theme_files = crate::config::theme_files::Catalog::load(&dir);
     }
     s.sync_configured_theme();
     // Scenes, snapshots, scripts and other tooling runs are throwaway imagery: no control
@@ -61,7 +44,7 @@ fn setup(s: &mut State, waker: Waker) {
     // public socket itself as before.
     let mut checkout = None;
     if s.config.persistent_sessions && s.config.restore_session {
-        match server::connect_desktop(waker.clone()) {
+        match ipc::server::connect_desktop(waker.clone()) {
             Ok((endpoint, workspace)) => {
                 s.ipc = Some(endpoint);
                 checkout = Some(workspace);
@@ -90,7 +73,7 @@ fn setup(s: &mut State, waker: Waker) {
     } else if let Some(workspace) = checkout {
         workspace
     } else if s.ipc.is_some() {
-        workspace::Workspace::load()
+        app::workspace::Workspace::load()
     } else {
         None
     };
@@ -151,7 +134,7 @@ fn main() {
     }
     // The local server daemon: one broker owns the public socket and the shared backend.
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--kern-server")) {
-        std::process::exit(server::run());
+        std::process::exit(ipc::server::run());
     }
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--session-supervisor")) {
         loop {
@@ -168,7 +151,7 @@ fn main() {
     rune::prewarm_gpu();
     let config = LAUNCH_CONFIG.get_or_init(Config::load);
     let saved_window = config.window;
-    let app = rune::App::new(scenes::spec())
+    let app = rune::App::new(app::scenes::spec())
         .window_options(rune::WindowOptions::default().transparent(!config.solid_window));
     let handle = app.handle();
     handle.set_color_scheme(config.theme.native_scheme());
@@ -194,7 +177,7 @@ fn main() {
         .titlebar(rune::Titlebar::new(46.0).traffic_lights(14.0, 19.0))
         .on_key_capture(on_key_capture)
         .on_ime(on_ime)
-        .on_placement(state::remember_window_placement)
+        .on_placement(app::state::remember_window_placement)
         .on_close(|s: &mut State, _tx: &mut Tx| s.save_workspace())
         .menu_item(
             MenuItem::new("Settings…", State::open_settings)
@@ -221,7 +204,7 @@ fn main() {
             .menu("View"),
         );
     if let Some(window) = saved_window {
-        app = app.window_placement(state::saved_window_placement(window));
+        app = app.window_placement(app::state::saved_window_placement(window));
     }
     app.run();
 }

@@ -1,6 +1,6 @@
 use super::*;
 
-fn history_blocks(session: &mut crate::session::Session, dir: &str, commands: &[(&str, i32)]) {
+fn history_blocks(session: &mut crate::terminal::Session, dir: &str, commands: &[(&str, i32)]) {
     session.feed(format!("\x1b]7;file://{dir}\x07\x1b]133;A\x07").as_bytes());
     for (command, exit) in commands {
         let bytes = format!(
@@ -26,7 +26,7 @@ fn open_history(rt: &mut rune::Runtime<State>) {
 fn history_search_filters_by_query_directory_and_result_then_inserts() {
     let mut rt = configured_runtime();
     rt.update(|s, _| {
-        s.history = crate::history::HistoryCache::from_commands(Vec::new());
+        s.history = crate::terminal::history::HistoryCache::from_commands(Vec::new());
         history_blocks(
             &mut s.panes[0].session,
             "/tmp/alpha",
@@ -92,7 +92,7 @@ fn history_search_filters_by_query_directory_and_result_then_inserts() {
 fn history_search_preview_shows_selected_block_output() {
     let mut rt = configured_runtime();
     rt.update(|s, _| {
-        s.history = crate::history::HistoryCache::from_commands(Vec::new());
+        s.history = crate::terminal::history::HistoryCache::from_commands(Vec::new());
         history_blocks(&mut s.panes[0].session, "/tmp", &[("echo hi", 0)]);
         s.refresh();
     });

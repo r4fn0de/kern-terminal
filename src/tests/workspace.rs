@@ -14,14 +14,14 @@ fn workspace_saves_and_restores_layout() {
     state.panes[1].weight = 1.5;
     state.panes[1]
         .session
-        .set_resume(Some(crate::resume::ResumeRecord {
+        .set_resume(Some(crate::terminal::resume::ResumeRecord {
             argv: vec![String::from("nvim")],
             cwd: Some(String::from("/tmp")),
             pid: 7,
             time: 1000,
         }));
     state.new_tab();
-    let saved = crate::workspace::Workspace::from_state(&state);
+    let saved = crate::app::workspace::Workspace::from_state(&state);
     assert_eq!(saved.tabs.len(), 2);
     assert_eq!(saved.active_pane, state.active);
 
@@ -37,7 +37,7 @@ fn workspace_saves_and_restores_layout() {
         restored.panes[1]
             .session
             .resume()
-            .map(crate::resume::ResumeRecord::program),
+            .map(crate::terminal::resume::ResumeRecord::program),
         Some("nvim")
     );
 }
@@ -49,11 +49,11 @@ fn restore_defers_background_shells_and_immediate_input_starts_them() {
     let mut state = State::new();
     state.waker = Some(Arc::new(|| {}));
     state.config.shell = Some(String::from("/bin/sh"));
-    let tab = |id: usize, cwd: &str| crate::workspace::SavedTab {
+    let tab = |id: usize, cwd: &str| crate::app::workspace::SavedTab {
         id,
         pinned: false,
         layout: None,
-        panes: vec![crate::workspace::SavedPane {
+        panes: vec![crate::app::workspace::SavedPane {
             cwd: Some(cwd.to_string()),
             weight: 1.0,
             resume: None,
@@ -61,7 +61,7 @@ fn restore_defers_background_shells_and_immediate_input_starts_them() {
         }],
         ..Default::default()
     };
-    state.restore_workspace(crate::workspace::Workspace {
+    state.restore_workspace(crate::app::workspace::Workspace {
         name: None,
         tabs: vec![tab(0, "/tmp"), tab(1, "/var"), tab(2, "/"), tab(0, "/")],
         active_pane: 2,
@@ -77,7 +77,7 @@ fn restore_defers_background_shells_and_immediate_input_starts_them() {
     assert!(!state.panes[2].session.shell_pending());
     assert!(state.panes[0].session.shell_pending());
     assert!(state.panes[1].session.shell_pending());
-    let saved = crate::workspace::Workspace::from_state(&state);
+    let saved = crate::app::workspace::Workspace::from_state(&state);
     assert_eq!(saved.tabs[0].panes[0].cwd.as_deref(), Some("/tmp"));
     assert_eq!(saved.tabs[1].panes[0].cwd.as_deref(), Some("/var"));
     assert_eq!(saved.tabs[2].panes[0].cwd.as_deref(), Some("/"));
@@ -130,10 +130,10 @@ fn workspace_roundtrip_preserves_session_ids_in_visual_order() {
     let (mut state, _dir) = persistent_state();
     let id_a = "aaaaaaaaaaaaaaaaaaaaaaaa";
     let id_b = "bbbbbbbbbbbbbbbbbbbbbbbb";
-    state.restore_workspace(crate::workspace::Workspace {
+    state.restore_workspace(crate::app::workspace::Workspace {
         name: None,
         tabs: vec![
-            crate::workspace::SavedTab {
+            crate::app::workspace::SavedTab {
                 id: 0,
                 pinned: false,
                 layout: None,
@@ -143,7 +143,7 @@ fn workspace_roundtrip_preserves_session_ids_in_visual_order() {
                 ],
                 ..Default::default()
             },
-            crate::workspace::SavedTab {
+            crate::app::workspace::SavedTab {
                 id: 1,
                 pinned: false,
                 layout: None,
@@ -160,7 +160,7 @@ fn workspace_roundtrip_preserves_session_ids_in_visual_order() {
     // The duplicate id in the second tab degrades to a fresh shell: one id, one pane.
     assert_eq!(state.panes[2].session.persistent_id(), None);
 
-    let workspace = crate::workspace::Workspace::from_state(&state);
+    let workspace = crate::app::workspace::Workspace::from_state(&state);
     assert_eq!(workspace.tabs[0].panes[0].session_id.as_deref(), Some(id_a));
     assert_eq!(workspace.tabs[0].panes[1].session_id.as_deref(), Some(id_b));
     assert_eq!(workspace.tabs[1].panes[0].session_id, None);
@@ -169,7 +169,7 @@ fn workspace_roundtrip_preserves_session_ids_in_visual_order() {
 #[test]
 fn workspace_legacy_json_without_session_ids_loads() {
     let legacy = r#"{"tabs":[{"id":0,"pinned":false,"panes":[{"cwd":"/tmp","weight":1.0}]}],"active_pane":0}"#;
-    let workspace: crate::workspace::Workspace = serde_json::from_str(legacy).expect("legacy");
+    let workspace: crate::app::workspace::Workspace = serde_json::from_str(legacy).expect("legacy");
     assert_eq!(workspace.tabs[0].panes[0].session_id, None);
     assert_eq!(workspace.tabs[0].panes[0].cwd.as_deref(), Some("/tmp"));
 }
@@ -178,10 +178,10 @@ fn workspace_legacy_json_without_session_ids_loads() {
 fn session_id_targets_the_same_pane_across_reorders_and_splits() {
     let (mut state, _dir) = persistent_state();
     let id = "cccccccccccccccccccccccc";
-    state.restore_workspace(crate::workspace::Workspace {
+    state.restore_workspace(crate::app::workspace::Workspace {
         name: None,
         tabs: vec![
-            crate::workspace::SavedTab {
+            crate::app::workspace::SavedTab {
                 id: 0,
                 pinned: false,
                 layout: None,
@@ -191,11 +191,11 @@ fn session_id_targets_the_same_pane_across_reorders_and_splits() {
                 ],
                 ..Default::default()
             },
-            crate::workspace::SavedTab {
+            crate::app::workspace::SavedTab {
                 id: 1,
                 pinned: false,
                 layout: None,
-                panes: vec![crate::workspace::SavedPane {
+                panes: vec![crate::app::workspace::SavedPane {
                     cwd: None,
                     weight: 1.0,
                     resume: None,
@@ -236,14 +236,14 @@ fn replace_workspace_replaces_tabs_panes_and_focus() {
     state.new_tab();
     assert_eq!(state.panes.len(), 3);
 
-    let saved = crate::workspace::Workspace {
+    let saved = crate::app::workspace::Workspace {
         name: None,
         tabs: vec![
-            crate::workspace::SavedTab {
+            crate::app::workspace::SavedTab {
                 id: 0,
                 pinned: false,
                 layout: None,
-                panes: vec![crate::workspace::SavedPane {
+                panes: vec![crate::app::workspace::SavedPane {
                     cwd: Some(String::from("/tmp")),
                     weight: 1.0,
                     resume: None,
@@ -251,18 +251,18 @@ fn replace_workspace_replaces_tabs_panes_and_focus() {
                 }],
                 ..Default::default()
             },
-            crate::workspace::SavedTab {
+            crate::app::workspace::SavedTab {
                 id: 1,
                 pinned: false,
                 layout: None,
                 panes: vec![
-                    crate::workspace::SavedPane {
+                    crate::app::workspace::SavedPane {
                         cwd: Some(String::from("/var")),
                         weight: 1.0,
                         resume: None,
                         session_id: None,
                     },
-                    crate::workspace::SavedPane {
+                    crate::app::workspace::SavedPane {
                         cwd: Some(String::from("/")),
                         weight: 1.0,
                         resume: None,
@@ -289,44 +289,44 @@ fn replace_workspace_replaces_tabs_panes_and_focus() {
 fn session_choices_filter_and_offer_create_and_new() {
     let mut state = State::new();
     state.session_name = String::from("default");
-    state.sessions = Some(crate::state::SessionPicker::default());
+    state.sessions = Some(crate::app::state::SessionPicker::default());
     let choices = state.session_choices();
     assert!(
         choices
             .iter()
-            .any(|c| matches!(c, crate::state::SessionChoice::Session(n) if n == "default"))
+            .any(|c| matches!(c, crate::app::state::SessionChoice::Session(n) if n == "default"))
     );
     assert!(
         choices
             .iter()
-            .any(|c| matches!(c, crate::state::SessionChoice::New))
+            .any(|c| matches!(c, crate::app::state::SessionChoice::New))
     );
 
     state.session_edit.replace_text("work notes");
-    state.sessions = Some(crate::state::SessionPicker::default());
+    state.sessions = Some(crate::app::state::SessionPicker::default());
     let choices = state.session_choices();
     assert!(
         choices
             .iter()
-            .any(|c| matches!(c, crate::state::SessionChoice::Create(n) if n == "work notes"))
+            .any(|c| matches!(c, crate::app::state::SessionChoice::Create(n) if n == "work notes"))
     );
     assert!(
         !choices
             .iter()
-            .any(|c| matches!(c, crate::state::SessionChoice::New))
+            .any(|c| matches!(c, crate::app::state::SessionChoice::New))
     );
 
     state.session_edit.replace_text("bad/name");
-    state.sessions = Some(crate::state::SessionPicker::default());
+    state.sessions = Some(crate::app::state::SessionPicker::default());
     let choices = state.session_choices();
     assert!(
         !choices
             .iter()
-            .any(|c| matches!(c, crate::state::SessionChoice::Create(_)))
+            .any(|c| matches!(c, crate::app::state::SessionChoice::Create(_)))
     );
 
     state.session_edit.replace_text("default");
-    state.sessions = Some(crate::state::SessionPicker {
+    state.sessions = Some(crate::app::state::SessionPicker {
         rename: true,
         ..Default::default()
     });
@@ -444,8 +444,8 @@ fn sidebar_groups_all_tabs_and_selects_by_session_and_id() {
         return;
     }
 
+    use crate::app::workspace::{SavedPane, SavedTab, Workspace};
     use crate::config::TabLayout;
-    use crate::workspace::{SavedPane, SavedTab, Workspace};
 
     let shell_pane = |cwd: &str| SavedPane {
         cwd: Some(cwd.to_string()),
@@ -454,7 +454,7 @@ fn sidebar_groups_all_tabs_and_selects_by_session_and_id() {
     // A stale Pi resume under a Developer cwd: history, not a running program.
     let pi_resume_pane = SavedPane {
         cwd: Some(String::from("/Users/test/Developer")),
-        resume: Some(crate::resume::ResumeRecord {
+        resume: Some(crate::terminal::resume::ResumeRecord {
             argv: vec![String::from("pi")],
             cwd: Some(String::from("/Users/test/Developer")),
             pid: 42,
@@ -657,7 +657,7 @@ fn sidebar_groups_all_tabs_and_selects_by_session_and_id() {
 /// Live host samples, not resume history, decide what icon an inactive saved tab shows.
 #[test]
 fn saved_session_icons_follow_live_hosts_not_resume_history() {
-    use crate::workspace::{SavedPane, SavedTab};
+    use crate::app::workspace::{SavedPane, SavedTab};
 
     let mut state = State::new();
     state.cache_session(
@@ -667,7 +667,7 @@ fn saved_session_icons_follow_live_hosts_not_resume_history() {
             panes: vec![SavedPane {
                 cwd: Some(String::from("/Users/test/Developer")),
                 session_id: Some(String::from("abc123")),
-                resume: Some(crate::resume::ResumeRecord {
+                resume: Some(crate::terminal::resume::ResumeRecord {
                     argv: vec![String::from("pi")],
                     cwd: Some(String::from("/Users/test/Developer")),
                     pid: 42,
@@ -691,7 +691,7 @@ fn saved_session_icons_follow_live_hosts_not_resume_history() {
     assert!(state.update_saved_session_icons(&[info(Some("pi"))]));
     assert_eq!(
         state.saved_sessions["work"][0].icon,
-        Some(crate::ui::app_icon::AppKind::Pi)
+        Some(crate::ui::terminal::app_icon::AppKind::Pi)
     );
     // When Pi exits the very next sample clears it, even though the resume record
     // still says pi forever.
@@ -757,8 +757,8 @@ fn saved_session_icons_follow_live_hosts_not_resume_history() {
 /// row instead of flashing a shell — but only for matching ids of the same session.
 #[test]
 fn reattaching_tab_keeps_its_last_live_icon_only_for_matching_ids() {
-    use crate::ui::app_icon::AppKind;
-    use crate::workspace::{SavedPane, SavedTab};
+    use crate::app::workspace::{SavedPane, SavedTab};
+    use crate::ui::terminal::app_icon::AppKind;
 
     let id = "0123456789abcdef01234567";
     let other = "fedcba9876543210fedcba98";
@@ -779,7 +779,7 @@ fn reattaching_tab_keeps_its_last_live_icon_only_for_matching_ids() {
     assert_eq!(state.reconnecting_tab_icon(0), Some(AppKind::Pi));
     // Rapid A-B-A switching before snapshots arrive must not wipe the cache either.
     assert_eq!(
-        crate::workspace::Workspace::from_state(&state).tabs[0].icon,
+        crate::app::workspace::Workspace::from_state(&state).tabs[0].icon,
         Some(AppKind::Pi)
     );
     // A replaced session whose id no longer matches the saved record gets no icon.
@@ -1063,11 +1063,11 @@ fn session_rename_field_selects_edits_and_commits() {
         "the session carries the new name"
     );
     assert!(
-        crate::workspace::Workspace::list_named()
+        crate::app::workspace::Workspace::list_named()
             .iter()
             .any(|name| name == "Work Notes")
     );
-    assert!(crate::workspace::Workspace::load_named("Work Notes").is_ok());
+    assert!(crate::app::workspace::Workspace::load_named("Work Notes").is_ok());
 
     // Reopening and committing the unchanged name dismisses without touching disk:
     // rename_named_session returns before any write when old == new.
@@ -1126,8 +1126,8 @@ fn sidebar_saved_tab_close_removes_tabs_files_and_sessions() {
         return;
     }
 
+    use crate::app::workspace::{SavedPane, SavedTab, Workspace};
     use crate::config::TabLayout;
-    use crate::workspace::{SavedPane, SavedTab, Workspace};
 
     let shell_pane = |cwd: &str| SavedPane {
         cwd: Some(cwd.to_string()),
@@ -1178,7 +1178,8 @@ fn sidebar_saved_tab_close_removes_tabs_files_and_sessions() {
         s.load_session_catalog();
         // A transient icon on beta's surviving tab: never written to disk, so only an
         // in-place cache update can keep it across the close.
-        s.saved_sessions.get_mut("beta").unwrap()[1].icon = Some(crate::ui::app_icon::AppKind::Pi);
+        s.saved_sessions.get_mut("beta").unwrap()[1].icon =
+            Some(crate::ui::terminal::app_icon::AppKind::Pi);
     });
     settle_motion(&mut rt);
 
@@ -1207,7 +1208,7 @@ fn sidebar_saved_tab_close_removes_tabs_files_and_sessions() {
     assert_eq!(cached[0].id, 1);
     assert_eq!(
         cached[0].icon,
-        Some(crate::ui::app_icon::AppKind::Pi),
+        Some(crate::ui::terminal::app_icon::AppKind::Pi),
         "surviving tab keeps its transient icon"
     );
     let disk = Workspace::load_named("beta").unwrap();
@@ -1245,7 +1246,7 @@ fn sidebar_saved_tab_close_removes_tabs_files_and_sessions() {
     assert!(
         matches!(
             rt.state.confirm_close,
-            Some(crate::state::CloseTarget::Saved { .. })
+            Some(crate::app::state::CloseTarget::Saved { .. })
         ),
         "persistent ids confirm first"
     );
@@ -1341,7 +1342,7 @@ fn split_tab_close_confirmation_revalidates_membership() {
     assert!(
         matches!(
             rt.state.confirm_close,
-            Some(crate::state::CloseTarget::Tab { group: 1, .. })
+            Some(crate::app::state::CloseTarget::Tab { group: 1, .. })
         ),
         "a persistent pane in the split confirms the whole tab"
     );
@@ -1430,8 +1431,8 @@ fn live_tab_close_switches_sessions_and_protects_the_last_tab() {
         return;
     }
 
+    use crate::app::workspace::{SavedPane, SavedTab, Workspace};
     use crate::config::TabLayout;
-    use crate::workspace::{SavedPane, SavedTab, Workspace};
 
     let shell_pane = |cwd: &str| SavedPane {
         cwd: Some(cwd.to_string()),

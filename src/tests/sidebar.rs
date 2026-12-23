@@ -880,7 +880,7 @@ fn osc_7501_done_survives_prompt_start_and_clears_on_selection() {
             .session
             .program_status()
             .map(|status| status.state),
-        Some(crate::program_status::ProgramState::Done),
+        Some(crate::terminal::program_status::ProgramState::Done),
         "done should survive OSC 133;A"
     );
 
@@ -1191,9 +1191,9 @@ fn tab_rename_input_cancels_on_in_window_blur() {
 /// Two cached sessions next to the live `default`: `next` with two rows, `third` with one.
 fn seed_session_sidebar(rt: &mut rune::Runtime<State>) {
     rt.update(|s, _| {
-        let tab = |id: usize| crate::workspace::SavedTab {
+        let tab = |id: usize| crate::app::workspace::SavedTab {
             id,
-            panes: vec![crate::workspace::SavedPane {
+            panes: vec![crate::app::workspace::SavedPane {
                 cwd: Some(String::from("/tmp")),
                 weight: 1.0,
                 resume: None,
@@ -1298,10 +1298,10 @@ fn session_drag_reorders_whole_sessions_on_drop() {
     }
 
     // The committed order round-trips through the workspace serialization.
-    let workspace = crate::workspace::Workspace::from_state(&rt.state);
+    let workspace = crate::app::workspace::Workspace::from_state(&rt.state);
     assert_eq!(workspace.session_order, vec!["default", "third", "next"]);
     let bytes = serde_json::to_vec(&workspace).expect("workspace serializes");
-    let restored: crate::workspace::Workspace =
+    let restored: crate::app::workspace::Workspace =
         serde_json::from_slice(&bytes).expect("workspace deserializes");
     let mut fresh = State::new();
     fresh.restore_workspace(restored);
@@ -1830,7 +1830,7 @@ fn activity_blocked_outranks_working_and_split_done_never_hides_work() {
             .position(|pane| {
                 pane.group == 1
                     && pane.session.program_status().is_some_and(|status| {
-                        status.state == crate::program_status::ProgramState::Done
+                        status.state == crate::terminal::program_status::ProgramState::Done
                     })
             })
             .expect("a done sibling");
@@ -1845,11 +1845,11 @@ fn activity_blocked_outranks_working_and_split_done_never_hides_work() {
         .filter_map(|pane| pane.session.program_status().map(|status| status.state))
         .collect();
     assert!(
-        states.contains(&crate::program_status::ProgramState::Error),
+        states.contains(&crate::terminal::program_status::ProgramState::Error),
         "sibling error survives selection: {states:?}"
     );
     assert!(
-        !states.contains(&crate::program_status::ProgramState::Done),
+        !states.contains(&crate::terminal::program_status::ProgramState::Done),
         "sibling done is acknowledged on selection: {states:?}"
     );
 }
@@ -1889,7 +1889,7 @@ fn shell_reported_running_command_identifies_the_app_icon() {
 
 #[test]
 fn agent_fallback_tracks_output_quiet_expiry_and_finish() {
-    use crate::program_status::TabActivity;
+    use crate::terminal::program_status::TabActivity;
     use std::time::{Duration, Instant};
     let now = Instant::now();
     let mut state = State::new();
@@ -2066,12 +2066,12 @@ fn reduced_motion_holds_working_dots_stable() {
 
 #[test]
 fn saved_rows_mirror_host_activity_and_clear_it() {
-    use crate::program_status::TabActivity;
+    use crate::terminal::program_status::TabActivity;
     let mut rt = configured_runtime();
     rt.update(|s, _| {
-        let tab = crate::workspace::SavedTab {
+        let tab = crate::app::workspace::SavedTab {
             id: 0,
-            panes: vec![crate::workspace::SavedPane {
+            panes: vec![crate::app::workspace::SavedPane {
                 cwd: Some(String::from("/tmp")),
                 weight: 1.0,
                 resume: None,

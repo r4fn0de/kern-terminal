@@ -44,10 +44,10 @@ fn move_pane_center_swap_preserves_tree_ratios_ids_and_focus() {
 #[test]
 fn move_pane_edges_reparent_and_keep_the_tree_valid() {
     for edge in [
-        crate::pane_layout::Direction::Left,
-        crate::pane_layout::Direction::Right,
-        crate::pane_layout::Direction::Up,
-        crate::pane_layout::Direction::Down,
+        crate::app::pane_layout::Direction::Left,
+        crate::app::pane_layout::Direction::Right,
+        crate::app::pane_layout::Direction::Up,
+        crate::app::pane_layout::Direction::Down,
     ] {
         let mut s = State::new();
         s.split();
@@ -60,7 +60,7 @@ fn move_pane_edges_reparent_and_keep_the_tree_valid() {
         let slots = slots_in_group(&s, group);
         let dragged_first = matches!(
             edge,
-            crate::pane_layout::Direction::Left | crate::pane_layout::Direction::Up
+            crate::app::pane_layout::Direction::Left | crate::app::pane_layout::Direction::Up
         );
         assert_eq!(
             slots[0].0 == a,
@@ -79,7 +79,7 @@ fn move_pane_into_nested_layout_then_split_and_close_stay_consistent() {
     let group = s.active_group();
     let order = s.group_local_indexes(group);
     let (a, c) = (s.panes[order[0]].motion_id, s.panes[order[2]].motion_id);
-    assert!(s.move_pane(a, c, Some(crate::pane_layout::Direction::Down)));
+    assert!(s.move_pane(a, c, Some(crate::app::pane_layout::Direction::Down)));
     assert!(s.layout_for_group(group).valid(3));
 
     // Splitting and closing after a drag keep slots dense and ordinals consistent.
@@ -190,7 +190,7 @@ fn horizontal_pin_moves_the_clicked_tab_without_switching_sessions() {
 fn horizontal_narrow_pins_stay_inside_their_lane() {
     let spec = rune::AppSpec::<State> {
         setup: None,
-        ..crate::scenes::spec()
+        ..crate::app::scenes::spec()
     };
     let mut rt = rune::App::new(spec).headless_runtime((320.0, 480.0), rune::Env::new(false, 1.0));
     rt.set_titlebar_inset(74.0);
@@ -241,7 +241,7 @@ fn workspace_roundtrip_preserves_visual_order_pins_and_active() {
     // Focus gamma's pane so the flattened active position is 0 in visual order.
     s.select_group(2);
 
-    let workspace = crate::workspace::Workspace::from_state(&s);
+    let workspace = crate::app::workspace::Workspace::from_state(&s);
     assert_eq!(workspace.active_pane, 0, "active flattens in visual order");
     assert_eq!(workspace.tabs.len(), 3);
     assert!(
@@ -278,7 +278,7 @@ fn workspace_roundtrip_preserves_visual_order_pins_and_active() {
 #[test]
 fn workspace_without_pins_or_order_loads_as_before() {
     let json = r#"{"tabs":[{"id":0,"panes":[{"cwd":"/tmp/one"}]},{"id":1,"panes":[{"cwd":"/tmp/two"}]}],"active_pane":1}"#;
-    let workspace: crate::workspace::Workspace = serde_json::from_str(json).unwrap();
+    let workspace: crate::app::workspace::Workspace = serde_json::from_str(json).unwrap();
     assert!(!workspace.tabs[0].pinned, "pinned defaults to false");
     let mut s = State::new();
     s.restore_workspace(workspace);
@@ -552,7 +552,11 @@ fn workspace_roundtrip_after_moving_two_panes_in_one_tab() {
         .collect();
     // Swap the first two visual slots, then reparent the third before the first.
     assert!(s.move_pane(ids[0], ids[1], None));
-    assert!(s.move_pane(ids[2], ids[0], Some(crate::pane_layout::Direction::Left)));
+    assert!(s.move_pane(
+        ids[2],
+        ids[0],
+        Some(crate::app::pane_layout::Direction::Left)
+    ));
     let visual_cwds: Vec<Option<&str>> = s
         .group_local_indexes(group)
         .iter()
@@ -567,7 +571,7 @@ fn workspace_roundtrip_after_moving_two_panes_in_one_tab() {
     let middle = s.group_local_indexes(group)[1];
     s.select(middle);
 
-    let workspace = crate::workspace::Workspace::from_state(&s);
+    let workspace = crate::app::workspace::Workspace::from_state(&s);
     let mut restored = State::new();
     restored.restore_workspace(workspace);
     let restored_group = restored.active_group();
@@ -635,7 +639,7 @@ fn sidebar_pinned_tabs_reorder_among_themselves_only() {
     drag_to(&mut rt, source, target);
     assert!(
         rt.state.drop_hint.is_none()
-            || !matches!(rt.state.drop_hint, Some(h) if h.target == crate::ui::reorder::Item::Tab(2)),
+            || !matches!(rt.state.drop_hint, Some(h) if h.target == crate::ui::chrome::reorder::Item::Tab(2)),
         "no insertion hint across pin sections"
     );
     rt.pointer_up(target.0, target.1);
@@ -666,7 +670,7 @@ fn pane_drag_swaps_and_reparents_with_live_hint() {
         s.panes[0].session.seed_cwd(Some("/tmp/reorder-alpha"));
         s.git.insert_fixture(
             "/tmp/reorder-alpha",
-            crate::git_status::GitStatus {
+            crate::platform::git_status::GitStatus {
                 root: String::from("/tmp/reorder-alpha"),
                 branch: Some(String::from("alpha")),
                 head: String::from("a1b2c3d"),
@@ -693,7 +697,7 @@ fn pane_drag_swaps_and_reparents_with_live_hint() {
     let target = center(target_card);
     drag_to(&mut rt, title, target);
     assert!(
-        matches!(rt.state.drop_hint, Some(hint) if hint.target == crate::ui::reorder::Item::Pane(ids[2])),
+        matches!(rt.state.drop_hint, Some(hint) if hint.target == crate::ui::chrome::reorder::Item::Pane(ids[2])),
         "the target card shows its hint"
     );
     rt.pointer_up(target.0, target.1);
@@ -1203,8 +1207,9 @@ fn nested_workspace_json_roundtrips_changed_ratios() {
     assert!(layout.set_ratio(1, 0.67));
     assert!(layout.set_ratio(2, 0.32));
     let expected = state.layouts.get(&0).cloned().unwrap();
-    let json = serde_json::to_string(&crate::workspace::Workspace::from_state(&state)).unwrap();
-    let saved: crate::workspace::Workspace = serde_json::from_str(&json).unwrap();
+    let json =
+        serde_json::to_string(&crate::app::workspace::Workspace::from_state(&state)).unwrap();
+    let saved: crate::app::workspace::Workspace = serde_json::from_str(&json).unwrap();
 
     let mut restored = State::new();
     restored.restore_workspace(saved);
@@ -1220,13 +1225,13 @@ fn legacy_weights_and_invalid_layouts_restore_through_legacy_conversion() {
             layout
         })
     }
-    let tab = crate::workspace::SavedTab {
+    let tab = crate::app::workspace::SavedTab {
         id: 0,
         pinned: false,
         layout: saved_layout(2),
         panes: [1.0, 2.0, 1.0]
             .iter()
-            .map(|weight| crate::workspace::SavedPane {
+            .map(|weight| crate::app::workspace::SavedPane {
                 cwd: None,
                 weight: *weight,
                 resume: None,
@@ -1236,7 +1241,7 @@ fn legacy_weights_and_invalid_layouts_restore_through_legacy_conversion() {
         ..Default::default()
     };
     let mut state = State::new();
-    state.restore_workspace(crate::workspace::Workspace {
+    state.restore_workspace(crate::app::workspace::Workspace {
         name: None,
         tabs: vec![tab],
         active_pane: 0,
@@ -1256,7 +1261,7 @@ fn legacy_weights_and_invalid_layouts_restore_through_legacy_conversion() {
     legacy.panes[0].weight = 1.0;
     legacy.panes[1].weight = 2.0;
     legacy.panes[2].weight = 1.0;
-    let mut saved = crate::workspace::Workspace::from_state(&legacy);
+    let mut saved = crate::app::workspace::Workspace::from_state(&legacy);
     saved.tabs[0].layout = None;
     let mut restored = State::new();
     restored.restore_workspace(saved);

@@ -1,6 +1,6 @@
 use super::*;
 
-use crate::agent_chat::AgentChat;
+use crate::chat::AgentChat;
 
 fn wait_ready(rt: &mut rune::Runtime<State>) -> bool {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -17,7 +17,7 @@ fn wait_ready(rt: &mut rune::Runtime<State>) -> bool {
 #[test]
 fn agent_chat_renders_routes_keys_and_closes() {
     let dir = tempfile::tempdir().unwrap();
-    let script = crate::agent_chat::fake_acp_agent(dir.path());
+    let script = crate::chat::fake_acp_agent(dir.path());
     let mut rt = configured_runtime();
     rt.update(|s, _| {
         let mut chat = AgentChat::start(
@@ -89,7 +89,7 @@ fn agent_chat_renders_routes_keys_and_closes() {
 #[test]
 fn agent_chat_works_in_each_split_pane_independently() {
     let dir = tempfile::tempdir().unwrap();
-    let script = crate::agent_chat::fake_acp_agent(dir.path());
+    let script = crate::chat::fake_acp_agent(dir.path());
     let mut rt = configured_runtime();
     let start_chat = |s: &mut State| {
         let mut chat = AgentChat::start(
@@ -175,7 +175,7 @@ fn agent_chat_works_in_each_split_pane_independently() {
 #[test]
 fn agent_chat_entrance_cascades_header_body_and_dock() {
     let dir = tempfile::tempdir().unwrap();
-    let script = crate::agent_chat::fake_acp_agent(dir.path());
+    let script = crate::chat::fake_acp_agent(dir.path());
     let mut rt = configured_runtime();
     rt.frame(1.0 / 60.0);
     rt.update(|s, tx| {
@@ -295,7 +295,7 @@ fn setting(rt: &rune::Runtime<State>, id: &str) -> String {
 
 /// A ready chat on the fake agent, its composer focused and the pane settled.
 fn picker_runtime(dir: &std::path::Path) -> (rune::Runtime<State>, String) {
-    let script = crate::agent_chat::fake_acp_agent(dir);
+    let script = crate::chat::fake_acp_agent(dir);
     let mut rt = configured_runtime();
     rt.update(|s, _| {
         let mut chat = AgentChat::start(
@@ -400,7 +400,7 @@ fn agent_chat_model_picker_searches_and_keeps_recents_from_the_keyboard() {
 #[test]
 fn agent_chat_ctrl_c_clears_stops_then_exits() {
     let dir = tempfile::tempdir().unwrap();
-    let script = crate::agent_chat::fake_acp_agent(dir.path());
+    let script = crate::chat::fake_acp_agent(dir.path());
     let mut rt = configured_runtime();
     rt.update(|s, _| {
         let mut chat = AgentChat::start(
@@ -461,7 +461,7 @@ fn agent_chat_ctrl_c_clears_stops_then_exits() {
 #[test]
 fn agent_chat_hides_the_pane_header_and_names_the_tab() {
     let dir = tempfile::tempdir().unwrap();
-    let script = crate::agent_chat::fake_acp_agent(dir.path());
+    let script = crate::chat::fake_acp_agent(dir.path());
     let mut rt = configured_runtime();
     rt.update(|s, _| {
         let mut chat = AgentChat::start(
@@ -472,7 +472,7 @@ fn agent_chat_hides_the_pane_header_and_names_the_tab() {
             None,
         )
         .unwrap();
-        chat.kind = Some(crate::ui::app_icon::AppKind::Omp);
+        chat.kind = Some(crate::ui::terminal::app_icon::AppKind::Omp);
         chat.input.focused = true;
         s.pane_mut().chat = Some(chat);
     });
@@ -507,7 +507,7 @@ fn agent_chat_hides_the_pane_header_and_names_the_tab() {
 #[test]
 fn agent_chat_user_bubble_pads_symmetrically_and_wraps_within_max_width() {
     let dir = tempfile::tempdir().unwrap();
-    let script = crate::agent_chat::fake_acp_agent(dir.path());
+    let script = crate::chat::fake_acp_agent(dir.path());
     let mut rt = configured_runtime();
     rt.update(|s, _| {
         let mut chat = AgentChat::start(
@@ -522,7 +522,7 @@ fn agent_chat_user_bubble_pads_symmetrically_and_wraps_within_max_width() {
         s.pane_mut().chat = Some(chat);
     });
     assert!(wait_ready(&mut rt));
-    let entry = |text: &str| crate::agent_chat::ChatEntry {
+    let entry = |text: &str| crate::chat::ChatEntry {
         text: text.into(),
         role: "user",
         tone: "neutral",
@@ -568,7 +568,7 @@ fn agent_chat_user_bubble_pads_symmetrically_and_wraps_within_max_width() {
 
 #[test]
 fn agent_chat_project_name_follows_the_repo() {
-    use crate::ui::agent_chat::project_name;
+    use crate::ui::chat::agent_chat::project_name;
 
     let mut rt = configured_runtime();
     rt.update(|s, _| {
@@ -588,7 +588,7 @@ fn agent_chat_project_name_follows_the_repo() {
 #[test]
 fn agent_chat_history_recalls_sent_prompts() {
     let dir = tempfile::tempdir().unwrap();
-    let script = crate::agent_chat::fake_acp_agent(dir.path());
+    let script = crate::chat::fake_acp_agent(dir.path());
     let mut rt = configured_runtime();
     rt.update(|s, _| {
         let mut chat = AgentChat::start(
@@ -646,7 +646,7 @@ fn agent_chat_history_recalls_sent_prompts() {
 #[test]
 fn agent_chat_restores_transcript_and_resumes_session() {
     let dir = tempfile::tempdir().unwrap();
-    let script = crate::agent_chat::fake_acp_agent(dir.path());
+    let script = crate::chat::fake_acp_agent(dir.path());
     let history = dir.path().join("chat-history");
     let mut rt = configured_runtime();
     let start = |s: &mut State, history: &std::path::Path| {
@@ -723,7 +723,7 @@ fn agent_chat_restores_transcript_and_resumes_session() {
 #[test]
 fn agent_chat_saves_incrementally_and_lists_sessions() {
     let dir = tempfile::tempdir().unwrap();
-    let script = crate::agent_chat::fake_acp_agent(dir.path());
+    let script = crate::chat::fake_acp_agent(dir.path());
     let history = dir.path().join("chat-history");
     let mut rt = configured_runtime();
     rt.update(|s, _| {
