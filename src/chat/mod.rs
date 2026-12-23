@@ -372,6 +372,45 @@ fn entry_from_stored(entry: StoredEntry) -> ChatEntry {
     }
 }
 
+/// The file a session's transcript lives in.
+fn history_file(dir: &std::path::Path, session: &str) -> PathBuf {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    std::hash::Hash::hash(session, &mut hasher);
+    dir.join(format!("{:016x}.json", std::hash::Hasher::finish(&hasher)))
+}
+
+/// Writes one saved conversation into `dir`, for the headless history scene.
+pub(crate) fn seed_history(
+    dir: &std::path::Path,
+    session: &str,
+    title: &str,
+    updated: u64,
+    entries: Vec<ChatEntry>,
+) -> PathBuf {
+    let path = history_file(dir, session);
+    let stored = StoredChat {
+        session: Some(session.to_string()),
+        title: title.to_string(),
+        updated,
+        entries: entries
+            .into_iter()
+            .map(|entry| StoredEntry {
+                text: entry.text,
+                role: entry.role.to_string(),
+                tone: entry.tone.to_string(),
+                badge: entry.badge,
+                kind: entry.kind.to_string(),
+                detail: entry.detail,
+            })
+            .collect(),
+    };
+    let _ = std::fs::create_dir_all(dir);
+    if let Ok(raw) = serde_json::to_string(&stored) {
+        let _ = std::fs::write(&path, raw);
+    }
+    path
+}
+
 /// A chat the user can type into: the agent's child process, the transcript so far,
 /// and the JSON-RPC bookkeeping.
 pub(crate) struct AgentChat {
@@ -426,6 +465,8 @@ pub(crate) struct AgentChat {
     /// The chat's own history dropdown is open; `history_selected` is its row.
     pub(crate) history_menu: bool,
     pub(crate) history_selected: usize,
+    /// The history row under the pointer (its file path); its delete button shows.
+    pub(crate) history_hover: Option<String>,
     /// When a Ctrl+C armed the exit (a second press within 1.5 s closes).
     exit_armed: Option<std::time::Instant>,
     /// The live "Thinking…" row and the reasoning accumulated behind it.
@@ -535,6 +576,7 @@ impl AgentChat {
             history_pos: None,
             history_menu: false,
             history_selected: 0,
+            history_hover: None,
             exit_armed: None,
             thought_line: None,
             thought: String::new(),
@@ -652,10 +694,39 @@ impl AgentChat {
     pub(crate) fn toggle_history_menu(&mut self) {
         self.history_menu = !self.history_menu;
         self.history_selected = 0;
+        self.history_hover = None;
     }
 
     pub(crate) fn close_history_menu(&mut self) {
         self.history_menu = false;
+        self.history_hover = None;
+    }
+
+    pub(crate) fn set_history_hover(&mut self, id: &str, inside: bool) {
+        if inside {
+            self.history_hover = Some(id.to_string());
+        } else if self.history_hover.as_deref() == Some(id) {
+            self.history_hover = None;
+        }
+    }
+
+    /// Removes a saved conversation; deleting the one on screen closes it so the
+    /// live session cannot save it back under the same file.
+    pub(crate) fn delete_history(&mut self, path: &std::path::Path) {
+        let _ = std::fs::remove_file(path);
+        if self.active_history.as_deref() == Some(path) {
+            if self.ready {
+                self.start_new_session();
+            } else {
+                self.entries.clear();
+                self.session = None;
+                self.saved_session = None;
+                self.active_history = None;
+            }
+        }
+        self.history_hover = None;
+        let len = self.history_menu_len();
+        self.history_selected = self.history_selected.min(len.saturating_sub(1));
     }
 
     /// Rows in the history dropdown: "New chat" plus one per saved session.
@@ -690,7 +761,10 @@ impl AgentChat {
         let Ok(saved) = serde_json::from_str::<StoredChat>(&raw) else {
             return false;
         };
-        self.saved_session = saved.session;
+        self.saved_session = saved.session.clone();
+        // Keep the hash that names the saved file in step with what is on screen:
+        // a save during `session/load` must not land under the previous session.
+        self.session = saved.session;
         self.entries = saved.entries.into_iter().map(entry_from_stored).collect();
         self.active_history = Some(path.to_path_buf());
         true
@@ -763,13 +837,10 @@ impl AgentChat {
         let Some(session) = &self.session else {
             return;
         };
-        if self.entries.is_empty() {
+        if self.loading_session || !self.entries.iter().any(|entry| entry.role == "user") {
             return;
         }
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        std::hash::Hash::hash(session, &mut hasher);
-        let hash = std::hash::Hasher::finish(&hasher);
-        let path = dir.join(format!("{hash:016x}.json"));
+        let path = history_file(dir, session);
         let title = self
             .entries
             .iter()
@@ -838,8 +909,7 @@ impl AgentChat {
     pub(crate) fn poll(&mut self) -> bool {
         let mut changed = false;
         while let Ok(line) = self.lines.try_recv() {
-            self.handle_line(&line);
-            changed = true;
+            changed |= self.handle_line(&line);
         }
         if self.status != "Exited"
             && let Ok(Some(code)) = self.child.try_wait()
@@ -864,10 +934,12 @@ impl AgentChat {
         changed
     }
 
-    fn handle_line(&mut self, line: &str) {
+    /// Feeds one line from the agent. Returns whether anything the transcript
+    /// draws changed, so a replayed or ignored line never marks the chat dirty.
+    fn handle_line(&mut self, line: &str) -> bool {
         let Ok(message) = serde_json::from_str::<Value>(line) else {
             self.push(ChatEntry::new(line.to_string(), "note"));
-            return;
+            return true;
         };
         if let Some(id) = message.get("id").and_then(Value::as_u64)
             && (message.get("result").is_some() || message.get("error").is_some())
@@ -879,24 +951,30 @@ impl AgentChat {
                 "session/load" => self.on_session_load(&message),
                 "session/prompt" => self.on_prompt_done(&message),
                 "session/set_config_option" | "session/set_model" => self.on_option_set(&message),
-                _ => {}
+                _ => return false,
             }
-            return;
+            return true;
         }
         if self.loading_session
             && message.get("method").and_then(Value::as_str) == Some("session/update")
         {
             // Replay of the session we already restored locally.
-            return;
+            return false;
         }
         match message.get("method").and_then(Value::as_str) {
-            Some("session/update") => self.on_update(
-                message
-                    .pointer("/params/update")
-                    .cloned()
-                    .unwrap_or(Value::Null),
-            ),
-            Some("session/request_permission") => self.on_permission(&message),
+            Some("session/update") => {
+                self.on_update(
+                    message
+                        .pointer("/params/update")
+                        .cloned()
+                        .unwrap_or(Value::Null),
+                );
+                true
+            }
+            Some("session/request_permission") => {
+                self.on_permission(&message);
+                true
+            }
             Some(_) => {
                 // An agent request this chat cannot serve is refused, never left hanging.
                 if let Some(id) = message.get("id").cloned() {
@@ -906,8 +984,9 @@ impl AgentChat {
                         "error": { "code": -32601, "message": "not supported" },
                     }));
                 }
+                false
             }
-            None => {}
+            None => false,
         }
     }
 
@@ -939,13 +1018,33 @@ impl AgentChat {
             );
             return;
         }
+        // A transcript restored without a resumable session must not be saved
+        // under the fresh session id, or the history shows a duplicate.
+        if self.saved_session.is_none() {
+            self.entries.clear();
+            self.active_history = None;
+        }
         self.request("session/new", json!({ "cwd": cwd, "mcpServers": [] }));
     }
 
     fn on_session_load(&mut self, message: &Value) {
         self.loading_session = false;
         if message.get("result").is_none() {
-            // No resume: open a fresh session; the cached transcript stays on screen.
+            // No resume: a fresh session would re-save the restored transcript
+            // under a new id, duplicating the history item; drop it first.
+            let detail = message
+                .pointer("/error/message")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown error");
+            self.entries.clear();
+            self.session = None;
+            self.saved_session = None;
+            self.active_history = None;
+            self.push(ChatEntry::status(
+                format!("Could not resume this chat: {detail}. Started a new one."),
+                "warning",
+                "Chat",
+            ));
             let cwd = self.cwd.clone();
             self.request("session/new", json!({ "cwd": cwd, "mcpServers": [] }));
             return;
@@ -1548,6 +1647,110 @@ mod tests {
     }
 
     #[test]
+    fn deleting_the_open_chat_removes_its_file_and_does_not_resave_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = fake_acp_agent(dir.path());
+        let history = dir.path().join("history");
+        std::fs::create_dir_all(&history).unwrap();
+        let mut chat = AgentChat::start(
+            "sh",
+            &[script.to_str().unwrap()],
+            Some("/tmp"),
+            "Fake",
+            None,
+        )
+        .unwrap();
+        chat.history_dir = Some(history.clone());
+        assert!(pump(&mut chat, |chat| chat.ready));
+        chat.entries.push(ChatEntry::new("hi", "user"));
+        chat.save_history();
+        let file = history_file(&history, "s1");
+        assert!(file.exists());
+        chat.delete_history(&file);
+        assert!(!file.exists(), "the file is removed");
+        assert!(chat.entries.is_empty(), "the open chat starts fresh");
+        chat.dirty = true;
+        chat.last_save = std::time::Instant::now() - std::time::Duration::from_millis(500);
+        chat.poll();
+        assert!(
+            !file.exists(),
+            "the live session does not write the file back"
+        );
+    }
+
+    #[test]
+    fn failed_session_load_does_not_duplicate_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = fake_acp_agent(dir.path());
+        let body = std::fs::read_to_string(&script)
+            .unwrap()
+            .replace(
+                r#"*'"method":"session/load"'*) printf '%s\n' "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{}}" ;;
+"#,
+                r#"*'"method":"session/load"'*) printf '%s\n' "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32600,\"message\":\"in use by another client\"}}" ;;
+"#,
+            );
+        std::fs::write(&script, body).unwrap();
+        let history = dir.path().join("history");
+        std::fs::create_dir_all(&history).unwrap();
+        let mut chat = AgentChat::start(
+            "sh",
+            &[script.to_str().unwrap()],
+            Some("/tmp"),
+            "Fake",
+            None,
+        )
+        .unwrap();
+        chat.history_dir = Some(history.clone());
+        assert!(pump(&mut chat, |chat| chat.ready));
+        let older = history_file(&history, "s0");
+        let stored = StoredChat {
+            session: Some(String::from("s0")),
+            title: String::from("older"),
+            updated: 0,
+            entries: vec![StoredEntry {
+                text: String::from("older"),
+                role: String::from("user"),
+                tone: String::from("neutral"),
+                badge: String::new(),
+                kind: String::from("note"),
+                detail: String::new(),
+            }],
+        };
+        std::fs::write(&older, serde_json::to_string(&stored).unwrap()).unwrap();
+        chat.open_history(&older);
+        assert!(pump(&mut chat, |chat| chat.ready));
+        chat.dirty = true;
+        chat.last_save = std::time::Instant::now() - std::time::Duration::from_millis(500);
+        chat.poll();
+        let files: Vec<String> = std::fs::read_dir(&history)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().to_string())
+            .collect();
+        assert_eq!(
+            files,
+            vec![
+                history_file(&history, "s0")
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .to_string()
+            ],
+            "a failed resume must not save the restored transcript under the new session"
+        );
+        assert!(
+            chat.entries.iter().all(|entry| entry.text != "older"),
+            "the unresumable transcript is dropped, not carried into the new chat"
+        );
+        assert!(
+            chat.entries
+                .iter()
+                .any(|entry| entry.text.contains("Could not resume")),
+            "the user is told why the chat came up empty"
+        );
+    }
+
+    #[test]
     fn every_supported_agent_has_an_acp_entry() {
         assert_eq!(acp_command(AppKind::Omp), Some(("omp", &["acp"][..])));
         for kind in [AppKind::Pi, AppKind::Codex, AppKind::ClaudeCode] {
@@ -1685,5 +1888,75 @@ done
                 .map(|entry| (&entry.text, &entry.badge))
                 .collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn opening_a_history_item_saves_under_its_own_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = fake_acp_agent(dir.path());
+        let history = dir.path().join("history");
+        std::fs::create_dir_all(&history).unwrap();
+        let mut chat = AgentChat::start(
+            "sh",
+            &[script.to_str().unwrap()],
+            Some("/tmp"),
+            "Fake",
+            None,
+        )
+        .unwrap();
+        chat.history_dir = Some(history.clone());
+        assert!(pump(&mut chat, |chat| chat.ready));
+        let live = history_file(&history, "s1");
+        chat.entries.push(ChatEntry::new("current", "user"));
+        chat.save_history();
+        let older = history_file(&history, "s0");
+        let stored = StoredChat {
+            session: Some(String::from("s0")),
+            title: String::from("older"),
+            updated: 0,
+            entries: vec![StoredEntry {
+                text: String::from("older"),
+                role: String::from("user"),
+                tone: String::from("neutral"),
+                badge: String::new(),
+                kind: String::from("note"),
+                detail: String::new(),
+            }],
+        };
+        std::fs::write(&older, serde_json::to_string(&stored).unwrap()).unwrap();
+        chat.open_history(&older);
+        assert_eq!(chat.session.as_deref(), Some("s0"));
+        let replay = json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": { "sessionId": "s0", "update": {
+                "sessionUpdate": "agent_message_chunk",
+                "content": { "type": "text", "text": "older" }
+            } }
+        })
+        .to_string();
+        assert!(
+            !chat.handle_line(&replay),
+            "a replayed update is not a change"
+        );
+        assert!(pump(&mut chat, |chat| chat.ready));
+        chat.dirty = true;
+        chat.last_save = std::time::Instant::now() - std::time::Duration::from_millis(500);
+        chat.poll();
+        let mut files: Vec<String> = std::fs::read_dir(&history)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().to_string())
+            .collect();
+        files.sort();
+        assert_eq!(files.len(), 2, "each session keeps its own file: {files:?}");
+        let current: StoredChat =
+            serde_json::from_str(&std::fs::read_to_string(&live).unwrap()).unwrap();
+        assert_eq!(
+            current.title, "current",
+            "the previous chat was not overwritten"
+        );
+        let opened: StoredChat =
+            serde_json::from_str(&std::fs::read_to_string(&older).unwrap()).unwrap();
+        assert_eq!(opened.title, "older");
     }
 }

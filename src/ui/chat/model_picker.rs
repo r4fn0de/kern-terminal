@@ -15,7 +15,7 @@ use crate::ui::terminal::app_icon::{self, AppKind};
 
 const SEARCH_KEY: &str = "model-picker-search";
 const WIDTH: f32 = 360.0;
-const LIST_MAX_H: f32 = 300.0;
+const LIST_MAX_H: f32 = 260.0;
 const ROW_H: f32 = 30.0;
 
 const ROW_TEXT: TextStyle = TextStyle::new(13.0, 440.0).lh(16.0);
@@ -71,7 +71,12 @@ fn sections<'a>(
         }
     }
     let first_provider = out.len();
+    // Recent rows are shortcuts; don't list the same model twice in the open list.
+    let recent_ids: &[String] = if terms.is_empty() { recent } else { &[] };
     for value in option.values.iter().filter(|value| matches(value, &terms)) {
+        if recent_ids.contains(&value.value) {
+            continue;
+        }
         let title = value.provider().unwrap_or(fallback);
         match out[first_provider..]
             .iter_mut()
@@ -86,6 +91,20 @@ fn sections<'a>(
         }
     }
     out
+}
+
+/// A provider id as a heading or row suffix shows it: "openai" reads "OpenAI".
+fn provider_label(id: &str) -> String {
+    match id {
+        "openai" => String::from("OpenAI"),
+        other => {
+            let mut chars = other.chars();
+            match chars.next() {
+                Some(first) => first.to_uppercase().chain(chars).collect(),
+                None => String::new(),
+            }
+        }
+    }
 }
 
 fn option<'a>(chat: &'a AgentChat, category: &str) -> Option<&'a ChatOption> {
@@ -370,7 +389,7 @@ fn model_row(
         );
     if let Some(provider) = provider {
         name = name.child(
-            text(format!("·  {provider}"))
+            text(format!("·  {}", provider_label(provider)))
                 .font(ROW_TEXT)
                 .color(k.c.text_faint)
                 .truncate_fade()
@@ -444,7 +463,7 @@ fn model_list(s: &State, chat: &AgentChat, models: &ChatOption, active: usize, k
                 .pb(4.0)
                 .items_end()
                 .child(
-                    text(section.title)
+                    text(provider_label(&section.title))
                         .font(HEADING)
                         .color(k.c.text_muted)
                         .truncate_fade(),
@@ -512,17 +531,12 @@ fn thinking_bar(levels: &ChatOption, k: &Kit) -> El {
         .pb(8.0)
         .gap(6.0)
         .child(
-            row()
-                .w_full()
-                .px(4.0)
-                .center_y()
-                .child(
-                    text(levels.name.clone())
-                        .font(HEADING)
-                        .color(k.c.text_muted)
-                        .grow(1.0),
-                )
-                .child(text("Tab to cycle").font(HEADING).color(k.c.text_faint)),
+            row().w_full().px(4.0).center_y().child(
+                text(levels.name.clone())
+                    .font(HEADING)
+                    .color(k.c.text_muted)
+                    .grow(1.0),
+            ),
         )
         .child(track)
 }
@@ -615,7 +629,6 @@ mod tests {
             vec![
                 owned("Recent", &["gpt"]),
                 owned("anthropic", &["sonnet", "opus"]),
-                owned("openai", &["gpt"]),
                 owned("Pi", &["local"]),
             ]
         );

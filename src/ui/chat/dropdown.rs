@@ -19,6 +19,10 @@ pub(crate) struct DropdownItem {
     pub(crate) hint: String,
     /// The current entry: a leading check mark.
     pub(crate) checked: bool,
+    /// Leading glyph that takes the check mark's slot (a "New chat" plus).
+    pub(crate) lead: Option<El>,
+    /// Trailing control shown instead of `hint` while the row is hovered.
+    pub(crate) trailing: Option<El>,
 }
 
 impl DropdownItem {
@@ -28,6 +32,8 @@ impl DropdownItem {
             label: label.into(),
             hint: String::new(),
             checked: false,
+            lead: None,
+            trailing: None,
         }
     }
 
@@ -40,6 +46,16 @@ impl DropdownItem {
         self.checked = checked;
         self
     }
+
+    pub(crate) fn lead(mut self, lead: El) -> Self {
+        self.lead = Some(lead);
+        self
+    }
+
+    pub(crate) fn trailing(mut self, trailing: El) -> Self {
+        self.trailing = Some(trailing);
+        self
+    }
 }
 
 /// An anchored dropdown below a keyed element, ending at its right edge.
@@ -50,6 +66,7 @@ pub(crate) struct Dropdown {
     max_h: f32,
     items: Vec<DropdownItem>,
     selected: usize,
+    on_hover: Option<Rc<dyn Fn(&mut State, &str, bool)>>,
 }
 
 impl Dropdown {
@@ -57,11 +74,18 @@ impl Dropdown {
         Self {
             key: key.into(),
             anchor: anchor.into(),
-            width: 280.0,
+            width: 300.0,
             max_h: 300.0,
             items: Vec::new(),
             selected: 0,
+            on_hover: None,
         }
+    }
+
+    /// Hover changes per row, keyed by the item id, so a row can reveal a control.
+    pub(crate) fn on_hover(mut self, f: impl Fn(&mut State, &str, bool) + 'static) -> Self {
+        self.on_hover = Some(Rc::new(f));
+        self
     }
 
     pub(crate) fn item(mut self, item: DropdownItem) -> Self {
@@ -88,6 +112,7 @@ impl Dropdown {
         type CloseFn = Rc<dyn Fn(&mut State, &mut Tx)>;
         let on_pick: PickFn = Rc::new(on_pick);
         let on_close: CloseFn = Rc::new(on_close);
+        let on_hover = self.on_hover;
         let mut list = col().w_full().gap(2.0);
         for (index, item) in self.items.into_iter().enumerate() {
             let pick = Rc::clone(&on_pick);
@@ -97,9 +122,9 @@ impl Dropdown {
             let mut row_el = row()
                 .key(format!("{}-row-{}", self.key, index))
                 .w_full()
-                .h(34.0)
+                .h(32.0)
                 .px(10.0)
-                .radius(7.0)
+                .radius(6.0)
                 .gap(8.0)
                 .center_y()
                 .fill(if highlighted {
@@ -113,23 +138,32 @@ impl Dropdown {
                     pick(s, &id, tx);
                     close(s, tx);
                 })
-                .child(if item.checked {
-                    icons::check_icon(13.0, k.c.text_muted)
-                } else {
-                    row().w(13.0)
+                .child(match item.lead {
+                    Some(lead) => lead,
+                    None if item.checked => icons::check_icon(13.0, k.c.text_muted),
+                    None => row().w(13.0),
                 })
                 .child(
                     text(item.label)
-                        .font(TextStyle::new(12.5, 450.0))
+                        .font(TextStyle::new(13.0, 440.0))
                         .color(k.c.text_base)
                         .truncate_fade()
                         .grow(1.0)
                         .min_w(0.0),
                 );
-            if !item.hint.is_empty() {
+            if let Some(on_hover) = &on_hover {
+                let hover = Rc::clone(on_hover);
+                let hover_id = item.id.clone();
+                row_el = row_el.on_hover_change(move |s: &mut State, inside, _tx: &mut Tx| {
+                    hover(s, &hover_id, inside);
+                });
+            }
+            if let Some(trailing) = item.trailing {
+                row_el = row_el.child(trailing);
+            } else if !item.hint.is_empty() {
                 row_el = row_el.child(
                     text(item.hint)
-                        .font(TextStyle::new(11.0, 400.0))
+                        .font(TextStyle::new(11.5, 400.0))
                         .color(k.c.text_faint),
                 );
             }
@@ -142,7 +176,7 @@ impl Dropdown {
             .max_h(self.max_h)
             .padding(6.0)
             .radius(12.0)
-            .fill(k.c.layer_02)
+            .fill(k.c.bg_base)
             .border(1.0, k.c.border_base)
             .scroll(ScrollSpec::default())
             .child(list)
@@ -155,18 +189,44 @@ pub(crate) fn chat_history(chat: &crate::chat::AgentChat, k: &Kit) -> El {
     let active = chat.active_history();
     let mut menu = Dropdown::new("agent-chat-history-menu", "agent-chat-history")
         .selected(chat.history_selected)
-        .item(DropdownItem::new("new", "New chat"));
-    for session in chat.history_sessions() {
+        .item(DropdownItem::new("new", "New chat").lead(icons::plus_icon(13.0, k.c.text_muted)));
+    for (index, session) in chat.history_sessions().into_iter().enumerate() {
         let path = session.path.to_string_lossy().to_string();
         let age = session.age();
         let checked = active.as_deref() == Some(path.as_str());
-        menu = menu.item(
-            DropdownItem::new(path, session.title)
-                .hint(age)
-                .checked(checked),
-        );
+        let title = session.title.clone();
+        let mut item = DropdownItem::new(path.clone(), title.clone())
+            .hint(age)
+            .checked(checked);
+        if chat.history_hover.as_deref() == Some(path.as_str()) {
+            let target = session.path.clone();
+            item = item.trailing(
+                row()
+                    .key(format!("agent-chat-history-delete-{index}"))
+                    .w(20.0)
+                    .h(20.0)
+                    .center()
+                    .radius(4.0)
+                    .hover(k.c.border_base)
+                    .role("button")
+                    .label(format!("Delete chat {title}"))
+                    .help("Delete chat")
+                    .on_press(move |s: &mut State, _tx: &mut Tx| {
+                        if let Some(chat) = s.pane_mut().chat.as_mut() {
+                            chat.delete_history(&target);
+                        }
+                    })
+                    .child(icons::trash_icon(12.0, k.c.text_muted)),
+            );
+        }
+        menu = menu.item(item);
     }
-    menu.build(
+    menu.on_hover(|s: &mut State, id: &str, inside| {
+        if let Some(chat) = s.pane_mut().chat.as_mut() {
+            chat.set_history_hover(id, inside);
+        }
+    })
+    .build(
         k,
         |s: &mut State, picked: &str, _tx: &mut Tx| {
             if let Some(chat) = s.pane_mut().chat.as_mut() {

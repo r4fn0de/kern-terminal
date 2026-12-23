@@ -472,21 +472,7 @@ pub(crate) fn agent_chat(
     let composer = |centered: bool| -> El {
         let value = chat.input.text.as_str();
         let can_send = !chat.busy && !value.trim().is_empty();
-        let hint = if chat.busy {
-            "Esc closes · Ctrl+C stops"
-        } else if value.trim().is_empty() {
-            "Enter sends · Esc closes"
-        } else {
-            "Enter sends · Esc closes · Ctrl+C clears"
-        };
-        let mut bottom = row().w_full().center_y().gap(8.0).child(
-            text(hint.to_string())
-                .font(UI_SMALL)
-                .color(k.c.text_faint)
-                .truncate_fade()
-                .grow(1.0)
-                .min_w(0.0),
-        );
+        let mut bottom = row().w_full().center_y().gap(8.0).child(col().grow(1.0));
         bottom = bottom.children(model_picker::trigger(chat, k, motion_id, picking_model));
         if chat.busy {
             bottom = bottom.child(
@@ -639,12 +625,6 @@ pub(crate) fn agent_chat(
                     .truncate()
                     .max_w(520.0),
                 0.10,
-            ))
-            .child(enter(
-                text("Type below · Enter sends · Esc returns to the terminal".to_string())
-                    .font(UI_SMALL)
-                    .color(k.c.text_faint),
-                0.14,
             ))
             .child(composer(true))
     } else {

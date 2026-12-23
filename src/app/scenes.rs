@@ -100,6 +100,74 @@ fn chat_models_scene(s: &mut State) {
     });
 }
 
+/// The history dropdown open over a chat with saved conversations.
+fn chat_history_scene(s: &mut State) {
+    demo_chat_scene(s, Vec::new());
+    let dir = std::env::temp_dir().join("kern-scene-history");
+    let _ = std::fs::remove_dir_all(&dir);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let entry = |text: &str, role: &'static str| crate::chat::ChatEntry {
+        text: text.to_string(),
+        role,
+        tone: "neutral",
+        badge: String::new(),
+        kind: "note",
+        detail: String::new(),
+        streaming: false,
+    };
+    let sessions = [
+        (
+            "s-current",
+            "Fix the duplicate history entry when switching chats",
+            now - 40,
+            "The save ran before session/load answered, so the old session id named the file.",
+        ),
+        (
+            "s-2",
+            "Add split pane support to chat windows",
+            now - 60 * 60 * 3,
+            "Each pane keeps its own composer and history.",
+        ),
+        (
+            "s-3",
+            "Polish the model picker",
+            now - 60 * 60 * 26,
+            "Tighten the rows and drop the floating hint text.",
+        ),
+        (
+            "s-4",
+            "Why does the agent exit with code 1 on resume?",
+            now - 60 * 60 * 24 * 4,
+            "The adapter expected the cwd to exist.",
+        ),
+        (
+            "s-5",
+            "Migrate the config to the new schema",
+            now - 60 * 60 * 24 * 11,
+            "Old keys are read once and rewritten.",
+        ),
+    ];
+    for (session, title, updated, reply) in sessions {
+        crate::chat::seed_history(
+            &dir,
+            session,
+            title,
+            updated,
+            vec![entry(title, "user"), entry(reply, "agent")],
+        );
+    }
+    let motion_id = s.pane().motion_id;
+    if let Some(chat) = s.chat_mut(motion_id) {
+        chat.attach_history_dir(dir);
+        chat.history_menu = true;
+        chat.history_selected = 1;
+    }
+    s.refresh();
+}
+
 fn sidebar_demo_scene(s: &mut State) {
     s.pane_mut().session.feed_demo();
     s.pane_mut().title = String::from("user@host:~/code/kern-terminal");
@@ -508,6 +576,7 @@ pub(crate) fn spec() -> AppSpec<State> {
                 demo_chat_scene(s, Vec::new());
             }),
             ("chat-models", chat_models_scene),
+            ("chat-history", chat_history_scene),
             ("sidebar", |s: &mut State| {
                 sidebar_demo_scene(s);
             }),

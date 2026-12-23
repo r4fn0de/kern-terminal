@@ -26,6 +26,7 @@ static SEARCH_ICON: Icon = ui_svg!("search", "search.svg");
 static GLOBE_ICON: Icon = ui_svg!("globe", "globe.svg");
 static SPARKLE_ICON: Icon = ui_svg!("sparkle", "sparkle.svg");
 static HISTORY_ICON: Icon = ui_svg!("history", "history.svg");
+static TRASH_ICON: Icon = ui_svg!("trash", "trash.svg");
 
 fn ui_icon(svg: &'static Icon, size: f32, color: Color) -> El {
     icon(svg, size).color(color).a11y_hidden()
@@ -111,6 +112,10 @@ pub(crate) fn history_icon(size: f32, color: Color) -> El {
     ui_icon(&HISTORY_ICON, size, color)
 }
 
+pub(crate) fn trash_icon(size: f32, color: Color) -> El {
+    ui_icon(&TRASH_ICON, size, color)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -138,6 +143,7 @@ mod tests {
             &GLOBE_ICON,
             &SPARKLE_ICON,
             &HISTORY_ICON,
+            &TRASH_ICON,
         ] {
             assert!(icon.view_box().is_some(), "{} has no viewBox", icon.name);
             assert!(

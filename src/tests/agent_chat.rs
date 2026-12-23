@@ -380,8 +380,8 @@ fn agent_chat_model_picker_searches_and_keeps_recents_from_the_keyboard() {
     press(&mut rt, &trigger);
     assert!(rt.state.model_query.text.is_empty());
     assert!(
-        rt.find("model-picker-row-2").is_some(),
-        "Recent plus two models"
+        rt.find("model-picker-row-1").is_some() && rt.find("model-picker-row-2").is_none(),
+        "Recent plus the other model, not the recent one twice"
     );
     tap(&mut rt, Key::Down);
     tap(&mut rt, Key::Escape);
@@ -820,5 +820,49 @@ fn agent_chat_history_dropdown_opens_navigates_and_closes_before_the_chat() {
             .chat
             .as_ref()
             .is_some_and(|chat| chat.entries.is_empty())
+    );
+}
+
+#[test]
+fn agent_chat_history_hover_reveals_delete_and_removes_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut rt, _trigger) = picker_runtime(dir.path());
+    let history = dir.path().join("chat-history");
+    std::fs::create_dir_all(&history).unwrap();
+    let older = history.join("older.json");
+    std::fs::write(
+        &older,
+        r#"{"session":"s2","title":"older prompt","updated":1,"entries":[{"text":"older prompt","role":"user","tone":"neutral","badge":"","kind":"other","detail":""}]}"#,
+    )
+    .unwrap();
+    rt.update(|s, _| {
+        s.pane_mut()
+            .chat
+            .as_mut()
+            .unwrap()
+            .attach_history_dir(history.clone());
+    });
+    press(&mut rt, "agent-chat-history");
+    assert!(rt.find("agent-chat-history-menu-row-1").is_some());
+    assert!(
+        rt.find("agent-chat-history-delete-0").is_none(),
+        "the delete control stays hidden until the row is hovered"
+    );
+    let (x, y) = rt.find("agent-chat-history-menu-row-1").unwrap();
+    rt.pointer_move(x, y);
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.find("agent-chat-history-delete-0").is_some(),
+        "hovering the history row reveals its delete control"
+    );
+    press(&mut rt, "agent-chat-history-delete-0");
+    assert!(!older.exists(), "the delete control removes the saved chat");
+    assert!(
+        rt.state
+            .pane()
+            .chat
+            .as_ref()
+            .is_some_and(|chat| chat.history_sessions().is_empty()),
+        "the deleted chat leaves the list"
     );
 }
