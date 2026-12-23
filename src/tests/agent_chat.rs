@@ -271,7 +271,9 @@ fn a_demo_foreground_agent_does_not_open_a_chat() {
 }
 
 fn press(rt: &mut rune::Runtime<State>, key: &str) {
-    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing element {key}"));
+    let (x, y) = rt
+        .find(key)
+        .unwrap_or_else(|| panic!("missing element {key}"));
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     settle_motion(rt);
@@ -321,7 +323,10 @@ fn agent_chat_model_picker_switches_model_and_thinking() {
     assert_eq!(setting(&rt, "effort"), "medium");
 
     press(&mut rt, &trigger);
-    assert!(rt.find("model-picker").is_some(), "the chip opens the picker");
+    assert!(
+        rt.find("model-picker").is_some(),
+        "the chip opens the picker"
+    );
     let picker = element_rect(&rt, "model-picker");
     let chip = element_rect(&rt, &trigger);
     assert!(
@@ -357,18 +362,27 @@ fn agent_chat_model_picker_searches_and_keeps_recents_from_the_keyboard() {
     settle_motion(&mut rt);
     assert_eq!(rt.state.model_query.text, "l b", "typing lands in search");
     assert!(rt.find("model-picker-row-0").is_some());
-    assert!(rt.find("model-picker-row-1").is_none(), "only Model B matches");
+    assert!(
+        rt.find("model-picker-row-1").is_none(),
+        "only Model B matches"
+    );
     tap(&mut rt, Key::Enter);
     assert_eq!(setting(&rt, "model"), "b");
     assert!(rt.find("model-picker").is_none());
     let chat = rt.state.pane().chat.as_ref().unwrap();
-    assert!(chat.input.text.is_empty(), "Enter did not reach the composer");
+    assert!(
+        chat.input.text.is_empty(),
+        "Enter did not reach the composer"
+    );
     assert_eq!(chat.recent_models, ["b"]);
 
     // Reopened: Recent lists B above the provider list, and Escape closes only the picker.
     press(&mut rt, &trigger);
     assert!(rt.state.model_query.text.is_empty());
-    assert!(rt.find("model-picker-row-2").is_some(), "Recent plus two models");
+    assert!(
+        rt.find("model-picker-row-2").is_some(),
+        "Recent plus two models"
+    );
     tap(&mut rt, Key::Down);
     tap(&mut rt, Key::Escape);
     assert!(rt.find("model-picker").is_none());
@@ -780,5 +794,33 @@ fn agent_chat_saves_incrementally_and_lists_sessions() {
         chat.entries
             .iter()
             .any(|entry| entry.text == "older reply" && entry.role == "agent")
+    );
+}
+
+#[test]
+fn agent_chat_history_dropdown_opens_navigates_and_closes_before_the_chat() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut rt, _trigger) = picker_runtime(dir.path());
+    press(&mut rt, "agent-chat-history");
+    assert!(
+        rt.find("agent-chat-history-menu").is_some(),
+        "the history button opens the project dropdown"
+    );
+    tap(&mut rt, Key::Down);
+    assert!(rt.find("agent-chat-history-menu").is_some());
+    // Esc closes the dropdown only; the chat stays open until the next Esc.
+    tap(&mut rt, Key::Escape);
+    assert!(rt.find("agent-chat-history-menu").is_none());
+    assert!(rt.state.pane().chat.is_some());
+    // Return on "New chat" starts a fresh session and closes the menu.
+    press(&mut rt, "agent-chat-history");
+    tap(&mut rt, Key::Enter);
+    assert!(rt.find("agent-chat-history-menu").is_none());
+    assert!(
+        rt.state
+            .pane()
+            .chat
+            .as_ref()
+            .is_some_and(|chat| chat.entries.is_empty())
     );
 }

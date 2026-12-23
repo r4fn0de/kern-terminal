@@ -77,6 +77,34 @@ fn demo_chat_scene(s: &mut State, entries: Vec<crate::agent_chat::ChatEntry>) {
     s.refresh();
 }
 
+/// The model picker open over a multi-provider catalog.
+fn chat_models_scene(s: &mut State) {
+    demo_chat_scene(s, Vec::new());
+    let motion_id = s.pane().motion_id;
+    if let Some(chat) = s.chat_mut(motion_id) {
+        let models = [
+            ("anthropic/claude-sonnet-4-5", "Claude Sonnet 4.5"),
+            ("anthropic/claude-opus-4-1", "Claude Opus 4.1"),
+            ("openai/gpt-5.1-codex", "GPT-5.1 Codex"),
+            ("openai/gpt-5.1", "GPT-5.1"),
+            ("google/gemini-3-pro", "Gemini 3 Pro"),
+            ("opencode/big-pickle", "Big Pickle"),
+            ("opencode/flint-1.1", "Flint 1.1"),
+        ];
+        chat.options[0].values = models
+            .iter()
+            .map(|(value, label)| crate::agent_chat::ChatValue::new(*value, *label))
+            .collect();
+        chat.options[0].current = String::from(models[0].0);
+        chat.recent_models = vec![String::from(models[0].0), String::from(models[2].0)];
+    }
+    s.model_query.focused = true;
+    s.model_picker = Some(crate::ui::model_picker::ModelPicker {
+        chat: motion_id,
+        active: 0,
+    });
+}
+
 fn sidebar_demo_scene(s: &mut State) {
     s.pane_mut().session.feed_demo();
     s.pane_mut().title = String::from("user@host:~/code/kern-terminal");
@@ -484,6 +512,7 @@ pub(crate) fn spec() -> AppSpec<State> {
             ("chat-welcome", |s: &mut State| {
                 demo_chat_scene(s, Vec::new());
             }),
+            ("chat-models", chat_models_scene),
             ("sidebar", |s: &mut State| {
                 sidebar_demo_scene(s);
             }),

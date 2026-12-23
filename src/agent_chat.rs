@@ -1522,6 +1522,35 @@ mod tests {
     }
 
     #[test]
+    fn a_setting_reply_refreshes_options_and_keeps_the_legacy_model_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = fake_acp_agent(dir.path());
+        let mut chat =
+            AgentChat::start("sh", &[script.to_str().unwrap()], None, "Fake", None).unwrap();
+        chat.options = vec![
+            parse_models(&json!({
+                "currentModelId": "a",
+                "availableModels": [{ "modelId": "a" }],
+            }))
+            .unwrap(),
+        ];
+        chat.pending
+            .insert(90, String::from("session/set_config_option"));
+        chat.handle_line(
+            &json!({ "jsonrpc": "2.0", "id": 90, "result": { "configOptions": [{
+                "id": "effort",
+                "category": "thought_level",
+                "currentValue": "max",
+                "options": [{ "group": "g", "name": "Deep", "options": [{ "value": "max" }] }],
+            }] } })
+            .to_string(),
+        );
+        let ids: Vec<&str> = chat.options.iter().map(|o| o.id.as_str()).collect();
+        assert_eq!(ids, ["effort", "model"]);
+        assert_eq!(chat.options[0].values[0].provider(), Some("Deep"));
+    }
+
+    #[test]
     fn a_permission_request_waits_for_the_user() {
         let dir = tempfile::tempdir().unwrap();
         let script = dir.path().join("permission-acp.sh");
