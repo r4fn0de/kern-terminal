@@ -54,8 +54,8 @@ fn demo_chat_scene(s: &mut State, entries: Vec<crate::agent_chat::ChatEntry>) {
             category: String::from("model"),
             current: String::from("sonnet"),
             values: vec![
-                (String::from("sonnet"), String::from("Claude Sonnet 4.5")),
-                (String::from("opus"), String::from("Claude Opus 4.1")),
+                crate::agent_chat::ChatValue::new("sonnet", "Claude Sonnet 4.5"),
+                crate::agent_chat::ChatValue::new("opus", "Claude Opus 4.1"),
             ],
             legacy_model: false,
         },
@@ -65,9 +65,9 @@ fn demo_chat_scene(s: &mut State, entries: Vec<crate::agent_chat::ChatEntry>) {
             category: String::from("thought_level"),
             current: String::from("medium"),
             values: vec![
-                (String::from("low"), String::from("Low")),
-                (String::from("medium"), String::from("Medium")),
-                (String::from("high"), String::from("High")),
+                crate::agent_chat::ChatValue::new("low", "Low"),
+                crate::agent_chat::ChatValue::new("medium", "Medium"),
+                crate::agent_chat::ChatValue::new("high", "High"),
             ],
             legacy_model: false,
         },

@@ -382,6 +382,10 @@ pub struct State {
     pub(crate) history_search: Option<HistorySearch>,
     /// The open Agent Center (⌘⇧A), if any.
     pub(crate) agent_center: Option<AgentCenter>,
+    /// The chat's open model and thinking picker, if any.
+    pub(crate) model_picker: Option<crate::ui::model_picker::ModelPicker>,
+    /// The model picker's search draft.
+    pub(crate) model_query: TextEdit,
     /// The chat composer to focus (by pane motion id) on the next frame after a pane switch.
     pub(crate) pending_chat_focus: Option<u64>,
     /// Whether the next frame should drop keyboard focus (switching to a terminal pane).
@@ -621,6 +625,8 @@ impl State {
             hover_cell: None,
             history_search: None,
             agent_center: None,
+            model_picker: None,
+            model_query: TextEdit::default(),
             pending_chat_focus: None,
             pending_focus_blur: false,
             plugin_modal: None,
@@ -1144,6 +1150,7 @@ impl State {
         )
         .map_err(|err| format!("agent chat: {err}"))?;
         chat.kind = Some(kind);
+        chat.attach_history(kind, cwd.as_deref().unwrap_or("."));
         for pane in &mut self.panes {
             if let Some(other) = &mut pane.chat {
                 other.input.focused = false;
@@ -2031,6 +2038,7 @@ impl State {
         self.palette = None;
         self.history_search = None;
         self.agent_center = None;
+        self.model_picker = None;
         if self.tab_layout() == TabLayout::Sidebar {
             self.collapsed_sessions.remove(&self.session_name);
         }
@@ -2700,6 +2708,7 @@ impl State {
         self.palette = None;
         self.history_search = None;
         self.agent_center = None;
+        self.model_picker = None;
         self.sessions = Some(SessionPicker {
             rename: true,
             rename_target: target,
@@ -2720,6 +2729,7 @@ impl State {
         self.palette = None;
         self.history_search = None;
         self.agent_center = None;
+        self.model_picker = None;
         self.sessions = Some(SessionPicker::default());
     }
 
@@ -2792,6 +2802,7 @@ impl State {
         self.palette = None;
         self.history_search = None;
         self.agent_center = None;
+        self.model_picker = None;
         self.sessions = None;
         self.hovered_tab = None;
         self.drop_hint = None;

@@ -8,6 +8,7 @@ use crate::theme::{app_style, elevate_card, terminal_colors_with_custom};
 use crate::ui::agent_center::agent_center;
 use crate::ui::agent_chat::pane_body;
 use crate::ui::history_search::history_search;
+use crate::ui::model_picker::model_picker;
 use crate::ui::palette::command_palette;
 use crate::ui::plugin_modal::plugin_modal;
 use crate::ui::plugin_panel::plugin_panel;
@@ -361,6 +362,9 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         let search = history_search(s, &k, width, height);
         root = root.child(k.elevate(search, &k.elevation.floating));
     }
+    if let Some(picker) = model_picker(s, &k, cx.window_size().0) {
+        root = root.child(k.elevate(picker, &k.elevation.floating));
+    }
     if s.agent_center.is_some() {
         let (width, height) = cx.window_size();
         let center = agent_center(s, &k, width, height);
@@ -379,6 +383,24 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         root = root.child(scrim);
         let picker = session_picker(s, &k, width, height);
         root = root.child(k.elevate(picker, &k.elevation.floating));
+    }
+    if let Some(chat) = s.pane().chat.as_ref().filter(|chat| chat.history_menu) {
+        let (width, height) = cx.window_size();
+        let scrim = rune::el()
+            .key("chat-history-scrim")
+            .absolute(0.0, 0.0)
+            .w(width)
+            .h(height)
+            .fill(rune::Color::BLACK.alpha(0.001))
+            .on_press(|s: &mut State, _tx: &mut rune::Tx| {
+                if let Some(chat) = s.pane_mut().chat.as_mut() {
+                    chat.close_history_menu();
+                }
+            })
+            .a11y_hidden();
+        root = root.child(scrim);
+        let menu = crate::ui::dropdown::chat_history(chat, &k);
+        root = root.child(k.elevate(menu, &k.elevation.floating));
     }
     if s.plugin_panel.is_some() {
         let (width, height) = cx.window_size();

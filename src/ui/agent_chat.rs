@@ -5,16 +5,17 @@
 //! composer with a send/stop button.
 
 use rune::{
-    Color, El, PopupItem, PopupMenu, ScrollSpec, TextStyle, Transition, auto_grow, col, el, row,
-    text, text_input, tok,
+    Color, El, ScrollSpec, Span, TextStyle, Transition, auto_grow, col, el, row, text, text_input,
+    tok,
 };
 use rune_kit::{Kit, Markdown, MarkdownStyle};
 
-use crate::agent_chat::{AgentChat, ChatEntry, ChatOption, PendingPermission};
+use crate::agent_chat::{AgentChat, ChatEntry, PendingPermission};
 use crate::state::State;
 use crate::theme::Colors;
 use crate::ui::app_icon::{self, AppKind};
 use crate::ui::icons;
+use crate::ui::model_picker;
 
 const CONTENT_W: f32 = 696.0;
 const DOCK_SIDE: f32 = 12.0;
@@ -31,11 +32,33 @@ const H1: TextStyle = TextStyle::new(17.0, 600.0).lh(24.0);
 const H2: TextStyle = TextStyle::new(15.0, 600.0).lh(24.0);
 const H3: TextStyle = TextStyle::new(13.0, 600.0).lh(20.0);
 const H4: TextStyle = TextStyle::new(13.0, 550.0).lh(20.0);
+pub(crate) fn project_name(s: &State, cwd: &str) -> Option<String> {
+    if cwd.is_empty() || cwd == "." || cwd == "/" {
+        return None;
+    }
+    let root = s
+        .git
+        .get(Some(cwd))
+        .map_or(cwd, |status| status.root.as_str());
+    root.trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .filter(|name| !name.is_empty())
+        .map(str::to_string)
+}
 
 /// The pane's body: the chat when one is bound to it, the terminal otherwise.
 pub(crate) fn pane_body(s: &State, index: usize, k: &Kit, colors: Colors) -> El {
     match s.chat_for_pane(index) {
-        Some(chat) => agent_chat(chat, k, s.panes[index].motion_id),
+        Some(chat) => agent_chat(
+            chat,
+            k,
+            s.panes[index].motion_id,
+            project_name(s, &chat.cwd).as_deref(),
+            s.model_picker
+                .as_ref()
+                .is_some_and(|picker| picker.chat == s.panes[index].motion_id),
+        ),
         None => crate::ui::terminal::pane_grid(s, index, k, colors),
     }
 }
@@ -380,7 +403,13 @@ fn entry_el(
 }
 
 /// The chat filling its pane, bound to the pane's motion id by `State::open_agent_chat`.
-pub(crate) fn agent_chat(chat: &AgentChat, k: &Kit, motion_id: u64) -> El {
+pub(crate) fn agent_chat(
+    chat: &AgentChat,
+    k: &Kit,
+    motion_id: u64,
+    project: Option<&str>,
+    picking_model: bool,
+) -> El {
     let tone = tone_color(chat.tone, k);
     let md = markdown_style(k);
     let bubble_md = bubble_style(&md);
@@ -410,6 +439,22 @@ pub(crate) fn agent_chat(chat: &AgentChat, k: &Kit, motion_id: u64) -> El {
                 .min_w(0.0),
         )
         .child(pill(chat.status.clone(), tone, k))
+        .child(
+            row()
+                .key("agent-chat-history")
+                .w(28.0)
+                .h(28.0)
+                .center()
+                .radius(7.0)
+                .hover(k.c.hover)
+                .label("Chat history")
+                .on_press(move |s: &mut State, _tx: &mut rune::Tx| {
+                    if let Some(chat) = s.chat_mut(motion_id) {
+                        chat.toggle_history_menu();
+                    }
+                })
+                .child(icons::history_icon(15.0, k.c.text_muted)),
+        )
         .child(
             row()
                 .key("agent-chat-close")
@@ -442,13 +487,7 @@ pub(crate) fn agent_chat(chat: &AgentChat, k: &Kit, motion_id: u64) -> El {
                 .grow(1.0)
                 .min_w(0.0),
         );
-        for option in chat
-            .options
-            .iter()
-            .filter(|option| option.category == "model" || option.category == "thought_level")
-        {
-            bottom = bottom.child(option_chip(option, k, motion_id));
-        }
+        bottom = bottom.children(model_picker::trigger(chat, k, motion_id, picking_model));
         if chat.busy {
             bottom = bottom.child(
                 row()
@@ -513,14 +552,6 @@ pub(crate) fn agent_chat(chat: &AgentChat, k: &Kit, motion_id: u64) -> El {
             } else {
                 k.c.layer_01
             })
-            .border(
-                1.0,
-                if chat.input.focused {
-                    k.c.border_focus
-                } else {
-                    k.c.border_base
-                },
-            )
             .transition_motion(tok::motion::SNAPPY, tok::motion::SNAP)
             .child(auto_grow(
                 text_input(&chat.input, MD)
@@ -561,10 +592,30 @@ pub(crate) fn agent_chat(chat: &AgentChat, k: &Kit, motion_id: u64) -> El {
     };
 
     let body = if chat.entries.is_empty() {
-        let subtitle = if chat.cwd.is_empty() {
-            format!("Ask {} to work on your project", chat.agent)
+        let accent = chat
+            .kind
+            .and_then(|kind| app_icon::agent_accent(kind, k.dark))
+            .unwrap_or(k.c.text_base);
+        let title = match project {
+            Some(project) => {
+                let prefix = "What should we build in ";
+                let full = format!("{prefix}{project}?");
+                let start = prefix.len();
+                let end = start + project.len();
+                text(full).font(H1).color(k.c.text_base).spans([
+                    Span::new(0, usize::MAX >> 1).color(k.c.text_base),
+                    Span::new(start, end)
+                        .color(accent)
+                        .weight(600.0)
+                        .underline(accent),
+                ])
+            }
+            None => text("What should we build?").font(H1).color(k.c.text_base),
+        };
+        let subtitle = if project.is_some() {
+            format!("Ask {} to work in this project", chat.agent)
         } else {
-            format!("Ask {} to work in {}", chat.agent, chat.cwd)
+            format!("Ask {} to work on your project", chat.agent)
         };
         let avatar = icon_pop(
             avatar(chat.kind, 40.0, "agent-chat-welcome-avatar", k),
@@ -580,10 +631,7 @@ pub(crate) fn agent_chat(chat: &AgentChat, k: &Kit, motion_id: u64) -> El {
             .gap(10.0)
             .padding(24.0)
             .child(avatar)
-            .child(enter(
-                text(chat.agent.clone()).font(H1).color(k.c.text_base),
-                0.06,
-            ))
+            .child(enter(title, 0.06))
             .child(enter(
                 text(subtitle)
                     .font(UI)
@@ -637,58 +685,9 @@ pub(crate) fn agent_chat(chat: &AgentChat, k: &Kit, motion_id: u64) -> El {
             s.focus_chat_at(motion_id, ev.window_x, ev.window_y);
         })
         .child(header)
-        .child(el().w_full().h(1.0).fill(k.c.border_muted))
         .child(body);
     if !chat.entries.is_empty() {
         root = root.child(composer(false));
     }
     root
-}
-
-/// A composer chip showing an agent setting's current value; pressing it opens
-/// the list of values as a popup menu anchored to the chip.
-fn option_chip(option: &ChatOption, k: &Kit, motion_id: u64) -> El {
-    let thinking = option.category == "thought_level";
-    let key = if thinking {
-        "agent-chat-thinking"
-    } else {
-        "agent-chat-model"
-    };
-    let title = if thinking {
-        format!("Thinking: {}", option.current_label())
-    } else {
-        option.current_label()
-    };
-    let id = option.id.clone();
-    let values = option.values.clone();
-    let current = option.current.clone();
-    row()
-        .key(key)
-        .center_y()
-        .max_w(220.0)
-        .px(6.0)
-        .py(2.0)
-        .radius(6.0)
-        .hover(k.c.layer_02)
-        .label(option.name.clone())
-        .on_press(move |_: &mut State, tx: &mut rune::Tx| {
-            let menu = PopupMenu::new()
-                .items(values.iter().map(|(value, label)| {
-                    PopupItem::new(value.clone(), label.clone()).checked(*value == current)
-                }))
-                .selected(current.clone());
-            let id = id.clone();
-            tx.popup_menu(menu, key, move |s: &mut State, picked, _tx| {
-                let Some(picked) = picked else { return };
-                if let Some(chat) = s.chat_mut(motion_id) {
-                    chat.select_option(&id, picked);
-                }
-            });
-        })
-        .child(
-            text(title)
-                .font(UI_SMALL)
-                .color(k.c.text_muted)
-                .truncate_fade(),
-        )
 }

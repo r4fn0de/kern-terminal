@@ -4,6 +4,7 @@ use crate::config::TabLayout;
 use crate::pane_layout::Direction;
 use crate::plugins::CommandPaletteState;
 use crate::state::{HistoryResult, HistorySearch, Search, State};
+use crate::ui::model_picker;
 
 /// One row in the Command Palette: a native kern action or a plugin command.
 pub(crate) enum PaletteEntry {
@@ -592,6 +593,28 @@ fn agent_chat_key(s: &mut State, ev: &KeyEvent) -> bool {
         }
         return true;
     }
+    // The chat's own history dropdown: ↑/↓ walk it, Return picks, Esc closes it
+    // (before the second Esc closes the chat).
+    if s.pane_mut()
+        .chat
+        .as_ref()
+        .is_some_and(|chat| chat.history_menu)
+    {
+        let Some(chat) = s.pane_mut().chat.as_mut() else {
+            return false;
+        };
+        match &ev.key {
+            Key::Escape => chat.close_history_menu(),
+            Key::Up => chat.history_menu_move(-1),
+            Key::Down => chat.history_menu_move(1),
+            Key::Enter if !ev.mods.shift => chat.history_menu_activate(),
+            _ => {
+                chat.close_history_menu();
+                return false;
+            }
+        }
+        return true;
+    }
     if matches!(&ev.key, Key::Escape) {
         s.pane_mut().chat = None;
         return true;
@@ -601,6 +624,18 @@ fn agent_chat_key(s: &mut State, ev: &KeyEvent) -> bool {
             chat.submit();
         }
         return true;
+    }
+    // Plain ↑/↓ walk the composer's prompt history; with history exhausted (or
+    // absent) they fall through to the field for multiline caret moves.
+    if matches!(&ev.key, Key::Up | Key::Down) {
+        let up = matches!(&ev.key, Key::Up);
+        if s.pane_mut()
+            .chat
+            .as_mut()
+            .is_some_and(|chat| chat.history_recall(up))
+        {
+            return true;
+        }
     }
     // Everything else belongs to the focused composer field (caret, selection, paste,
     // undo, Shift+Return newline).
@@ -695,6 +730,9 @@ pub(crate) fn on_key_capture(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool 
             return false;
         }
     }
+    if model_picker::field_owns(s, ev) {
+        return false;
+    }
     on_key(s, ev, tx)
 }
 
@@ -733,6 +771,9 @@ pub(crate) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             }
             _ => return false,
         }
+    }
+    if s.model_picker.is_some() && model_picker::on_key(s, ev, tx) {
+        return true;
     }
     if command_shift(ev, 's') {
         if s.sessions.is_some() {

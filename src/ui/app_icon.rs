@@ -739,6 +739,22 @@ pub(crate) fn app_icon(kind: AppKind, slot: &str, size: f32, dark: bool) -> El {
 
 /// The agent's brand badge at any size, with the glyph and corners scaled to it
 /// (for a large avatar rather than the fixed sidebar icon).
+/// A tint for agent-specific decoration (welcome ASCII art); `None` falls back to text colour.
+pub(crate) fn agent_accent(kind: AppKind, dark: bool) -> Option<Color> {
+    Some(match kind {
+        AppKind::ClaudeCode => color([217, 119, 87]),
+        AppKind::Pi => color(if dark { [242, 241, 237] } else { [30, 30, 34] }),
+        AppKind::Omp => color([248, 79, 204]),
+        AppKind::Gemini => color([88, 101, 242]),
+        AppKind::Amp => color([238, 138, 38]),
+        AppKind::Aider => color([218, 75, 96]),
+        AppKind::Crush => color([255, 109, 170]),
+        AppKind::Junie => color([71, 224, 84]),
+        AppKind::Kilo => color([248, 246, 118]),
+        _ => return None,
+    })
+}
+
 pub(crate) fn agent_avatar(kind: AppKind, slot: &str, size: f32, dark: bool) -> El {
     app_badge(kind, slot, size, dark, size * 0.52, size * 0.26)
 }

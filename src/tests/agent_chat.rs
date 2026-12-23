@@ -270,10 +270,30 @@ fn a_demo_foreground_agent_does_not_open_a_chat() {
     );
 }
 
-#[test]
-fn agent_chat_model_and_thinking_chips_switch_config_options() {
-    let dir = tempfile::tempdir().unwrap();
-    let script = crate::agent_chat::fake_acp_agent(dir.path());
+fn press(rt: &mut rune::Runtime<State>, key: &str) {
+    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing element {key}"));
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    settle_motion(rt);
+}
+
+fn tap(rt: &mut rune::Runtime<State>, key: Key) {
+    rt.key(KeyEvent {
+        key,
+        mods: Mods::default(),
+    });
+    settle_motion(rt);
+}
+
+fn setting(rt: &rune::Runtime<State>, id: &str) -> String {
+    let chat = rt.state.pane().chat.as_ref().expect("chat open");
+    let option = chat.options.iter().find(|option| option.id == id);
+    option.expect("setting").current.clone()
+}
+
+/// A ready chat on the fake agent, its composer focused and the pane settled.
+fn picker_runtime(dir: &std::path::Path) -> (rune::Runtime<State>, String) {
+    let script = crate::agent_chat::fake_acp_agent(dir);
     let mut rt = configured_runtime();
     rt.update(|s, _| {
         let mut chat = AgentChat::start(
@@ -288,45 +308,79 @@ fn agent_chat_model_and_thinking_chips_switch_config_options() {
         s.pane_mut().chat = Some(chat);
     });
     assert!(wait_ready(&mut rt), "the ACP handshake completes");
-    rt.frame(1.0 / 60.0);
+    settle_motion(&mut rt);
+    let trigger = format!("agent-chat-model-{}", rt.state.pane().motion_id);
+    (rt, trigger)
+}
 
-    let current = |rt: &rune::Runtime<State>, id: &str| {
-        rt.state
-            .pane()
-            .chat
-            .as_ref()
-            .unwrap()
-            .options
-            .iter()
-            .find(|option| option.id == id)
-            .map(|option| option.current.clone())
-    };
-    assert_eq!(current(&rt, "model").as_deref(), Some("a"));
-    assert_eq!(current(&rt, "effort").as_deref(), Some("medium"));
+#[test]
+fn agent_chat_model_picker_switches_model_and_thinking() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut rt, trigger) = picker_runtime(dir.path());
+    assert_eq!(setting(&rt, "model"), "a");
+    assert_eq!(setting(&rt, "effort"), "medium");
 
-    let (x, y) = rt.find("agent-chat-model").expect("model chip");
-    rt.pointer_down(x, y);
-    rt.pointer_up(x, y);
-    rt.frame(1.0 / 60.0);
-    let menu = rt.popup_menu().expect("model menu");
+    press(&mut rt, &trigger);
+    assert!(rt.find("model-picker").is_some(), "the chip opens the picker");
+    let picker = element_rect(&rt, "model-picker");
+    let chip = element_rect(&rt, &trigger);
     assert!(
-        menu_item(menu, "a").is_checked(),
-        "current model is checked"
+        picker[1] + picker[3] <= chip[1] && picker[0] >= 0.0,
+        "the picker opens above its chip: {picker:?} vs {chip:?}"
     );
-    assert_eq!(menu_item(menu, "b").title(), "Model B");
-    rt.resolve_popup(Some("b")).unwrap();
-    rt.frame(1.0 / 60.0);
-    assert_eq!(current(&rt, "model").as_deref(), Some("b"));
 
-    let (x, y) = rt.find("agent-chat-thinking").expect("thinking chip");
-    rt.pointer_down(x, y);
-    rt.pointer_up(x, y);
-    rt.frame(1.0 / 60.0);
-    let menu = rt.popup_menu().expect("thinking menu");
-    assert!(menu_item(menu, "medium").is_checked());
-    rt.resolve_popup(Some("high")).unwrap();
-    rt.frame(1.0 / 60.0);
-    assert_eq!(current(&rt, "effort").as_deref(), Some("high"));
+    // The thinking bar applies at once and leaves the picker open.
+    press(&mut rt, "model-picker-level-2");
+    assert_eq!(setting(&rt, "effort"), "high");
+    assert!(rt.find("model-picker").is_some());
+    tap(&mut rt, Key::Tab);
+    assert_eq!(setting(&rt, "effort"), "low", "Tab cycles thinking");
+
+    // Picking a row applies the model, closes and returns typing to the composer.
+    press(&mut rt, "model-picker-row-1");
+    assert_eq!(setting(&rt, "model"), "b");
+    assert!(rt.find("model-picker").is_none());
+    rt.key(text_key("x"));
+    settle_motion(&mut rt);
+    assert_eq!(rt.state.pane().chat.as_ref().unwrap().input.text, "x");
+}
+
+#[test]
+fn agent_chat_model_picker_searches_and_keeps_recents_from_the_keyboard() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut rt, trigger) = picker_runtime(dir.path());
+
+    press(&mut rt, &trigger);
+    for key in ["l", " ", "b"] {
+        rt.key(text_key(key));
+    }
+    settle_motion(&mut rt);
+    assert_eq!(rt.state.model_query.text, "l b", "typing lands in search");
+    assert!(rt.find("model-picker-row-0").is_some());
+    assert!(rt.find("model-picker-row-1").is_none(), "only Model B matches");
+    tap(&mut rt, Key::Enter);
+    assert_eq!(setting(&rt, "model"), "b");
+    assert!(rt.find("model-picker").is_none());
+    let chat = rt.state.pane().chat.as_ref().unwrap();
+    assert!(chat.input.text.is_empty(), "Enter did not reach the composer");
+    assert_eq!(chat.recent_models, ["b"]);
+
+    // Reopened: Recent lists B above the provider list, and Escape closes only the picker.
+    press(&mut rt, &trigger);
+    assert!(rt.state.model_query.text.is_empty());
+    assert!(rt.find("model-picker-row-2").is_some(), "Recent plus two models");
+    tap(&mut rt, Key::Down);
+    tap(&mut rt, Key::Escape);
+    assert!(rt.find("model-picker").is_none());
+    assert!(rt.state.pane().chat.is_some(), "the chat stays open");
+    assert_eq!(setting(&rt, "model"), "b");
+
+    // A click outside dismisses it too.
+    press(&mut rt, &trigger);
+    rt.pointer_down(4.0, 300.0);
+    rt.pointer_up(4.0, 300.0);
+    settle_motion(&mut rt);
+    assert!(rt.state.model_picker.is_none(), "outside press closes");
 }
 
 #[test]
@@ -371,7 +425,8 @@ fn agent_chat_ctrl_c_clears_stops_then_exits() {
         .expect("draft clear keeps the chat");
     assert!(chat.input.text.is_empty(), "Ctrl+C clears the draft");
 
-    // Idle: the first press arms the exit, the second closes the chat and kills the agent.
+    // Idle: the first press arms the exit silently on an empty transcript (a
+    // banner row would dock the composer), the second closes and kills the agent.
     rt.key(ctrl_c());
     rt.frame(1.0 / 60.0);
     let chat = rt
@@ -380,11 +435,7 @@ fn agent_chat_ctrl_c_clears_stops_then_exits() {
         .chat
         .as_ref()
         .expect("first press only arms");
-    assert!(
-        chat.entries
-            .iter()
-            .any(|e| e.text.contains("Press Ctrl+C again"))
-    );
+    assert!(chat.entries.is_empty(), "no banner on an empty transcript");
     rt.key(ctrl_c());
     rt.frame(1.0 / 60.0);
     assert!(
@@ -498,5 +549,236 @@ fn agent_chat_user_bubble_pads_symmetrically_and_wraps_within_max_width() {
     assert!(
         long_md[3] > 21.0,
         "the long bubble takes more than one line"
+    );
+}
+
+#[test]
+fn agent_chat_project_name_follows_the_repo() {
+    use crate::ui::agent_chat::project_name;
+
+    let mut rt = configured_runtime();
+    rt.update(|s, _| {
+        s.git.insert_fixture(
+            "/work/KernFinance/src",
+            super::git_fixture("/work/KernFinance", Some("main"), None),
+        );
+    });
+    assert_eq!(
+        project_name(&rt.state, "/work/KernFinance/src").as_deref(),
+        Some("KernFinance")
+    );
+    assert_eq!(project_name(&rt.state, "/tmp").as_deref(), Some("tmp"));
+    assert_eq!(project_name(&rt.state, ""), None);
+}
+
+#[test]
+fn agent_chat_history_recalls_sent_prompts() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = crate::agent_chat::fake_acp_agent(dir.path());
+    let mut rt = configured_runtime();
+    rt.update(|s, _| {
+        let mut chat = AgentChat::start(
+            "sh",
+            &[script.to_str().unwrap()],
+            Some("/tmp"),
+            "Fake",
+            None,
+        )
+        .unwrap();
+        chat.input.focused = true;
+        s.pane_mut().chat = Some(chat);
+    });
+    assert!(wait_ready(&mut rt), "the ACP handshake completes");
+
+    for prompt in ["first question", "second question"] {
+        for ch in prompt.chars() {
+            for key in [ch.to_string()] {
+                let key = text_key(&key);
+                rt.key(key);
+            }
+        }
+        rt.key(Key::Enter.into());
+        rt.frame(1.0 / 60.0);
+        rt.update(|s, _| {
+            if let Some(chat) = &mut s.pane_mut().chat {
+                chat.busy = false;
+            }
+        });
+    }
+
+    rt.key(Key::Up.into());
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.state.pane().chat.as_ref().unwrap().input.text,
+        "second question"
+    );
+    rt.key(Key::Up.into());
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.state.pane().chat.as_ref().unwrap().input.text,
+        "first question"
+    );
+    rt.key(Key::Down.into());
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.state.pane().chat.as_ref().unwrap().input.text,
+        "second question"
+    );
+    rt.key(Key::Down.into());
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.pane().chat.as_ref().unwrap().input.text.is_empty());
+}
+
+#[test]
+fn agent_chat_restores_transcript_and_resumes_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = crate::agent_chat::fake_acp_agent(dir.path());
+    let history = dir.path().join("chat-history");
+    let mut rt = configured_runtime();
+    let start = |s: &mut State, history: &std::path::Path| {
+        let mut chat = AgentChat::start(
+            "sh",
+            &[script.to_str().unwrap()],
+            Some("/tmp"),
+            "Fake",
+            None,
+        )
+        .unwrap();
+        chat.attach_history_dir(history.to_path_buf());
+        chat.input.focused = true;
+        s.pane_mut().chat = Some(chat);
+    };
+
+    rt.update(|s, _| start(s, &history));
+    assert!(wait_ready(&mut rt), "the ACP handshake completes");
+    for key in [text_key("h"), text_key("i")] {
+        rt.key(key);
+    }
+    rt.key(bare_key(Key::Enter));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while std::time::Instant::now() < deadline {
+        rt.frame(1.0 / 60.0);
+        let done = rt.state.pane().chat.as_ref().is_some_and(|chat| {
+            !chat.busy && chat.entries.iter().any(|entry| entry.text == "hello")
+        });
+        if done {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let session = rt.state.pane().chat.as_ref().unwrap().session.clone();
+    rt.key(bare_key(Key::Escape));
+    rt.frame(1.0 / 60.0);
+    assert!(
+        std::fs::read_dir(&history).is_ok_and(|mut d| d.next().is_some()),
+        "closing the chat persists its transcript"
+    );
+
+    rt.update(|s, _| start(s, &history));
+    let restored = rt.state.pane().chat.as_ref().unwrap();
+    assert!(
+        restored
+            .entries
+            .iter()
+            .any(|entry| entry.text == "hi" && entry.role == "user"),
+        "the user prompt is restored before the agent answers"
+    );
+    assert!(
+        restored
+            .entries
+            .iter()
+            .any(|entry| entry.text == "hello" && entry.role == "agent"),
+        "the agent reply is restored"
+    );
+    assert!(
+        wait_ready(&mut rt),
+        "the saved session resumes through session/load"
+    );
+    let chat = rt.state.pane().chat.as_ref().unwrap();
+    assert_eq!(chat.session, session, "the same ACP session is reused");
+    assert_eq!(
+        chat.entries
+            .iter()
+            .filter(|entry| entry.text == "hello")
+            .count(),
+        1,
+        "replay does not duplicate the restored transcript"
+    );
+}
+
+#[test]
+fn agent_chat_saves_incrementally_and_lists_sessions() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = crate::agent_chat::fake_acp_agent(dir.path());
+    let history = dir.path().join("chat-history");
+    let mut rt = configured_runtime();
+    rt.update(|s, _| {
+        let mut chat = AgentChat::start(
+            "sh",
+            &[script.to_str().unwrap()],
+            Some("/tmp"),
+            "Fake",
+            None,
+        )
+        .unwrap();
+        chat.attach_history_dir(history.clone());
+        chat.input.focused = true;
+        s.pane_mut().chat = Some(chat);
+    });
+    assert!(wait_ready(&mut rt), "the ACP handshake completes");
+    for key in [text_key("h"), text_key("i")] {
+        rt.key(key);
+    }
+    rt.key(bare_key(Key::Enter));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while std::time::Instant::now() < deadline {
+        rt.frame(1.0 / 60.0);
+        let done = rt.state.pane().chat.as_ref().is_some_and(|chat| {
+            !chat.busy && chat.entries.iter().any(|entry| entry.text == "hello")
+        });
+        if done {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    // Wait past the save throttle while the chat is still open: the transcript lands on disk without closing.
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.state
+            .pane()
+            .chat
+            .as_ref()
+            .is_some_and(|chat| chat.history_sessions().len() == 1),
+        "the open chat persists its transcript incrementally"
+    );
+
+    // A second, older saved conversation shows up in the history list.
+    let older = history.join("older.json");
+    std::fs::write(
+        &older,
+        r#"{"session":"s2","title":"older prompt","updated":1,"entries":[{"text":"older prompt","role":"user","tone":"neutral","badge":"","kind":"other","detail":""},{"text":"older reply","role":"agent","tone":"neutral","badge":"","kind":"other","detail":""}]}"#,
+    )
+    .unwrap();
+    let sessions = rt.state.pane().chat.as_ref().unwrap().history_sessions();
+    assert_eq!(sessions.len(), 2);
+    assert_eq!(
+        sessions[0].title, "hi",
+        "the newest session is listed first"
+    );
+    assert_eq!(sessions[1].title, "older prompt");
+
+    // Picking the older session loads its transcript and resumes its ACP session.
+    rt.update(|s, _| {
+        let chat = s.pane_mut().chat.as_mut().unwrap();
+        chat.open_history(&older);
+    });
+    assert!(wait_ready(&mut rt), "the picked session resumes");
+    let chat = rt.state.pane().chat.as_ref().unwrap();
+    assert_eq!(chat.session.as_deref(), Some("s2"));
+    assert!(
+        chat.entries
+            .iter()
+            .any(|entry| entry.text == "older reply" && entry.role == "agent")
     );
 }
